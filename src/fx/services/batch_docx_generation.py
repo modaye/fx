@@ -1,0 +1,522 @@
+"""从 pandas 数据表批量渲染 Word 模板并写入虚拟目录（对齐 py-tplx 生成语义）。"""
+
+from __future__ import annotations
+
+import math
+import re
+import tempfile
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import pandas as pd
+
+from fx.domain.template_generation import (
+    DEFAULT_OUTPUT_NAME_RULE,
+    ILLEGAL_FILENAME_CHARS,
+    OUTPUT_FILENAME_COLUMNS,
+    TABLE_ROW_KEYWORDS_COLUMN,
+    TEMPLATE_FILE_COLUMNS,
+    image_column_candidates,
+    parse_output_relative_path,
+)
+from fx.services.template_engine_service import TemplateEngineService
+from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+
+
+def _split_path_parts(raw: str) -> list[str]:
+    text = str(raw).strip().replace("\\", "/")
+    return [p for p in text.split("/") if p and p not in (".",)]
+
+
+def _walk_resolve_docx_node_id(vfs: VirtualFsService, start_parent_id: str, parts: list[str]) -> str | None:
+    if not parts:
+        return None
+    cur = start_parent_id
+    for seg in parts[:-1]:
+        nxt = None
+        for ch in vfs.list_children(cur):
+            if ch.is_folder and vfs._same_fs_name(ch.name, seg):
+                nxt = ch.id
+                break
+        if nxt is None:
+            return None
+        cur = nxt
+    fname = parts[-1]
+    f = vfs.find_child_file_by_name(cur, fname)
+    if f is None:
+        return None
+    low = f.name.lower()
+    if not low.endswith((".docx", ".doc")):
+        return None
+    return f.id
+
+
+def _materialize_template_path(
+    vfs: VirtualFsService,
+    data_parent_id: str,
+    workspace_root: Path,
+    raw_cell: str,
+    ephemeral: list[Path],
+) -> Path | None:
+    """将单元格中的模板说明解析为本机可读 .docx Path（可能为临时文件）。"""
+    text = str(raw_cell).strip()
+    if not text:
+        return None
+    p = Path(text)
+    if p.is_absolute() and p.is_file() and p.suffix.lower() in {".docx", ".doc"}:
+        return p
+
+    norm = text.replace("\\", "/")
+    rel_ws = workspace_root / norm
+    if rel_ws.is_file() and rel_ws.suffix.lower() in {".docx", ".doc"}:
+        return rel_ws.resolve()
+
+    parts = _split_path_parts(text)
+    if not parts:
+        return None
+    stem_candidate = workspace_root / parts[-1]
+    if stem_candidate.is_file() and stem_candidate.suffix.lower() in {".docx", ".doc"}:
+        return stem_candidate.resolve()
+
+    for start in (data_parent_id, ROOT_NODE_ID):
+        nid = _walk_resolve_docx_node_id(vfs, start, parts)
+        if nid is None:
+            continue
+        try:
+            data = vfs.read_file_bytes(nid)
+        except Exception:  # noqa: BLE001
+            continue
+        ext = Path(parts[-1]).suffix or ".docx"
+        tmp = Path(tempfile.gettempdir()) / f"fx-tpl-{uuid.uuid4().hex}{ext}"
+        tmp.write_bytes(data)
+        ephemeral.append(tmp)
+        return tmp
+    return None
+
+
+def _row_context(series: pd.Series) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in series.items():
+        key = str(k)
+        if isinstance(v, float) and math.isnan(v):
+            out[key] = ""
+        else:
+            out[key] = v
+    return out
+
+
+def _parse_table_row_keywords(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, float) and math.isnan(raw):
+        return []
+    text = str(raw).strip()
+    if not text:
+        return []
+    return [kw.strip() for kw in text.split(",") if kw.strip()]
+
+
+def _resolve_disk_media(path_root: Path, raw: str) -> Path | None:
+    text = raw.strip()
+    if not text:
+        return None
+    p = Path(text)
+    if p.is_absolute() and p.exists():
+        return p
+    c = path_root / text
+    if c.exists():
+        return c
+    c2 = path_root / p.name
+    if c2.exists():
+        return c2
+    return None
+
+
+def _reserved_subdoc_skip_keys(
+    template_column: str,
+    output_filename_column: str | None,
+) -> frozenset[str]:
+    """
+    不参与「子文档」探测的列名（模板路径、输出路径、后处理配置等）。
+
+    与 py-tplx 思路一致：避免将「模板文件」列单元格内的 .docx 路径误作子文档嵌入选项。
+    """
+    skip: set[str] = {TABLE_ROW_KEYWORDS_COLUMN, str(template_column)}
+    if output_filename_column:
+        skip.add(str(output_filename_column))
+    skip.update(str(n) for n in TEMPLATE_FILE_COLUMNS)
+    skip.update(str(n) for n in OUTPUT_FILENAME_COLUMNS)
+    return frozenset(skip)
+
+
+def _collect_subdoc_paths(
+    context: dict[str, Any],
+    vfs: VirtualFsService,
+    data_parent_id: str,
+    workspace_root: Path,
+    ephemeral: list[Path],
+    skip_keys: frozenset[str],
+) -> dict[str, Path]:
+    """
+    扫描上下文中可能指向 .doc/.docx 的列，物化到本机临时路径。
+
+    :class:`~fx.services.template_engine_service.TemplateEngineService` 的
+    ``_apply_subdocuments`` 仅用 ``workspace_root`` 解析字符串，无法识别纯 VFS 路径；
+    故此处返回的 Path 由调用方写回 ``context``（绝对路径字符串）后再渲染。
+    """
+    out: dict[str, Path] = {}
+    for k, v in context.items():
+        key = str(k)
+        if key in skip_keys:
+            continue
+        if not isinstance(v, str) or not v.strip():
+            continue
+        suf = Path(v.strip()).suffix.lower()
+        if suf not in {".docx", ".doc"}:
+            continue
+        mp = _materialize_template_path(vfs, data_parent_id, workspace_root, v, ephemeral)
+        if mp is not None and mp.is_file():
+            out[key] = mp
+    return out
+
+
+def _build_output_name(
+    rule: str,
+    row_data: dict[str, Any],
+    row_index: int,
+    template_stem: str,
+) -> str:
+    """默认文件名规则（含 {{行号}}、{{模板名}}、{{列名}}）。"""
+    name = rule.replace("{{行号}}", str(row_index + 1).zfill(3))
+    name = name.replace("{{模板名}}", template_stem)
+    for key, val in row_data.items():
+        name = name.replace(f"{{{{{key}}}}}", str(val))
+    if not name.lower().endswith(".docx"):
+        name += ".docx"
+    return re.sub(ILLEGAL_FILENAME_CHARS, "_", name)
+
+
+def _image_fields_for_row(
+    context: dict[str, Any],
+    columns: list[str],
+    workspace_root: Path,
+) -> dict[str, Path]:
+    out: dict[str, Path] = {}
+    for col in image_column_candidates(columns):
+        val = context.get(col)
+        if not val:
+            continue
+        p = _resolve_disk_media(workspace_root, str(val))
+        if p is not None and p.is_file():
+            suf = p.suffix.lower()
+            if suf in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}:
+                out[str(col)] = p
+    return out
+
+
+def _resolve_folder_chain_readonly(
+    vfs: VirtualFsService,
+    start_parent_id: str,
+    segments: list[str],
+) -> str | None:
+    """
+    在不创建目录的前提下，解析 ``start_parent_id/segments`` 末级文件夹 id。
+
+    任一段缺失时返回 ``None``（运行期 ``ensure_folder_chain`` 会补建，此时目标路径上尚不可能存在末级文件）。
+    """
+    cur = start_parent_id
+    for seg in segments:
+        f = vfs.find_child_folder_by_name(cur, seg)
+        if f is None:
+            return None
+        cur = f.id
+    return cur
+
+
+def _derive_rel_dirs_and_out_fname(
+    df: pd.DataFrame,
+    row_index: int,
+    tpl_path: Path,
+    ctx: dict[str, Any],
+    output_filename_column: str | None,
+    name_rule: str,
+) -> tuple[list[str], str]:
+    """
+    由行上下文与模板路径推导落盘的相对目录与文件名（与 ``run`` 中逻辑一致）。
+
+    ``保存文件名`` 列存在但单元格非法时抛出 ``ValueError``（与 ``parse_output_relative_path`` 一致）。
+    """
+    if output_filename_column and str(output_filename_column) in df.columns:
+        raw_name = ctx.get(output_filename_column, "")
+        raw_str = "" if raw_name is None else str(raw_name).strip()
+        if raw_str:
+            rel_dirs, out_fname = parse_output_relative_path(raw_str)
+        else:
+            rel_dirs, out_fname = [], _build_output_name(
+                name_rule,
+                ctx,
+                row_index,
+                tpl_path.stem,
+            )
+    else:
+        rel_dirs, out_fname = [], _build_output_name(
+            name_rule,
+            ctx,
+            row_index,
+            tpl_path.stem,
+        )
+    fname = out_fname.strip()
+    if not fname.lower().endswith(".docx"):
+        fname = f"{fname}.docx"
+    return rel_dirs, fname
+
+
+def planned_batch_docx_output_collides_existing_file(
+    vfs: VirtualFsService,
+    workspace_root: Path,
+    *,
+    data_node_id: str,
+    df: pd.DataFrame,
+    row_indices: list[int],
+    template_column: str,
+    output_filename_column: str | None,
+    output_parent_id: str,
+    name_rule: str = DEFAULT_OUTPUT_NAME_RULE,
+) -> bool:
+    """
+    预检：按与批量生成相同的规则解析每行目标路径，若**任意一行**在最终文件夹下已存在同名 ``.docx`` 文件则返回 True。
+
+    仅做只读遍历，不创建缺失的中间文件夹；模板无法物化或输出路径非法的行跳过（由运行期任务报错）。
+    """
+    data_node = vfs.get(data_node_id)
+    if data_node is None:
+        return False
+    data_parent_id = data_node.parent_id or ROOT_NODE_ID
+    wr = workspace_root.resolve()
+
+    for row_index in row_indices:
+        ephemeral: list[Path] = []
+        try:
+            row = df.iloc[row_index]
+            ctx = _row_context(row)
+            tpl_raw = ctx.get(template_column)
+            tpl_path = _materialize_template_path(
+                vfs,
+                data_parent_id,
+                wr,
+                str(tpl_raw or ""),
+                ephemeral,
+            )
+            if tpl_path is None or not tpl_path.is_file():
+                continue
+            try:
+                rel_dirs, fname = _derive_rel_dirs_and_out_fname(
+                    df,
+                    row_index,
+                    tpl_path,
+                    ctx,
+                    output_filename_column,
+                    name_rule,
+                )
+            except ValueError:
+                continue
+
+            if rel_dirs:
+                folder_id = _resolve_folder_chain_readonly(vfs, output_parent_id, rel_dirs)
+            else:
+                folder_id = output_parent_id
+            if folder_id is None:
+                continue
+            if vfs.find_child_file_by_name(folder_id, fname) is not None:
+                return True
+        finally:
+            for p in ephemeral:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return False
+
+
+def _put_docx(
+    vfs: VirtualFsService,
+    parent_id: str,
+    relative_dirs: list[str],
+    filename: str,
+    data: bytes,
+    conflict: str,
+) -> tuple[str | None, str | None]:
+    """
+    在 ``parent_id/relative_dirs`` 下落盘 docx。
+
+    返回 ``(node_id, None)`` 成功；``(None, 'skip')`` 跳过；失败抛 ``VirtualFsError`` 或返回错误由上层捕获。
+    """
+    folder_id = vfs.ensure_folder_chain(parent_id, relative_dirs)
+    fname = filename.strip()
+    if not fname.lower().endswith(".docx"):
+        fname = f"{fname}.docx"
+
+    existing = vfs.find_child_file_by_name(folder_id, fname)
+    if existing is not None:
+        if conflict == "skip":
+            return None, "skip"
+        if conflict == "overwrite":
+            vfs.write_file_bytes(existing.id, data)
+            return existing.id, None
+        fname = vfs.suggest_unique_file_name(folder_id, fname)
+
+    dto = vfs.create_file(folder_id, fname, data)
+    return dto.id, None
+
+
+@dataclass
+class BatchDocxBatchResult:
+    """
+    单次批量任务的统计结果。
+
+    ``row_details``：每项为 ``(数据表行号 0-based, 状态, 说明)``，与勾选行处理顺序一致。
+    """
+
+    success: int = 0
+    skipped: int = 0
+    failed: int = 0
+    errors: list[tuple[int, str]] = field(default_factory=list)
+    created_node_ids: list[str] = field(default_factory=list)
+    row_details: list[tuple[int, str, str]] = field(default_factory=list)
+
+
+class BatchDocxGenerationService:
+    """
+    将表格中行数据映射为 docxtpl 上下文，解析模板路径（VFS / 工作区磁盘），并写入输出目录。
+
+    依赖列（与 py-tplx 兼容）：
+
+    - ``模板文件`` / ``模版文件``：模板 docx；
+    - ``保存文件名``（py-tplx 工具栏要求该列在可见列中；可选列 ``输出文件名`` 仅在同表存在时参与解析）；
+    - ``需清空行表格所带字符``（可选）：逗号分隔关键字，用于圈定含该说明的 Word 表格；生成后删除这些表格中**整行均为空白**的单元格行（不误删仍含说明文字的指示行）。若渲染后文档中已无关键字，则对所有表格执行空白行删除；
+    - 子文档：除模板/输出/关键字等元数据列外，值为可解析 .doc/.docx 路径的列会嵌套子文档；VFS 路径会先物化为本地临时路径再交给模板引擎。
+    """
+
+    def __init__(self, workspace_root: Path) -> None:
+        self._workspace_root = workspace_root.resolve()
+        self._tpl = TemplateEngineService()
+
+    def run(
+        self,
+        vfs: VirtualFsService,
+        *,
+        data_node_id: str,
+        df: pd.DataFrame,
+        row_indices: list[int],
+        template_column: str,
+        output_filename_column: str | None,
+        output_parent_id: str,
+        conflict_strategy: str = "auto_rename",
+        name_rule: str = DEFAULT_OUTPUT_NAME_RULE,
+        progress: Callable[[int, int, str], None] | None = None,
+    ) -> BatchDocxBatchResult:
+        result = BatchDocxBatchResult()
+        data_node = vfs.get(data_node_id)
+        if data_node is None:
+            msg = "数据文件节点不存在"
+            raise ValueError(msg)
+        data_parent_id = data_node.parent_id or ROOT_NODE_ID
+
+        total = len(row_indices)
+        for i, row_index in enumerate(row_indices):
+            ephemeral: list[Path] = []
+            try:
+                if progress is not None:
+                    progress(i + 1, total, f"第 {row_index + 1} 行")
+                row = df.iloc[row_index]
+                ctx = _row_context(row)
+                tpl_raw = ctx.get(template_column)
+                tpl_path = _materialize_template_path(
+                    vfs,
+                    data_parent_id,
+                    self._workspace_root,
+                    str(tpl_raw or ""),
+                    ephemeral,
+                )
+                if tpl_path is None or not tpl_path.is_file():
+                    msg = f"未找到模板: {tpl_raw!r}"
+                    raise FileNotFoundError(msg)
+
+                sub_paths = _collect_subdoc_paths(
+                    ctx,
+                    vfs,
+                    data_parent_id,
+                    self._workspace_root,
+                    ephemeral,
+                    _reserved_subdoc_skip_keys(template_column, output_filename_column),
+                )
+                for field_name, local_p in sub_paths.items():
+                    ctx[field_name] = str(local_p.resolve())
+                subdoc_names = set(sub_paths.keys())
+
+                imgs = _image_fields_for_row(ctx, list(df.columns), self._workspace_root)
+                keywords = _parse_table_row_keywords(ctx.get(TABLE_ROW_KEYWORDS_COLUMN, ""))
+
+                local_out = Path(tempfile.gettempdir()) / f"fx-out-{uuid.uuid4().hex}.docx"
+                ephemeral.append(local_out)
+                self._tpl.render_document(
+                    tpl_path,
+                    ctx,
+                    local_out,
+                    imgs or None,
+                    subdoc_fields=subdoc_names or None,
+                    workspace_root=self._workspace_root,
+                    table_row_keywords=keywords or None,
+                )
+                out_bytes = local_out.read_bytes()
+
+                try:
+                    rel_dirs, out_fname = _derive_rel_dirs_and_out_fname(
+                        df,
+                        row_index,
+                        tpl_path,
+                        ctx,
+                        output_filename_column,
+                        name_rule,
+                    )
+                except ValueError as e:
+                    raise ValueError(str(e)) from e
+
+                nid, skip = _put_docx(
+                    vfs,
+                    output_parent_id,
+                    rel_dirs,
+                    out_fname,
+                    out_bytes,
+                    conflict_strategy,
+                )
+                if skip == "skip":
+                    result.skipped += 1
+                    result.row_details.append(
+                        (row_index, "跳过", "目标位置已存在同名文件，当前策略为跳过"),
+                    )
+                elif nid:
+                    result.success += 1
+                    result.created_node_ids.append(nid)
+                    result.row_details.append((row_index, "成功", out_fname))
+            except Exception as e:  # noqa: BLE001
+                result.failed += 1
+                err = str(e)
+                result.errors.append((row_index, err))
+                result.row_details.append((row_index, "失败", err))
+            finally:
+                for p in ephemeral:
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        return result
+
+
+__all__ = [
+    "BatchDocxBatchResult",
+    "BatchDocxGenerationService",
+    "planned_batch_docx_output_collides_existing_file",
+]

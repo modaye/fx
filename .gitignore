@@ -1,0 +1,15 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+poppler-24.02.0/
+examples/
+PaddleOCR-json_v1.4.1_windows_x64/
+.idea/
+.fx/

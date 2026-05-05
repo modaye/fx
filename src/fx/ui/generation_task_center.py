@@ -1,0 +1,139 @@
+"""
+Word 批量生成任务中心：聚合各 :class:`~fx.ui.tabs.spreadsheet_tab.SpreadsheetTab` 触发的后台任务，
+供 :class:`~fx.ui.tabs.generation_task_center_tab.GenerationTaskCenterTab` 展示。
+
+设计对齐 py-tplx「任务中心」思路：状态栏负责瞬时进度，本模块保留可翻阅的历史与摘要。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from PySide6.QtCore import QObject, Signal
+
+from fx.domain.generation_tasks import BatchGenerationTaskRecord
+
+
+class GenerationTaskCenter(QObject):
+    """
+    持有批量生成任务记录（内存、按工作空间会话）；超出上限时丢弃最旧条目。
+
+    槽函数由 :class:`~fx.ui.signals.AppSignals` 上的 ``generation_task_*`` 信号驱动，
+    与主窗口同线程，无需额外加锁。
+    """
+
+    changed = Signal()
+    """任意记录增删改后发射，供任务中心 Tab 刷新表格。"""
+
+    MAX_RECORDS = 100
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._order: list[str] = []
+        self._by_id: dict[str, BatchGenerationTaskRecord] = {}
+
+    def records_newest_first(self) -> list[BatchGenerationTaskRecord]:
+        """按开始时间倒序（新任务在上）：与内部 ``_order`` 一致。"""
+        return [self._by_id[tid] for tid in self._order if tid in self._by_id]
+
+    def get_record(self, task_id: str) -> BatchGenerationTaskRecord | None:
+        """按 ``task_id`` 取记录；供任务中心 Tab 定位或校验。"""
+        return self._by_id.get(task_id)
+
+    def on_task_started(
+        self,
+        task_id: str,
+        title: str,
+        data_source_name: str,
+        total_rows: int,
+    ) -> None:
+        """登记新任务（通常与状态栏 ``start_task`` 同时）。"""
+        now = datetime.now()
+        rec = BatchGenerationTaskRecord(
+            task_id=task_id,
+            title=title,
+            data_source_name=data_source_name,
+            state="running",
+            started_at=now,
+            total_rows=max(0, total_rows),
+            current=0,
+            status_message="准备…",
+            row_details=None,
+        )
+        if task_id in self._order:
+            self._order.remove(task_id)
+        self._by_id[task_id] = rec
+        self._order.insert(0, task_id)
+        self._trim()
+        self.changed.emit()
+
+    def on_task_progress(self, task_id: str, current: int, total: int, status_message: str) -> None:
+        rec = self._by_id.get(task_id)
+        if rec is None:
+            return
+        rec.current = max(0, current)
+        rec.total_rows = max(rec.total_rows, max(0, total))
+        rec.status_message = status_message
+        self.changed.emit()
+
+    def on_task_finished(self, task_id: str, result: Any) -> None:
+        """``result`` 须为 :class:`~fx.services.batch_docx_generation.BatchDocxBatchResult`。"""
+        rec = self._by_id.get(task_id)
+        if rec is None:
+            return
+        rec.state = "completed"
+        rec.finished_at = datetime.now()
+        if result is not None and hasattr(result, "success"):
+            r = result
+            s = int(getattr(r, "success", 0))
+            sk = int(getattr(r, "skipped", 0))
+            f = int(getattr(r, "failed", 0))
+            rec.summary = f"成功 {s}，跳过 {sk}，失败 {f}"
+            errs = getattr(r, "errors", None) or []
+            if errs:
+                lines = [f"数据行 {i + 1}: {err}" for i, err in errs[:40]]
+                more = "\n…" if len(errs) > 40 else ""
+                rec.error_detail = "\n".join(lines) + more
+            else:
+                rec.error_detail = None
+            rd = getattr(r, "row_details", None)
+            rec.row_details = list(rd) if rd else []
+        else:
+            rec.summary = "已完成"
+            rec.row_details = []
+        rec.status_message = rec.summary
+        self.changed.emit()
+
+    def on_task_failed(self, task_id: str, message: str) -> None:
+        rec = self._by_id.get(task_id)
+        if rec is None:
+            return
+        rec.state = "failed"
+        rec.finished_at = datetime.now()
+        rec.summary = "失败"
+        rec.error_detail = message
+        rec.status_message = message
+        rec.row_details = None
+        self.changed.emit()
+
+    def clear_finished(self) -> None:
+        """移除非运行中任务，释放列表。"""
+        keep_running = [
+            tid
+            for tid in self._order
+            if tid in self._by_id and self._by_id[tid].state == "running"
+        ]
+        for tid in list(self._by_id.keys()):
+            if tid not in keep_running:
+                self._by_id.pop(tid, None)
+        self._order = [tid for tid in self._order if tid in self._by_id]
+        self.changed.emit()
+
+    def _trim(self) -> None:
+        while len(self._order) > self.MAX_RECORDS:
+            old = self._order.pop()
+            self._by_id.pop(old, None)
+
+
+__all__ = ["GenerationTaskCenter"]

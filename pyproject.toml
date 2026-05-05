@@ -1,0 +1,57 @@
+[project]
+name = "fx"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "modaye", email = "44232619+modaye@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "openpyxl>=3.1.5",
+    "pandas>=2.2.0",
+    "pyarrow>=19.0.0",
+    "docxtpl>=0.20.2",
+    "docxcompose>=1.4.0",
+    "fsspec>=2026.3.0",
+    "loguru>=0.7.3",
+    "pydantic-settings>=2.14.0",
+    "pymupdf>=1.27.2.3",
+    "pypdf>=5.0.0",
+    "pyside6>=6.11.0",
+    "python-docx>=1.1.0",
+    "sqlalchemy>=2.0.49",
+    "sqlmodel>=0.0.38",
+    "docx2pdf>=0.1.8",
+    "layer",
+    "xlwings>=0.35.2",
+    "watchfiles>=1.1.1",
+]
+
+[project.scripts]
+fx = "fx:main"
+
+[build-system]
+requires = ["uv_build>=0.10.7,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+    "pytest-qt>=4.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v --tb=short"
+filterwarnings = [
+    "ignore:.*sipPyTypeDict.*:DeprecationWarning",
+]
+
+[tool.uv.workspace]
+members = [
+    "layer",
+]
+
+[tool.uv.sources]
+layer = { workspace = true }

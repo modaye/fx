@@ -1,0 +1,368 @@
+"""
+Excel 工作簿就地编辑：与 pandas Tab 对齐的可见列、公式元数据、openpyxl 写回及 xlwings 重算。
+
+表结构约定：第 1 行（1-based）为表头；数据自第 2 行起，与 :func:`pandas.read_excel` ``header=0`` 一致。
+"""
+
+from __future__ import annotations
+
+import math
+from copy import deepcopy
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import openpyxl
+import pandas as pd
+from loguru import logger
+from openpyxl.utils import get_column_letter
+
+from fx.services.spreadsheet_service import (
+    cell_value_to_display_string,
+    coerce_loaded_dataframe_to_strings,
+    excel_hidden_column_0based_indexes_bytes,
+)
+
+_EXCEL_DEBUG_MAX_SAMPLES = 24
+
+
+def _excel_a1(c0: int, excel_row: int) -> str:
+    """0-based 列下标 + 1-based 行号 → 如 ``B2``。"""
+    return f"{get_column_letter(c0 + 1)}{excel_row}"
+
+
+def _count_formula_cells(formula_grid: list[list[str | None]]) -> int:
+    return sum(1 for row in formula_grid for c in row if c is not None)
+
+
+def visible_excel_column_indices_0based(
+    data: bytes,
+    sheet_name: str,
+    *,
+    expected_visible_count: int,
+) -> list[int]:
+    """
+    返回工作表中「未被隐藏」的列的 0-based 下标，顺序从左到右，长度与 ``expected_visible_count`` 一致。
+
+    与 ``drop_hidden_excel_columns`` 之后 DataFrame 的列顺序对齐（按列索引，而非仅表头字符串匹配）。
+    """
+    hidden = excel_hidden_column_0based_indexes_bytes(data, sheet_name)
+    wb = openpyxl.load_workbook(BytesIO(data), data_only=False, read_only=False)
+    try:
+        ws = wb[sheet_name]
+        max_col = int(ws.max_column or 1)
+        candidates = [c for c in range(max_col) if c not in hidden]
+        if len(candidates) < expected_visible_count:
+            for c in range(max_col, max_col + expected_visible_count * 2 + 8):
+                if c not in hidden:
+                    candidates.append(c)
+                if len(candidates) >= expected_visible_count:
+                    break
+        return candidates[:expected_visible_count]
+    finally:
+        wb.close()
+
+
+def read_formula_grid_for_sheet(
+    data: bytes,
+    sheet_name: str,
+    *,
+    nrows: int,
+    ncols: int,
+    visible_excel_cols_0based: list[int],
+) -> list[list[str | None]]:
+    """
+    读取与当前 DataFrame 对齐的公式网格：有公式则为 ``=...`` 字符串，否则为 ``None``。
+    """
+    wb = openpyxl.load_workbook(BytesIO(data), data_only=False, keep_vba=True)
+    try:
+        ws = wb[sheet_name]
+        grid: list[list[str | None]] = []
+        for i in range(nrows):
+            row_f: list[str | None] = []
+            excel_row = 2 + i
+            for j in range(ncols):
+                if j >= len(visible_excel_cols_0based):
+                    row_f.append(None)
+                    continue
+                c0 = visible_excel_cols_0based[j]
+                cell = ws.cell(row=excel_row, column=c0 + 1)
+                v = cell.value
+                if cell.data_type == "f" and isinstance(v, str) and v.startswith("="):
+                    row_f.append(v)
+                else:
+                    row_f.append(None)
+            grid.append(row_f)
+        return grid
+    finally:
+        wb.close()
+
+
+def _is_missing_excel_cached_display(val: Any) -> bool:
+    """openpyxl / pandas 单元格值是否视为「无可用展示值」。"""
+    if val is None:
+        return True
+    try:
+        return bool(pd.isna(val))
+    except (TypeError, ValueError):
+        return False
+
+
+def _formula_positions_still_missing(df: pd.DataFrame, formula_grid: list[list[str | None]]) -> int:
+    n = 0
+    for i in range(len(df)):
+        for j in range(len(df.columns)):
+            if i < len(formula_grid) and j < len(formula_grid[i]) and formula_grid[i][j] is not None:
+                if _is_missing_excel_cached_display(df.iat[i, j]):
+                    n += 1
+    return n
+
+
+def merge_data_only_cached_values_into_dataframe(
+    df: pd.DataFrame,
+    data: bytes,
+    sheet_name: str,
+    visible_excel_cols_0based: list[int],
+    formula_grid: list[list[str | None]],
+) -> pd.DataFrame:
+    """
+    用 ``data_only=True``、``read_only=False`` 再读一遍工作簿，把单元格中**已保存的公式缓存结果**
+    写回 ``DataFrame``。
+
+    ``pandas.read_excel``（openpyxl 引擎在 ``read_only=True`` 下）对部分由 Excel 保存的公式格会读成
+    NaN，而本机用 Excel 打开能看到值；此处与 :func:`read_formula_grid_for_sheet` 的行列映射一致，
+    专门补足展示用的缓存值。编辑时仍由模型 ``EditRole`` + ``formula_grid`` 显示 ``=...``。
+    """
+    wb = openpyxl.load_workbook(BytesIO(data), data_only=True, read_only=False)
+    filled_formula = 0
+    missing_cache_formula = 0
+    filled_plain = 0
+    problem_lines: list[str] = []
+    try:
+        ws = wb[sheet_name]
+        out = coerce_loaded_dataframe_to_strings(df.copy())
+        nrows, ncols = len(out), len(out.columns)
+        for i in range(nrows):
+            excel_row = 2 + i
+            for j in range(ncols):
+                if j >= len(visible_excel_cols_0based):
+                    continue
+                c0 = visible_excel_cols_0based[j]
+                cell = ws.cell(row=excel_row, column=c0 + 1)
+                cached = cell.value
+                has_formula = (
+                    i < len(formula_grid)
+                    and j < len(formula_grid[i])
+                    and formula_grid[i][j] is not None
+                )
+                if has_formula:
+                    if not _is_missing_excel_cached_display(cached):
+                        out.iat[i, j] = cell_value_to_display_string(cached)
+                        filled_formula += 1
+                    else:
+                        missing_cache_formula += 1
+                        if len(problem_lines) < _EXCEL_DEBUG_MAX_SAMPLES:
+                            addr = _excel_a1(c0, excel_row)
+                            prev = out.iat[i, j]
+                            ftxt = formula_grid[i][j]
+                            fshort = (ftxt[:72] + "…") if isinstance(ftxt, str) and len(ftxt) > 72 else ftxt
+                            problem_lines.append(
+                                f"  {addr} 公式={fshort!r} pandas格值={prev!r} "
+                                f"data_only缓存={cached!r} openpyxl数据类型={cell.data_type!r}",
+                            )
+                        cur = out.iat[i, j]
+                        if isinstance(cur, str) and cur.strip().startswith("="):
+                            out.iat[i, j] = pd.NA
+                else:
+                    cur = out.iat[i, j]
+                    if _is_missing_excel_cached_display(cur) and not _is_missing_excel_cached_display(
+                        cached,
+                    ):
+                        out.iat[i, j] = cell_value_to_display_string(cached)
+                        filled_plain += 1
+        still_empty = _formula_positions_still_missing(out, formula_grid)
+        logger.info(
+            "[excel] merge_cached sheet={!r} | 公式格从XML缓存写入={} | 公式格仍无缓存={} | "
+            "常数格用缓存补缺={} | 合并后公式位仍空白={}",
+            sheet_name,
+            filled_formula,
+            missing_cache_formula,
+            filled_plain,
+            still_empty,
+        )
+        if problem_lines:
+            logger.warning(
+                "[excel] 下列公式格在 data_only 下无缓存（文件里缺 <v> 或未保存计算结果时与 Excel 不同步）；"
+                "最多 {} 条样本：\n{}",
+                len(problem_lines),
+                "\n".join(problem_lines),
+            )
+        logger.debug(
+            "[excel] merge_cached 详情 first_col_mapping df列0.. → Excel列(1-based)= {}",
+            [visible_excel_cols_0based[k] + 1 for k in range(min(ncols, len(visible_excel_cols_0based)))],
+        )
+        return out
+    finally:
+        wb.close()
+
+
+def _python_value_for_openpyxl(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, float) and math.isnan(val):
+        return None
+    if hasattr(val, "item") and callable(val.item):
+        try:
+            return val.item()
+        except Exception:  # noqa: BLE001
+            return val
+    return val
+
+
+def apply_sheet_edits_to_workbook_bytes(
+    xlsx_bytes: bytes,
+    sheet_name: str,
+    df: pd.DataFrame,
+    formula_grid: list[list[str | None]],
+    visible_excel_cols_0based: list[int],
+    *,
+    keep_vba: bool = True,
+) -> bytes:
+    """
+    将当前表页的 DataFrame 与公式网格写回内存中的工作簿字节，其它工作表与样式尽可能保留。
+
+    ``formula_grid`` 与 ``df`` 形状须一致；若某格为 ``=`` 开头的公式字符串，则写入公式，否则写入 ``df`` 中的常量值。
+    """
+    bio = BytesIO(xlsx_bytes)
+    wb = openpyxl.load_workbook(bio, keep_vba=keep_vba)
+    try:
+        if sheet_name not in wb.sheetnames:
+            msg = f"工作表不存在: {sheet_name}"
+            raise ValueError(msg)
+        ws = wb[sheet_name]
+        nrows = len(df)
+        ncols = len(df.columns)
+        for i in range(nrows):
+            excel_row = 2 + i
+            for j in range(ncols):
+                if j >= len(visible_excel_cols_0based):
+                    continue
+                c0 = visible_excel_cols_0based[j]
+                cell = ws.cell(row=excel_row, column=c0 + 1)
+                f_cell: str | None = None
+                if i < len(formula_grid) and j < len(formula_grid[i]):
+                    f_cell = formula_grid[i][j]
+                if f_cell and str(f_cell).strip().startswith("="):
+                    cell.value = str(f_cell).strip()
+                else:
+                    cell.value = _python_value_for_openpyxl(df.iat[i, j])
+        out = BytesIO()
+        wb.save(out)
+        return out.getvalue()
+    finally:
+        wb.close()
+
+
+def recalculate_excel_workbook_with_xlwings(path: Path) -> None:
+    """
+    使用本机 Microsoft Excel 打开路径对应工作簿、全量重算并保存。
+
+    Requires:
+        已安装 Excel 与 ``xlwings``；仅适用于 Windows（或已配置 xlwings 的环境）。
+
+    Raises:
+        RuntimeError: 未安装 xlwings 或 Excel 自动化失败时。
+    """
+    path = path.resolve()
+    if not path.is_file():
+        msg = f"找不到工作簿: {path}"
+        raise FileNotFoundError(msg)
+    try:
+        import xlwings as xw
+    except ImportError as e:
+        msg = "未安装 xlwings，无法调用 Excel 重算。请安装：uv add xlwings"
+        raise RuntimeError(msg) from e
+
+    app = xw.App(visible=False, add_book=False)
+    try:
+        wb = app.books.open(str(path))
+        try:
+            wb.app.calculate()
+            wb.save()
+        finally:
+            wb.close()
+    finally:
+        app.quit()
+
+
+def load_sheet_display_and_formula_state(
+    data: bytes,
+    *,
+    sheet_name: str,
+    name: str,
+    file_format_hint: str | None = None,
+) -> tuple[pd.DataFrame, list[list[str | None]], list[int]]:
+    """
+    加载当前工作表：先用 ``SpreadsheetService``（``pd.read_excel`` + 剔除隐藏列）得到表格骨架，再
+    :func:`merge_data_only_cached_values_into_dataframe` 用文件中公式**缓存结果**填满 pandas 未读出的
+    公式格；**公式字符串**仅用于编辑/写回，由 :func:`read_formula_grid_for_sheet` 单独加载。
+    """
+    from fx.services.spreadsheet_service import SpreadsheetService
+
+    ss = SpreadsheetService()
+    df = ss.load_sheet_from_bytes(
+        data,
+        name=name,
+        sheet_name=sheet_name,
+        file_format_hint=file_format_hint,
+    )
+    nrows, ncols = len(df), len(df.columns)
+    if ncols == 0:
+        return df, [[] for _ in range(nrows)], []
+    vis = visible_excel_column_indices_0based(
+        data,
+        sheet_name,
+        expected_visible_count=ncols,
+    )
+    formulas = read_formula_grid_for_sheet(
+        data,
+        sheet_name,
+        nrows=nrows,
+        ncols=ncols,
+        visible_excel_cols_0based=vis,
+    )
+    n_formula = _count_formula_cells(formulas)
+    df_na_total = int(df.isna().sum().sum())
+    logger.info(
+        "[excel] load_sheet file={!r} sheet={!r} shape={}×{} pandas_na_cells={} formula_cells_detected={} "
+        "visible_excel_col_0based={}",
+        name,
+        sheet_name,
+        nrows,
+        ncols,
+        df_na_total,
+        n_formula,
+        vis,
+    )
+    df_before_merge_na_formula = _formula_positions_still_missing(df, formulas)
+    df = merge_data_only_cached_values_into_dataframe(df, data, sheet_name, vis, formulas)
+    df = coerce_loaded_dataframe_to_strings(df)
+    after_na_formula = _formula_positions_still_missing(df, formulas)
+    logger.info(
+        "[excel] load_sheet done file={!r} sheet={!r} formula位点pandas缺值={} → 合并后仍缺={}",
+        name,
+        sheet_name,
+        df_before_merge_na_formula,
+        after_na_formula,
+    )
+    return df, deepcopy(formulas), vis
+
+
+__all__ = [
+    "apply_sheet_edits_to_workbook_bytes",
+    "load_sheet_display_and_formula_state",
+    "merge_data_only_cached_values_into_dataframe",
+    "read_formula_grid_for_sheet",
+    "recalculate_excel_workbook_with_xlwings",
+    "visible_excel_column_indices_0based",
+]

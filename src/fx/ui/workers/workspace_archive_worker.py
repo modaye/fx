@@ -1,0 +1,87 @@
+"""工作空间备份导出 / 导入：在子线程执行磁盘与注册表操作，供主窗口模态进度条接入。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QThread, Signal
+from sqlmodel import Session
+
+from fx.domain.dtos import WorkspaceSummaryDTO
+from fx.persistence.session import registry_engine
+from fx.services.workspace_registry import import_workspace_from_zip, export_workspace_to_zip
+
+
+class WorkspaceExportBackupWorker(QThread):
+    """
+    将当前工作空间目录打包为 ZIP 字节流（默认扩展名 ``.tplx``，与 ``.zip`` 等价）。
+
+    与 :func:`~fx.services.workspace_registry.export_workspace_to_zip` 对应；
+    须在展示模态进度时使用，避免阻塞 UI 消息泵。
+    """
+
+    finished_ok = Signal()
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        workspace_root: Path,
+        zip_path: Path,
+        *,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._workspace_root = workspace_root.resolve()
+        self._zip_path = zip_path
+
+    def run(self) -> None:  # type: ignore[override]
+        try:
+            export_workspace_to_zip(self._workspace_root, self._zip_path)
+            self.finished_ok.emit()
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
+
+
+class WorkspaceImportBackupWorker(QThread):
+    """
+    从备份 zip 注册新工作空间。
+
+    在子线程内创建独立的 registry ``Session``，结束后释放引擎。
+    """
+
+    finished_ok = Signal(object)
+    """成功时发出 :class:`~fx.domain.dtos.WorkspaceSummaryDTO`。"""
+
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        app_data_dir: Path,
+        zip_path: Path,
+        display_name: str,
+        *,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._app_data_dir = app_data_dir.resolve()
+        self._zip_path = zip_path.resolve()
+        self._display_name = display_name
+
+    def run(self) -> None:  # type: ignore[override]
+        engine = registry_engine(self._app_data_dir)
+        try:
+            with Session(engine) as session:
+                dto = import_workspace_from_zip(
+                    self._app_data_dir,
+                    session,
+                    self._zip_path,
+                    self._display_name,
+                )
+            self.finished_ok.emit(dto)
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
+        finally:
+            engine.dispose()
+
+
+__all__ = ["WorkspaceExportBackupWorker", "WorkspaceImportBackupWorker"]

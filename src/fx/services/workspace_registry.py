@@ -1,0 +1,185 @@
+"""工作空间注册、导入导出与切换（复制策略）。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import uuid
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sqlmodel import Session, select
+
+from fx.domain.dtos import WorkspaceSummaryDTO
+from fx.persistence.session import catalog_db_path, init_catalog_db, init_registry_db, registry_db_path
+from fx.persistence.tables import WorkspaceRow
+
+# 工作空间备份专用扩展名（内容仍为标准 ZIP，便于与任意 .zip 区分并强制校验元数据）。
+WORKSPACE_ARCHIVE_EXTENSION = ".tplx"
+WORKSPACE_ARCHIVE_FILE_FILTER = "FX 工作空间备份 (*.tplx);;ZIP 档案 (*.zip)"
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@dataclass(frozen=True, slots=True)
+class AppPaths:
+    """
+    应用数据目录布局。
+
+    典型用法：由 :func:`fx.paths.get_app_data_dir` 得到
+    「当前工作目录 / .fx」后传入本结构。
+    """
+
+    app_data_dir: Path
+
+    @property
+    def registry_path(self) -> Path:
+        return registry_db_path(self.app_data_dir)
+
+    @property
+    def active_marker(self) -> Path:
+        return self.app_data_dir / "active_workspace.json"
+
+
+class WorkspaceRegistryService:
+    """全局工作空间 CRUD 与磁盘目录创建。"""
+
+    def __init__(self, app_paths: AppPaths) -> None:
+        self._app_paths = app_paths
+
+    def ensure_schema(self) -> None:
+        init_registry_db(self._app_paths.app_data_dir)
+
+    def list_workspaces(self, session: Session) -> list[WorkspaceSummaryDTO]:
+        rows = list(session.scalars(select(WorkspaceRow).order_by(WorkspaceRow.created_at)))
+        return [
+            WorkspaceSummaryDTO(id=r.id, name=r.name, root_path=r.root_path, created_at=r.created_at)
+            for r in rows
+        ]
+
+    def create_workspace(self, session: Session, display_name: str) -> WorkspaceSummaryDTO:
+        wid = str(uuid.uuid4())
+        root = self._app_paths.app_data_dir / "workspaces" / wid
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "data").mkdir(parents=True, exist_ok=True)
+        init_catalog_db(root)
+        row = WorkspaceRow(id=wid, name=display_name, root_path=str(root.resolve()))
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        return WorkspaceSummaryDTO(id=row.id, name=row.name, root_path=row.root_path, created_at=row.created_at)
+
+    def get(self, session: Session, workspace_id: str) -> WorkspaceSummaryDTO | None:
+        row = session.get(WorkspaceRow, workspace_id)
+        if row is None:
+            return None
+        return WorkspaceSummaryDTO(id=row.id, name=row.name, root_path=row.root_path, created_at=row.created_at)
+
+    def delete_workspace_record(self, session: Session, workspace_id: str) -> Path | None:
+        """删除注册表记录并返回磁盘根路径（由调用方负责删目录）。"""
+        row = session.get(WorkspaceRow, workspace_id)
+        if row is None:
+            return None
+        root = Path(row.root_path)
+        session.delete(row)
+        session.commit()
+        return root
+
+    def save_active_workspace_id(self, workspace_id: str | None) -> None:
+        self._app_paths.app_data_dir.mkdir(parents=True, exist_ok=True)
+        payload = {"workspace_id": workspace_id, "updated_at": _utc_now().isoformat()}
+        self._app_paths.active_marker.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def load_active_workspace_id(self) -> str | None:
+        path = self._app_paths.active_marker
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data.get("workspace_id")
+
+
+def assert_importable_workspace_extract(extracted_root: Path) -> None:
+    """
+    校验解压后的工作空间根目录是否含 FX catalog 元数据。
+
+    缺少 ``catalog.db`` 的归档视为不兼容（拒绝导入）。
+    """
+    if not catalog_db_path(extracted_root).is_file():
+        msg = (
+            "不是有效的 FX 工作空间备份：解压后缺少 catalog.db。\n"
+            f"请使用「{WORKSPACE_ARCHIVE_EXTENSION}」或本应用导出的 ZIP 格式备份。"
+        )
+        raise ValueError(msg)
+
+
+def export_workspace_to_zip(workspace_root: Path, archive_path: Path) -> None:
+    """
+    将工作空间目录打包为 ZIP 字节流并写入 ``archive_path``。
+
+    推荐使用 ``WORKSPACE_ARCHIVE_EXTENSION`` 扩展名；若目标为 ``.zip`` 亦兼容。
+    ``shutil.make_archive`` 会生成临时 ``.zip`` 再移动到目标路径。
+    """
+    archive_path = archive_path.resolve()
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    suf = archive_path.suffix.lower()
+    if suf not in (".zip", WORKSPACE_ARCHIVE_EXTENSION):
+        archive_path = archive_path.with_suffix(WORKSPACE_ARCHIVE_EXTENSION)
+
+    base_name = workspace_root.name
+    root_parent = workspace_root.parent
+    staging_base = archive_path.parent / f"_fx_ws_export_{uuid.uuid4().hex}"
+    shutil.make_archive(
+        str(staging_base),
+        "zip",
+        root_dir=str(root_parent),
+        base_dir=base_name,
+    )
+    produced_zip = Path(str(staging_base) + ".zip")
+    try:
+        if archive_path.exists():
+            archive_path.unlink()
+        shutil.move(str(produced_zip), str(archive_path))
+    finally:
+        if produced_zip.exists():
+            try:
+                produced_zip.unlink()
+            except OSError:
+                pass
+
+
+def import_workspace_from_zip(app_data_dir: Path, session: Session, zip_path: Path, display_name: str) -> WorkspaceSummaryDTO:
+    """
+    从 ZIP 归档（``.tplx`` 或 ``.zip``）导入为新工作空间：解压到新 uuid 目录并注册。
+
+    归档须为有效 ZIP，且解压后单一顶层目录内必须存在 ``catalog.db``。
+    """
+    import tempfile
+
+    zip_path = zip_path.resolve()
+    if not zip_path.is_file():
+        raise FileNotFoundError(f"找不到备份文件: {zip_path}")
+    if not zipfile.is_zipfile(zip_path):
+        raise ValueError("不是有效的 ZIP 归档（工作空间备份须为 ZIP 格式）")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(tmp_path)
+        children = list(tmp_path.iterdir())
+        if len(children) != 1 or not children[0].is_dir():
+            raise ValueError("zip 格式无效：期望单一顶层目录")
+        extracted = children[0]
+        assert_importable_workspace_extract(extracted)
+        wid = str(uuid.uuid4())
+        dest = app_data_dir / "workspaces" / wid
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(extracted, dest, dirs_exist_ok=True)
+        row = WorkspaceRow(id=wid, name=display_name, root_path=str(dest.resolve()))
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        return WorkspaceSummaryDTO(id=row.id, name=row.name, root_path=row.root_path, created_at=row.created_at)

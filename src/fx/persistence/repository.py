@@ -1,0 +1,86 @@
+"""VfsNode 仓储：查询与事务性更新。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlmodel import Session
+
+from fx.domain.dtos import NodeDTO
+from fx.domain.types import NodeKind
+from fx.persistence.tables import VfsNodeRow
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _row_to_dto(row: VfsNodeRow) -> NodeDTO:
+    return NodeDTO(
+        id=row.id,
+        parent_id=row.parent_id,
+        name=row.name,
+        kind=NodeKind(row.kind),
+        order_index=row.order_index,
+        storage_key=row.storage_key,
+        mime_type=row.mime_type,
+        size_bytes=row.size_bytes,
+        extra=row.extra_json_parsed(),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class NodeRepository:
+    """封装对 ``VfsNodeRow`` 的访问，保持 SQL 不泄漏到 UI。"""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get(self, node_id: str) -> NodeDTO | None:
+        row = self._session.get(VfsNodeRow, node_id)
+        return _row_to_dto(row) if row else None
+
+    def list_children(self, parent_id: str | None) -> list[NodeDTO]:
+        stmt = (
+            select(VfsNodeRow)
+            .where(VfsNodeRow.parent_id == parent_id)
+            .order_by(VfsNodeRow.order_index, VfsNodeRow.name)
+        )
+        rows = list(self._session.scalars(stmt))
+        return [_row_to_dto(r) for r in rows]
+
+    def child_name_exists(self, parent_id: str | None, name: str, *, exclude_id: str | None = None) -> bool:
+        stmt = select(VfsNodeRow).where(VfsNodeRow.parent_id == parent_id, VfsNodeRow.name == name)
+        rows = list(self._session.scalars(stmt))
+        if exclude_id is None:
+            return len(rows) > 0
+        return any(r.id != exclude_id for r in rows)
+
+    def insert(self, row: VfsNodeRow) -> NodeDTO:
+        self._session.add(row)
+        self._session.flush()
+        self._session.refresh(row)
+        return _row_to_dto(row)
+
+    def save(self, row: VfsNodeRow) -> None:
+        row.updated_at = _utc_now()
+        self._session.add(row)
+
+    def delete_node(self, node_id: str) -> None:
+        row = self._session.get(VfsNodeRow, node_id)
+        if row:
+            self._session.delete(row)
+
+    def collect_descendant_ids(self, root_id: str) -> list[str]:
+        """广度优先收集子树全部 id（含 root_id）。"""
+        out: list[str] = [root_id]
+        frontier: list[str] = [root_id]
+        while frontier:
+            pid = frontier.pop()
+            stmt = select(VfsNodeRow).where(VfsNodeRow.parent_id == pid)
+            for child in self._session.scalars(stmt):
+                out.append(child.id)
+                frontier.append(child.id)
+        return out

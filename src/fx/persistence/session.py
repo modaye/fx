@@ -1,0 +1,102 @@
+"""SQLite 引擎与会话：全局注册库 + 每工作空间 catalog。"""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+
+from sqlalchemy.engine import Engine
+from sqlmodel import Session, SQLModel, create_engine
+
+_registry_engine: Engine | None = None
+
+
+def registry_db_path(app_data_dir: Path) -> Path:
+    return app_data_dir / "registry.db"
+
+
+def catalog_db_path(workspace_root: Path) -> Path:
+    return workspace_root / "catalog.db"
+
+
+def registry_engine(app_data_dir: Path) -> Engine:
+    """懒加载的全局注册库引擎（单例）。"""
+    global _registry_engine
+    app_data_dir.mkdir(parents=True, exist_ok=True)
+    path = registry_db_path(app_data_dir)
+    url = f"sqlite:///{path.as_posix()}"
+    if _registry_engine is None:
+        _registry_engine = create_engine(
+            url,
+            echo=False,
+            connect_args={"check_same_thread": False},
+        )
+    return _registry_engine
+
+
+def catalog_engine(workspace_root: Path) -> Engine:
+    """给定工作空间根目录，返回其 catalog 引擎。"""
+    workspace_root.mkdir(parents=True, exist_ok=True)
+    path = catalog_db_path(workspace_root)
+    url = f"sqlite:///{path.as_posix()}"
+    return create_engine(
+        url,
+        echo=False,
+        connect_args={"check_same_thread": False},
+    )
+
+
+@contextmanager
+def registry_session(app_data_dir: Path) -> Generator[Session, None, None]:
+    eng = registry_engine(app_data_dir)
+    with Session(eng) as session:
+        yield session
+
+
+@contextmanager
+def catalog_session(workspace_root: Path) -> Generator[Session, None, None]:
+    eng = catalog_engine(workspace_root)
+    with Session(eng) as session:
+        yield session
+
+
+def init_registry_db(app_data_dir: Path) -> None:
+    """创建全局注册表结构。"""
+    from fx.persistence.tables import WorkspaceRow
+
+    eng = registry_engine(app_data_dir)
+    SQLModel.metadata.create_all(eng, tables=[WorkspaceRow.__table__])
+
+
+def init_catalog_db(workspace_root: Path, *, root_folder_name: str = "根目录") -> str:
+    """
+    初始化工作空间 catalog，并创建虚拟根文件夹节点。
+
+    Returns:
+        根节点 id（固定为 ``root``）。
+    """
+    from fx.domain.types import NodeKind
+    from fx.persistence.tables import VfsNodeRow
+
+    eng = catalog_engine(workspace_root)
+    SQLModel.metadata.create_all(eng, tables=[VfsNodeRow.__table__])
+    root_id = "root"
+    with Session(eng) as session:
+        existing = session.get(VfsNodeRow, root_id)
+        if existing is None:
+            session.add(
+                VfsNodeRow(
+                    id=root_id,
+                    parent_id=None,
+                    name=root_folder_name,
+                    kind=NodeKind.FOLDER.value,
+                    order_index=0,
+                    storage_key=None,
+                    mime_type="inode/directory",
+                    size_bytes=None,
+                    extra={},
+                )
+            )
+            session.commit()
+    return root_id

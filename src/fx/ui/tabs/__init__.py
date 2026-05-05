@@ -1,0 +1,113 @@
+"""目录浏览 Tab、特殊文件预览与注册表入口。"""
+
+from __future__ import annotations
+
+from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
+from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
+from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
+from fx.ui.tabs.pdf_preview_tab import PdfPreviewTab
+from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
+from fx.ui.tabs.tab_registry import (
+    SpecialTabProvider,
+    SpecialTabRegistry,
+    TabOpenContext,
+    build_mime_extension_predicate,
+)
+
+
+class PdfPreviewTabProvider(SpecialTabProvider):
+    """内置 PDF 预览（QtPdf，对齐 py-tplx ``PdfPreviewTab`` 工具条）。"""
+
+    @property
+    def priority(self) -> int:
+        return 100
+
+    def __init__(self) -> None:
+        self._match = build_mime_extension_predicate(
+            frozenset({".pdf"}),
+            frozenset({"application/pdf"}),
+        )
+
+    def applies_to(self, ctx: TabOpenContext) -> bool:
+        return self._match(ctx)
+
+    def create_tab(self, ctx: TabOpenContext) -> PdfPreviewTab:
+        return PdfPreviewTab(ctx.node_id, ctx.vfs, ctx.host)
+
+
+class DocxPreviewTabProvider(SpecialTabProvider):
+    """内置 Word 预览（HTML，对齐 py-tplx ``TemplatePreviewTab``）。"""
+
+    @property
+    def priority(self) -> int:
+        return 90
+
+    def __init__(self) -> None:
+        self._match = build_mime_extension_predicate(
+            frozenset({".docx"}),
+            frozenset(
+                {
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                }
+            ),
+        )
+
+    def applies_to(self, ctx: TabOpenContext) -> bool:
+        return self._match(ctx)
+
+    def create_tab(self, ctx: TabOpenContext) -> DocxPreviewTab:
+        return DocxPreviewTab(ctx.node_id, ctx.vfs, ctx.host)
+
+
+class SpreadsheetTabProvider(SpecialTabProvider):
+    """内置表格编辑（pandas）：CSV / Parquet / JSON / Excel 工作簿文件节点。"""
+
+    @property
+    def priority(self) -> int:
+        return 85
+
+    def __init__(self) -> None:
+        self._match = build_mime_extension_predicate(
+            frozenset({".csv", ".parquet", ".json", ".xlsx", ".xlsm"}),
+            frozenset(
+                {
+                    "text/csv",
+                    "application/json",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/vnd.ms-excel.sheet.macroEnabled.12",
+                    "application/vnd.apache.parquet",
+                }
+            ),
+        )
+
+    def applies_to(self, ctx: TabOpenContext) -> bool:
+        return self._match(ctx)
+
+    def create_tab(self, ctx: TabOpenContext) -> SpreadsheetTab:
+        return SpreadsheetTab(ctx.node_id, ctx.vfs, ctx.host)
+
+
+def build_default_special_tab_registry() -> SpecialTabRegistry:
+    """默认注册 PDF、Word、表格编辑预览；可继续 ``register`` 覆盖或扩展。"""
+    reg = SpecialTabRegistry()
+    reg.register(PdfPreviewTabProvider())
+    reg.register(DocxPreviewTabProvider())
+    reg.register(SpreadsheetTabProvider())
+    return reg
+
+
+__all__ = [
+    "DocxPreviewTab",
+    "DocxPreviewTabProvider",
+    "FolderBrowseTab",
+    "GenerationTaskCenterTab",
+    "PdfPreviewTab",
+    "PdfPreviewTabProvider",
+    "SpreadsheetTab",
+    "SpreadsheetTabProvider",
+    "SpecialTabProvider",
+    "SpecialTabRegistry",
+    "TabOpenContext",
+    "build_default_special_tab_registry",
+    "build_mime_extension_predicate",
+]
