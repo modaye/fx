@@ -334,3 +334,65 @@ def test_patch_save_preserves_untouched_formula_cached_value_on_other_sheet() ->
     finally:
         wb_cache.close()
 
+
+def test_patch_save_preserves_string_formula_cache_type_for_reload() -> None:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "S1"
+    ws["A1"] = "tpl"
+    ws["B1"] = "out"
+    ws["A2"] = "x"
+    ws["B2"] = "=A2"
+    bio = BytesIO()
+    wb.save(bio)
+    data = _inject_formula_cache_into_sheet_xml(bio.getvalue(), "xl/worksheets/sheet1.xml", "B2", "D:/创新/目标.docx")
+
+    # 将公式缓存格显式标成字符串类型，模拟 Excel 真实保存的字符串结果。
+    zin = zipfile.ZipFile(BytesIO(data), "r")
+    try:
+        out = BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                raw = zin.read(info.filename)
+                if info.filename == "xl/worksheets/sheet1.xml":
+                    root = ET.fromstring(raw)
+                    cell = root.find(f".//x:c[@r='B2']", {"x": _OOXML_NS})
+                    assert cell is not None
+                    cell.attrib["t"] = "str"
+                    raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+                zout.writestr(info, raw)
+        data = out.getvalue()
+    finally:
+        zin.close()
+
+    df = pd.read_excel(BytesIO(data), sheet_name="S1", engine="openpyxl", dtype=str)
+    nrows, ncols = len(df), len(df.columns)
+    vis = visible_excel_column_indices_0based(data, "S1", expected_visible_count=ncols)
+    fg = read_formula_grid_for_sheet(
+        data,
+        "S1",
+        nrows=nrows,
+        ncols=ncols,
+        visible_excel_cols_0based=vis,
+    )
+    df2 = df.copy()
+    df2.iat[0, 0] = "y"
+
+    out = apply_sheet_patch_edits_to_workbook_bytes(
+        data,
+        "S1",
+        df2,
+        fg,
+        vis,
+        {(0, 0)},
+        keep_vba=False,
+    )
+
+    # 若未恢复 t=\"str\"，这里会在加载时尝试把字符串缓存转成 float 并报错。
+    wb_cache = openpyxl.load_workbook(BytesIO(out), data_only=True)
+    try:
+        assert wb_cache["S1"]["B2"].value == "D:/创新/目标.docx"
+    finally:
+        wb_cache.close()
+

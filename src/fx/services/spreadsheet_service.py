@@ -226,19 +226,20 @@ class SpreadsheetService:
         ext = self.detect_format(file_path, file_format_hint)
         if ext in {".xlsx", ".xlsm"}:
             sn: str | int = 0 if sheet_name is None else sheet_name
-            df = pd.read_excel(str(file_path), sheet_name=sn, engine="openpyxl")
+            df = pd.read_excel(str(file_path), sheet_name=sn, engine="openpyxl", dtype=str)
             df = drop_hidden_excel_columns(df, file_path, sn)
         elif ext == ".parquet":
-            df = pd.read_parquet(str(file_path), engine="pyarrow")
+            df = pd.read_parquet(str(file_path), engine="pyarrow", dtype=str)
         elif ext == ".csv":
-            df = pd.read_csv(str(file_path), encoding="utf-8-sig")
+            df = pd.read_csv(str(file_path), encoding="utf-8-sig", dtype=str)
         elif ext == ".json":
-            df = pd.read_json(str(file_path))
+            df = pd.read_json(str(file_path), dtype=str)
         else:
             df = pd.read_excel(
                 str(file_path),
                 sheet_name=sheet_name or 0,
                 engine="openpyxl",
+                dtype=str,
             )
         df.columns = [str(c) for c in df.columns]
         return coerce_loaded_dataframe_to_strings(df)
@@ -254,17 +255,17 @@ class SpreadsheetService:
         ext = self.detect_format_from_name(name, file_format_hint)
         if ext in {".xlsx", ".xlsm"}:
             sn: str | int = 0 if sheet_name is None else sheet_name
-            raw = pd.read_excel(BytesIO(data), sheet_name=sn, engine="openpyxl")
+            raw = pd.read_excel(BytesIO(data), sheet_name=sn, engine="openpyxl", dtype=str)
             if not isinstance(raw, pd.DataFrame):
                 msg = "无法将工作表读为二维表"
                 raise ValueError(msg)
             df = drop_hidden_excel_columns_bytes(raw, data, sn)
         elif ext == ".parquet":
-            df = pd.read_parquet(BytesIO(data), engine="pyarrow")
+            df = pd.read_parquet(BytesIO(data), engine="pyarrow", dtype=str)
         elif ext == ".csv":
-            df = pd.read_csv(BytesIO(data), encoding="utf-8-sig")
+            df = pd.read_csv(BytesIO(data), encoding="utf-8-sig", dtype=str)
         elif ext == ".json":
-            df = pd.read_json(BytesIO(data))
+            df = pd.read_json(BytesIO(data), dtype=str)
         else:
             msg = f"不支持的格式: {ext or name}"
             raise ValueError(msg)

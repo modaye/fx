@@ -249,7 +249,7 @@ def _restore_formula_caches_in_sheet_xml(
     original_root = ET.fromstring(original_xml)
     saved_root = ET.fromstring(saved_xml)
 
-    original_cache: dict[str, str] = {}
+    original_cache: dict[str, tuple[str, str | None]] = {}
     for cell in original_root.findall(".//x:c", ns):
         ref = cell.attrib.get("r")
         if not ref:
@@ -258,7 +258,7 @@ def _restore_formula_caches_in_sheet_xml(
             continue
         value_el = cell.find("x:v", ns)
         if value_el is not None and value_el.text is not None:
-            original_cache[ref] = value_el.text
+            original_cache[ref] = (value_el.text, cell.attrib.get("t"))
 
     if not original_cache:
         return saved_xml
@@ -271,10 +271,15 @@ def _restore_formula_caches_in_sheet_xml(
             continue
         if ref not in original_cache:
             continue
+        cached_value, cached_type = original_cache[ref]
         value_el = cell.find("x:v", ns)
         if value_el is None:
             value_el = ET.SubElement(cell, f"{{{_OOXML_NS}}}v")
-        value_el.text = original_cache[ref]
+        value_el.text = cached_value
+        if cached_type is not None:
+            cell.attrib["t"] = cached_type
+        else:
+            cell.attrib.pop("t", None)
 
     return ET.tostring(saved_root, encoding="utf-8", xml_declaration=True)
 
