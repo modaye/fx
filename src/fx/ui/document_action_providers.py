@@ -18,7 +18,7 @@ from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.dialogs.output_filename_dialog import OutputFilenameDialog
 from fx.ui.icons import Icons
 from fx.ui.system_open import write_temp_copy
-from fx.ui.user_preferences import read_file_conflict_strategy
+from fx.ui.user_preferences import read_file_conflict_strategy, read_layer_double_pdf_dpi
 from fx.ui.workers.docx2pdf_worker import Docx2PdfWorker
 from fx.ui.workers.layer_double_pdf_worker import LayerDoublePdfWorker
 
@@ -79,7 +79,7 @@ class ExportDocxPdfProvider(ActionProvider):
         return n.is_file and n.name.lower().endswith(".docx")
 
     def add_actions(self, menu: QMenu, ctx: ActionContext) -> None:
-        act = QAction("转换pdf", ctx.host)
+        act = QAction("转换为PDF", ctx.host)
         act.setIcon(Icons.file_pdf())
 
         def _run() -> None:
@@ -96,7 +96,7 @@ class ExportDocxPdfProvider(ActionProvider):
                 folder_display_name=folder_label,
                 default_filename=default_name,
                 suffix=".pdf",
-                title="转换为pdf",
+                title="转换为PDF",
             )
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
@@ -125,7 +125,7 @@ class ExportDocxPdfProvider(ActionProvider):
             if sb is not None:
                 sb.start_task(
                     task_id,
-                    "转换为pdf（docx2pdf）",
+                    "转换为PDF（docx2pdf）",
                     total=Docx2PdfWorker.STAGE_TOTAL,
                     current=0,
                     status_text="排队…",
@@ -225,7 +225,7 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
 
     @property
     def priority(self) -> int:
-        # 高于普通「转换pdf」，使相关菜单项相邻且双层选项更靠前
+        # 高于普通「转换为PDF」，使相关菜单项相邻且双层选项更靠前
         return 63
 
     def applies_to(self, ctx: ActionContext) -> bool:
@@ -290,7 +290,7 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
             worker = LayerDoublePdfWorker(
                 docx_temp,
                 target_pdf,
-                dpi=LayerDoublePdfWorker.DEFAULT_DPI,
+                dpi=read_layer_double_pdf_dpi(),
                 parent=ctx.host,
             )
             setattr(ctx.host, "_layer_double_pdf_worker", worker)

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
     QCheckBox,
 )
+from loguru import logger
 
 from fx.domain.template_generation import (
     OUTPUT_FILENAME_COLUMN,
@@ -39,7 +40,7 @@ from fx.services.batch_docx_generation import (
     planned_batch_docx_output_collides_existing_file,
 )
 from fx.services.excel_workbook_editor import (
-    apply_sheet_edits_to_workbook_bytes,
+    apply_sheet_patch_edits_to_workbook_bytes,
     load_sheet_display_and_formula_state,
 )
 from fx.services.spreadsheet_service import SpreadsheetService
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
     from fx.ui.signals import AppSignals
 
 _SPREADSHEET_COLUMN_KEY = "spreadsheet_column_config"
+_SPREADSHEET_COLUMN_SHEETS_KEY = "sheets"
 
 
 class _CornerToggleButton(QCheckBox):
@@ -165,6 +167,7 @@ class SpreadsheetTab(QWidget):
         self._batch_worker: BatchDocxGenerationWorker | None = None
         self._recalc_worker: ExcelRecalcWorker | None = None
         self._visible_excel_cols: list[int] = []
+        self._formula_results_may_be_stale = False
 
         self._setup_ui()
         self._load_file()
@@ -330,6 +333,8 @@ class SpreadsheetTab(QWidget):
                 )
                 self._visible_excel_cols = vis
                 self._model.set_dataframe(df, formula_grid=fg)
+                if self._formula_results_may_be_stale:
+                    self._model.mark_all_formula_cells_stale()
             else:
                 self._visible_excel_cols = []
                 df = self._ss.load_sheet_from_bytes(
@@ -345,8 +350,24 @@ class SpreadsheetTab(QWidget):
                 self.setProperty("fx_sheet_name", sheet_name)
                 self._sync_workbook_tab_caption(sheet_name)
             self._refresh_batch_generate_ui()
+            self._schedule_table_view_refresh()
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "加载失败", f"无法加载数据:\n{e}")
+
+    def _schedule_table_view_refresh(self) -> None:
+        """表模型重置后在下一事件循环刷新表头、列宽与 viewport，避免部分 Qt 时序下只显示垂直表头。"""
+        self._proxy.invalidate()
+        self._table.clearSelection()
+        QTimer.singleShot(0, self._refresh_table_view_after_load)
+
+    def _refresh_table_view_after_load(self) -> None:
+        self._table.doItemsLayout()
+        self._table.horizontalHeader().viewport().update()
+        self._table.verticalHeader().viewport().update()
+        self._table.resizeColumnsToContents()
+        self._table.updateGeometry()
+        self._table.viewport().update()
+        self._update_corner_toggle_geometry()
 
     def _on_refresh_formulas(self) -> None:
         """将当前编辑合并进工作簿字节，在后台线程调用 Excel 重算后再回到主线程写回 VFS 并刷新表。"""
@@ -363,13 +384,19 @@ class SpreadsheetTab(QWidget):
         fg = self._model.formula_grid
         keep_vba = self._file_format == ".xlsm"
         try:
-            merged = apply_sheet_edits_to_workbook_bytes(
-                self._raw,
-                sheet,
-                df,
-                fg,
-                self._visible_excel_cols,
-                keep_vba=keep_vba,
+            dirty_cells = set(self._model.dirty_cells())
+            merged = (
+                apply_sheet_patch_edits_to_workbook_bytes(
+                    self._raw,
+                    sheet,
+                    df,
+                    fg,
+                    self._visible_excel_cols,
+                    dirty_cells,
+                    keep_vba=keep_vba,
+                )
+                if dirty_cells
+                else self._raw
             )
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "刷新公式", f"写回工作簿失败：\n{e}")
@@ -393,6 +420,7 @@ class SpreadsheetTab(QWidget):
         try:
             self._vfs.write_file_bytes(self._node_id, new_bytes)
             self._raw = new_bytes
+            self._formula_results_may_be_stale = False
             self._load_sheet(sheet_name)
             self._emit_status("已用 Excel 重算公式并写入工作区", 4500)
         except Exception as e:  # noqa: BLE001
@@ -418,6 +446,7 @@ class SpreadsheetTab(QWidget):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "刷新失败", f"无法读取工作区文件:\n{e}")
             return
+        self._formula_results_may_be_stale = False
         sheet = self._sheet_combo.currentText()
         if sheet:
             self._load_sheet(sheet)
@@ -447,23 +476,66 @@ class SpreadsheetTab(QWidget):
         if node is None:
             return
         raw_cfg = node.extra.get(_SPREADSHEET_COLUMN_KEY)
-        if not isinstance(raw_cfg, dict):
-            self._apply_column_config(list(self._model.dataframe.columns), list(self._model.dataframe.columns))
-            return
-        v = raw_cfg.get("visible_columns")
-        e = raw_cfg.get("editable_columns")
         cols = [str(c) for c in self._model.dataframe.columns]
+        cfg = self._column_config_for_current_sheet(raw_cfg, cols)
+        if cfg is None:
+            self._apply_column_config(cols, cols)
+            return
+        v = cfg.get("visible_columns")
+        e = cfg.get("editable_columns")
         visible = [str(x) for x in v] if isinstance(v, list) else cols
         editable = [str(x) for x in e] if isinstance(e, list) else cols
         self._apply_column_config(visible, editable)
 
+    def _column_config_for_current_sheet(self, raw_cfg: object, cols: list[str]) -> dict | None:
+        """
+        解析当前 sheet 的列配置。
+
+        Excel 工作簿多个 sheet 共享同一个 VFS 节点，旧版 node-level 配置会把 A sheet 的列配置误套到
+        B sheet，导致所有列被隐藏。新版按 sheet 名隔离；旧配置仅在列名与当前 sheet 有交集时兼容使用。
+        """
+        if not isinstance(raw_cfg, dict):
+            return None
+        if self._file_format in {".xlsx", ".xlsm"}:
+            sheets = raw_cfg.get(_SPREADSHEET_COLUMN_SHEETS_KEY)
+            sheet = self._sheet_combo.currentText().strip()
+            if isinstance(sheets, dict) and sheet:
+                cfg = sheets.get(sheet)
+                if isinstance(cfg, dict):
+                    return cfg
+            if self._column_config_intersects(raw_cfg, cols):
+                return raw_cfg
+            return None
+        return raw_cfg
+
+    def _column_config_intersects(self, cfg: dict, cols: list[str]) -> bool:
+        """旧配置兼容：至少有一个配置列存在于当前实际列时才认为可复用。"""
+        col_set = set(cols)
+        for key in ("visible_columns", "editable_columns"):
+            values = cfg.get(key)
+            if isinstance(values, list) and any(str(v) in col_set for v in values):
+                return True
+        return False
+
     def _save_column_config_patch(self, visible_columns: list[str], editable_columns: list[str]) -> None:
-        payload = {
-            _SPREADSHEET_COLUMN_KEY: {
-                "visible_columns": list(visible_columns),
-                "editable_columns": list(editable_columns),
-            },
+        cfg = {
+            "visible_columns": list(visible_columns),
+            "editable_columns": list(editable_columns),
         }
+        if self._file_format in {".xlsx", ".xlsm"}:
+            node = self._vfs.get(self._node_id)
+            raw = node.extra.get(_SPREADSHEET_COLUMN_KEY) if node is not None else None
+            root_cfg = dict(raw) if isinstance(raw, dict) else {}
+            sheets = root_cfg.get(_SPREADSHEET_COLUMN_SHEETS_KEY)
+            if not isinstance(sheets, dict):
+                sheets = {}
+            sheet = self._sheet_combo.currentText().strip()
+            if sheet:
+                sheets[sheet] = cfg
+            root_cfg[_SPREADSHEET_COLUMN_SHEETS_KEY] = sheets
+            payload = {_SPREADSHEET_COLUMN_KEY: root_cfg}
+        else:
+            payload = {_SPREADSHEET_COLUMN_KEY: cfg}
         self._vfs.merge_node_extra(self._node_id, payload)
 
     def save(self) -> None:
@@ -483,13 +555,18 @@ class SpreadsheetTab(QWidget):
             if not self._visible_excel_cols:
                 QMessageBox.warning(self, "保存失败", "无法解析 Excel 列映射，请重新加载该表。")
                 return
+            dirty_cells = set(self._model.dirty_cells())
+            if not dirty_cells:
+                self._emit_status("没有需要保存的更改", 2000)
+                return
             try:
-                new_bytes = apply_sheet_edits_to_workbook_bytes(
+                new_bytes = apply_sheet_patch_edits_to_workbook_bytes(
                     self._raw,
                     sheet,
                     df,
                     self._model.formula_grid,
                     self._visible_excel_cols,
+                    dirty_cells,
                     keep_vba=(ext == ".xlsm"),
                 )
             except Exception as e:  # noqa: BLE001
@@ -498,8 +575,13 @@ class SpreadsheetTab(QWidget):
             try:
                 self._vfs.write_file_bytes(self._node_id, new_bytes)
                 self._raw = new_bytes
-                self._load_sheet(sheet)
-                self._emit_status("已保存", 2500)
+                self._model.set_dirty(False)
+                self._formula_results_may_be_stale = True
+                self._model.mark_all_formula_cells_stale()
+                if self._model.stale_formula_count() > 0:
+                    self._emit_status("已保存；公式结果可能过时，可使用“用 Excel 重算公式”刷新", 4500)
+                else:
+                    self._emit_status("已保存", 2500)
                 self._update_status()
             except Exception as e:  # noqa: BLE001
                 QMessageBox.critical(self, "保存失败", str(e))
@@ -609,9 +691,13 @@ class SpreadsheetTab(QWidget):
         if callable(apply_nodes) and result.created_node_ids:
             apply_nodes(result.created_node_ids)
         else:
-            refresh = getattr(self._host, "refresh_tree", None)
-            if callable(refresh):
-                refresh()
+            resync = getattr(self._host, "resync_tree_folders_under_parents_of_nodes", None)
+            if callable(resync) and result.created_node_ids:
+                resync(result.created_node_ids)
+            else:
+                refresh = getattr(self._host, "refresh_tree", None)
+                if callable(refresh):
+                    refresh()
         sig = self._signals
         if sig is not None:
             sig.generation_task_finished.emit(task_id, result)
@@ -795,7 +881,10 @@ class SpreadsheetTab(QWidget):
         if self._visible_columns:
             visible = f"  |  显示列: {len(self._visible_columns)}"
         checked = f"  |  已勾选: {self._model.checked_count()} / {self._model.rowCount()}"
-        self._status.setText(f"{len(df)} 行 × {len(df.columns)} 列{dirty}{filtered}{visible}{checked}")
+        stale = ""
+        if self._model.stale_formula_count() > 0:
+            stale = f"  |  公式待刷新: {self._model.stale_formula_count()}"
+        self._status.setText(f"{len(df)} 行 × {len(df.columns)} 列{dirty}{filtered}{visible}{checked}{stale}")
 
     def _toggle_all_rows(self) -> None:
         should_check_all = self._model.checked_count() != self._model.rowCount()
@@ -810,15 +899,22 @@ class SpreadsheetTab(QWidget):
 
     def _apply_column_config(self, visible_columns: list[str], editable_columns: list[str]) -> None:
         all_columns = [str(c) for c in self._model.dataframe.columns]
-        visible_set = {str(c) for c in visible_columns}
-        editable_set = {str(c) for c in editable_columns}
+        all_set = set(all_columns)
+        visible_set = {str(c) for c in visible_columns if str(c) in all_set}
+        editable_set = {str(c) for c in editable_columns if str(c) in all_set}
+        if not visible_set and all_columns:
+            visible_set = set(all_columns)
+        if not editable_set and all_columns:
+            editable_set = set(all_columns)
         self._visible_columns = visible_set
         self._editable_columns = editable_set
         self._model.set_editable_columns(editable_set)
-
+        hidden_columns = []
         for index, column_name in enumerate(all_columns):
+            if column_name not in visible_set:
+                hidden_columns.append(column_name)
             self._table.setColumnHidden(index, column_name not in visible_set)
-
+        logger.debug("hidden: {}->{}/{}", hidden_columns, len(hidden_columns), len(all_columns))
         self._refresh_batch_generate_ui()
 
     def _current_dialog_visible_columns(self, columns: list[str]) -> list[str]:

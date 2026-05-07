@@ -7,10 +7,12 @@ Excel 工作簿就地编辑：与 pandas Tab 对齐的可见列、公式元数�
 from __future__ import annotations
 
 import math
+import zipfile
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import openpyxl
 import pandas as pd
@@ -24,6 +26,9 @@ from fx.services.spreadsheet_service import (
 )
 
 _EXCEL_DEBUG_MAX_SAMPLES = 24
+_OOXML_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+ET.register_namespace("", _OOXML_NS)
 
 
 def _excel_a1(c0: int, excel_row: int) -> str:
@@ -47,7 +52,8 @@ def visible_excel_column_indices_0based(
     与 ``drop_hidden_excel_columns`` 之后 DataFrame 的列顺序对齐（按列索引，而非仅表头字符串匹配）。
     """
     hidden = excel_hidden_column_0based_indexes_bytes(data, sheet_name)
-    wb = openpyxl.load_workbook(BytesIO(data), data_only=False, read_only=False)
+    bio = BytesIO(data)
+    wb = openpyxl.load_workbook(bio, data_only=False, read_only=False)
     try:
         ws = wb[sheet_name]
         max_col = int(ws.max_column or 1)
@@ -61,6 +67,7 @@ def visible_excel_column_indices_0based(
         return candidates[:expected_visible_count]
     finally:
         wb.close()
+        bio.close()
 
 
 def read_formula_grid_for_sheet(
@@ -74,7 +81,8 @@ def read_formula_grid_for_sheet(
     """
     读取与当前 DataFrame 对齐的公式网格：有公式则为 ``=...`` 字符串，否则为 ``None``。
     """
-    wb = openpyxl.load_workbook(BytesIO(data), data_only=False, keep_vba=True)
+    bio = BytesIO(data)
+    wb = openpyxl.load_workbook(bio, data_only=False, keep_vba=True)
     try:
         ws = wb[sheet_name]
         grid: list[list[str | None]] = []
@@ -96,11 +104,14 @@ def read_formula_grid_for_sheet(
         return grid
     finally:
         wb.close()
+        bio.close()
 
 
 def _is_missing_excel_cached_display(val: Any) -> bool:
     """openpyxl / pandas 单元格值是否视为「无可用展示值」。"""
     if val is None:
+        return True
+    if isinstance(val, str) and val.strip() == "":
         return True
     try:
         return bool(pd.isna(val))
@@ -133,7 +144,8 @@ def merge_data_only_cached_values_into_dataframe(
     NaN，而本机用 Excel 打开能看到值；此处与 :func:`read_formula_grid_for_sheet` 的行列映射一致，
     专门补足展示用的缓存值。编辑时仍由模型 ``EditRole`` + ``formula_grid`` 显示 ``=...``。
     """
-    wb = openpyxl.load_workbook(BytesIO(data), data_only=True, read_only=False)
+    bio = BytesIO(data)
+    wb = openpyxl.load_workbook(bio, data_only=True, read_only=False)
     filled_formula = 0
     missing_cache_formula = 0
     filled_plain = 0
@@ -171,8 +183,11 @@ def merge_data_only_cached_values_into_dataframe(
                                 f"data_only缓存={cached!r} openpyxl数据类型={cell.data_type!r}",
                             )
                         cur = out.iat[i, j]
-                        if isinstance(cur, str) and cur.strip().startswith("="):
-                            out.iat[i, j] = pd.NA
+                        if _is_missing_excel_cached_display(cur) or (
+                            isinstance(cur, str) and cur.strip().startswith("=")
+                        ):
+                            # openpyxl 保存公式后不会生成计算缓存；先显示公式文本，等待用户用 Excel 重算刷新结果。
+                            out.iat[i, j] = formula_grid[i][j]
                 else:
                     cur = out.iat[i, j]
                     if _is_missing_excel_cached_display(cur) and not _is_missing_excel_cached_display(
@@ -204,6 +219,7 @@ def merge_data_only_cached_values_into_dataframe(
         return out
     finally:
         wb.close()
+        bio.close()
 
 
 def _python_value_for_openpyxl(val: Any) -> Any:
@@ -217,6 +233,130 @@ def _python_value_for_openpyxl(val: Any) -> Any:
         except Exception:  # noqa: BLE001
             return val
     return val
+
+
+def _restore_formula_caches_in_sheet_xml(
+    original_xml: bytes,
+    saved_xml: bytes,
+) -> bytes:
+    """
+    将 ``saved_xml`` 中未直接编辑的公式格缓存 ``<v>`` 恢复为 ``original_xml`` 的旧值。
+
+    ``openpyxl`` 在 ``wb.save()`` 后会清掉公式缓存；这里仅恢复未直接编辑公式格的旧缓存，
+    以便 UI 后续可继续显示“上次计算结果”，并由上层决定是否标记为“可能过时”。
+    """
+    ns = {"x": _OOXML_NS}
+    original_root = ET.fromstring(original_xml)
+    saved_root = ET.fromstring(saved_xml)
+
+    original_cache: dict[str, str] = {}
+    for cell in original_root.findall(".//x:c", ns):
+        ref = cell.attrib.get("r")
+        if not ref:
+            continue
+        if cell.find("x:f", ns) is None:
+            continue
+        value_el = cell.find("x:v", ns)
+        if value_el is not None and value_el.text is not None:
+            original_cache[ref] = value_el.text
+
+    if not original_cache:
+        return saved_xml
+
+    for cell in saved_root.findall(".//x:c", ns):
+        ref = cell.attrib.get("r")
+        if not ref:
+            continue
+        if cell.find("x:f", ns) is None:
+            continue
+        if ref not in original_cache:
+            continue
+        value_el = cell.find("x:v", ns)
+        if value_el is None:
+            value_el = ET.SubElement(cell, f"{{{_OOXML_NS}}}v")
+        value_el.text = original_cache[ref]
+
+    return ET.tostring(saved_root, encoding="utf-8", xml_declaration=True)
+
+
+def _restore_untouched_formula_caches_after_openpyxl_save(
+    original_bytes: bytes,
+    saved_bytes: bytes,
+) -> bytes:
+    """恢复 ``openpyxl`` 保存后被清空的未改动公式缓存值。"""
+    zin_orig = zipfile.ZipFile(BytesIO(original_bytes), "r")
+    try:
+        zin_saved = zipfile.ZipFile(BytesIO(saved_bytes), "r")
+        try:
+            out = BytesIO()
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+                for info in zin_saved.infolist():
+                    raw = zin_saved.read(info.filename)
+                    if info.filename.startswith("xl/worksheets/") and info.filename.endswith(".xml"):
+                        try:
+                            original_raw = zin_orig.read(info.filename)
+                        except KeyError:
+                            original_raw = raw
+                        raw = _restore_formula_caches_in_sheet_xml(
+                            original_raw,
+                            raw,
+                        )
+                    zout.writestr(info, raw)
+            return out.getvalue()
+        finally:
+            zin_saved.close()
+    finally:
+        zin_orig.close()
+
+
+def apply_sheet_patch_edits_to_workbook_bytes(
+    xlsx_bytes: bytes,
+    sheet_name: str,
+    df: pd.DataFrame,
+    formula_grid: list[list[str | None]],
+    visible_excel_cols_0based: list[int],
+    dirty_cells: set[tuple[int, int]],
+    *,
+    keep_vba: bool = True,
+) -> bytes:
+    """
+    仅将脏单元格写回工作簿，并恢复未改动公式格的旧缓存值。
+
+    说明：
+        ``openpyxl`` 保存后会清掉整个工作簿的公式缓存；为了让未改动公式格继续显示
+        “上次计算结果”，这里在保存后把原始工作簿中未改动公式格的 ``<v>`` 恢复回来。
+    """
+    if not dirty_cells:
+        return xlsx_bytes
+
+    bio = BytesIO(xlsx_bytes)
+    wb = openpyxl.load_workbook(bio, keep_vba=keep_vba)
+    try:
+        if sheet_name not in wb.sheetnames:
+            msg = f"工作表不存在: {sheet_name}"
+            raise ValueError(msg)
+        ws = wb[sheet_name]
+        for i, j in sorted(dirty_cells):
+            if i < 0 or j < 0 or j >= len(visible_excel_cols_0based):
+                continue
+            if i >= len(df):
+                continue
+            excel_row = 2 + i
+            c0 = visible_excel_cols_0based[j]
+            cell = ws.cell(row=excel_row, column=c0 + 1)
+            f_cell: str | None = None
+            if i < len(formula_grid) and j < len(formula_grid[i]):
+                f_cell = formula_grid[i][j]
+            if f_cell and str(f_cell).strip().startswith("="):
+                cell.value = str(f_cell).strip()
+            else:
+                cell.value = _python_value_for_openpyxl(df.iat[i, j])
+        out = BytesIO()
+        wb.save(out)
+        saved_bytes = out.getvalue()
+        return _restore_untouched_formula_caches_after_openpyxl_save(xlsx_bytes, saved_bytes)
+    finally:
+        wb.close()
 
 
 def apply_sheet_edits_to_workbook_bytes(
@@ -233,34 +373,20 @@ def apply_sheet_edits_to_workbook_bytes(
 
     ``formula_grid`` 与 ``df`` 形状须一致；若某格为 ``=`` 开头的公式字符串，则写入公式，否则写入 ``df`` 中的常量值。
     """
-    bio = BytesIO(xlsx_bytes)
-    wb = openpyxl.load_workbook(bio, keep_vba=keep_vba)
-    try:
-        if sheet_name not in wb.sheetnames:
-            msg = f"工作表不存在: {sheet_name}"
-            raise ValueError(msg)
-        ws = wb[sheet_name]
-        nrows = len(df)
-        ncols = len(df.columns)
-        for i in range(nrows):
-            excel_row = 2 + i
-            for j in range(ncols):
-                if j >= len(visible_excel_cols_0based):
-                    continue
-                c0 = visible_excel_cols_0based[j]
-                cell = ws.cell(row=excel_row, column=c0 + 1)
-                f_cell: str | None = None
-                if i < len(formula_grid) and j < len(formula_grid[i]):
-                    f_cell = formula_grid[i][j]
-                if f_cell and str(f_cell).strip().startswith("="):
-                    cell.value = str(f_cell).strip()
-                else:
-                    cell.value = _python_value_for_openpyxl(df.iat[i, j])
-        out = BytesIO()
-        wb.save(out)
-        return out.getvalue()
-    finally:
-        wb.close()
+    dirty_cells = {
+        (i, j)
+        for i in range(len(df))
+        for j in range(min(len(df.columns), len(visible_excel_cols_0based)))
+    }
+    return apply_sheet_patch_edits_to_workbook_bytes(
+        xlsx_bytes,
+        sheet_name,
+        df,
+        formula_grid,
+        visible_excel_cols_0based,
+        dirty_cells,
+        keep_vba=keep_vba,
+    )
 
 
 def recalculate_excel_workbook_with_xlwings(path: Path) -> None:
@@ -360,6 +486,7 @@ def load_sheet_display_and_formula_state(
 
 __all__ = [
     "apply_sheet_edits_to_workbook_bytes",
+    "apply_sheet_patch_edits_to_workbook_bytes",
     "load_sheet_display_and_formula_state",
     "merge_data_only_cached_values_into_dataframe",
     "read_formula_grid_for_sheet",

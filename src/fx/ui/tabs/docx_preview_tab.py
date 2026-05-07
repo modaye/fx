@@ -60,6 +60,14 @@ def _build_preview_widget(parent: QWidget | None) -> tuple[QWidget, str]:
         return w, "textbrowser"
 
 
+def _same_path(a: Path, b: Path) -> bool:
+    """比较两个路径是否指向同一临时文件，兼容文件已被外部程序占用的情况。"""
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return a == b
+
+
 class DocxPreviewTab(QWidget):
     """
     使用 :class:`~fx.services.docx_html.DocxHtmlPreview` 渲染 HTML，
@@ -157,6 +165,7 @@ class DocxPreviewTab(QWidget):
         self._open_btn = QPushButton("在 Word/WPS 中打开", self)
         self._open_btn.setProperty("primary", True)
         self._open_btn.setStyleSheet(PRIMARY_OPEN_BUTTON_STYLE)
+        self._open_btn.setToolTip("导出临时副本后使用系统默认程序打开，并监听保存后同步回工作区")
         self._open_btn.clicked.connect(self._open_in_default_app)
         toolbar.addWidget(self._open_btn)
 
@@ -250,7 +259,7 @@ class DocxPreviewTab(QWidget):
             self._variables = []
             QMessageBox.warning(self, "转换失败", f"无法生成为 HTML 预览:\n{e}")
 
-    def reload_from_vfs(self) -> None:
+    def reload_from_vfs(self, *, source_path: Path | None = None) -> None:
         """VFS 已由外部保存同步后，更新临时文件并刷新 HTML 预览。"""
         if self._preview_widget is None:
             return
@@ -260,21 +269,34 @@ class DocxPreviewTab(QWidget):
             QMessageBox.warning(self, "刷新失败", f"无法读取工作区文件:\n{e}")
             return
         if self._local_path is not None and self._local_path.exists():
-            self._local_path.write_bytes(data)
+            should_write_temp = source_path is None or not _same_path(self._local_path, source_path)
+            if should_write_temp:
+                try:
+                    self._local_path.write_bytes(data)
+                except OSError as e:
+                    _LOG.warning("无法更新 Word 预览临时文件，改用新临时副本: %s", e)
+                    self._local_path = None
         self._load_template()
         self._emit_status("已从外部编辑更新预览", 3500)
 
     def _open_in_default_app(self) -> None:
+        node = self._vfs.get(self._node_id)
+        name = node.name if node else "preview.docx"
+        tmp: Path | None = None
         try:
-            path = self._materialize()
-            open_local_default(path)
+            data = self._vfs.read_file_bytes(self._node_id)
+            tmp = write_temp_copy(name, data)
+            open_local_default(tmp)
             reg = getattr(self.window(), "register_external_temp_open", None)
             if callable(reg):
-                reg(self._node_id, path)
-            node = self._vfs.get(self._node_id)
-            name = node.name if node else path.name
+                reg(self._node_id, tmp)
             self._emit_status(f"已在系统默认应用中打开: {name}")
-        except OSError as e:
+        except Exception as e:  # noqa: BLE001
+            if tmp is not None:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
             QMessageBox.warning(
                 self,
                 "打开失败",

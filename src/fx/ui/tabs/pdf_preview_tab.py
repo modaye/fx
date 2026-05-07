@@ -346,7 +346,7 @@ class PdfPreviewTab(QWidget):
             return self._view.pageNavigator()
         return None
 
-    def reload_from_vfs(self) -> None:
+    def reload_from_vfs(self, *, source_path: Path | None = None) -> None:
         """VFS 已同步后，更新临时 PDF 并重新载入视图。"""
         try:
             data = self._vfs.read_file_bytes(self._node_id)
@@ -354,7 +354,12 @@ class PdfPreviewTab(QWidget):
             QMessageBox.warning(self, "刷新失败", f"无法读取工作区文件:\n{exc}")
             return
         if self._local_path is not None and self._local_path.exists():
-            self._local_path.write_bytes(data)
+            try:
+                same_source = source_path is not None and self._local_path.resolve() == source_path.resolve()
+            except OSError:
+                same_source = False
+            if not same_source:
+                self._local_path.write_bytes(data)
             err = self._document.load(str(self._local_path))
             if err != QPdfDocument.Error.None_:
                 QMessageBox.warning(self, "刷新失败", self._build_pdf_load_error_message(err))

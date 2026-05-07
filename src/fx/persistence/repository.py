@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlmodel import Session
 
 from fx.domain.dtos import NodeDTO
@@ -46,7 +46,11 @@ class NodeRepository:
         stmt = (
             select(VfsNodeRow)
             .where(VfsNodeRow.parent_id == parent_id)
-            .order_by(VfsNodeRow.order_index, VfsNodeRow.name)
+            .order_by(
+                case((VfsNodeRow.kind == NodeKind.FOLDER.value, 0), else_=1),
+                VfsNodeRow.order_index,
+                VfsNodeRow.name,
+            )
         )
         rows = list(self._session.scalars(stmt))
         return [_row_to_dto(r) for r in rows]

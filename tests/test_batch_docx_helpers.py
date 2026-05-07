@@ -71,7 +71,7 @@ def test_planned_batch_collision_when_target_docx_exists(
     out_parent = parent.id
 
     if create_subfolder:
-        sub = vfs.create_folder(parent.id, "out")
+        sub = vfs.create_folder(ROOT_NODE_ID, "out")
         conflict_name = "x.docx"
         vfs.create_file(sub.id, conflict_name, b"old")
     else:

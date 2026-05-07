@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QThread, Signal
 from sqlmodel import Session
@@ -52,6 +53,9 @@ class LocalImportWorker(QThread):
     interrupted = Signal()
     """用户取消（``requestInterruption``）或导入路径内触发 :class:`ImportCancelled`。"""
 
+    file_access_error = Signal(str, str)
+    """读取本机文件失败：``path``、错误说明。主线程须调用 :meth:`resolve_file_access_error`。"""
+
     all_finished = Signal()
     """全部顶层任务正常结束（未中断）。"""
 
@@ -69,6 +73,24 @@ class LocalImportWorker(QThread):
         self._target_parent_id = target_parent_id
         self._jobs = jobs
         self._conflict = normalize_file_conflict_strategy(conflict_strategy)
+        self._decision_event = Event()
+        self._decision: str | None = None
+        self._apply_all_decision: str | None = None
+        self._auto_retry_attempted: set[str] = set()
+
+    def resolve_file_access_error(self, decision: str, *, apply_all: bool = False) -> None:
+        """
+        主线程回复文件读取失败的处理策略。
+
+        ``decision`` 为 ``retry`` / ``skip`` / ``cancel``；``apply_all`` 为 True 时，
+        ``skip`` 和 ``cancel`` 会直接应用到后续同类错误，``retry`` 每个文件只自动重试一次，
+        避免同一被占用文件无限快速循环。
+        """
+        d = decision if decision in {"retry", "skip", "cancel"} else "cancel"
+        if apply_all:
+            self._apply_all_decision = d
+        self._decision = d
+        self._decision_event.set()
 
     def run(self) -> None:  # type: ignore[override]
         paths = [p.resolve() for p, _ in self._jobs]
@@ -92,6 +114,23 @@ class LocalImportWorker(QThread):
                 done += 1
                 self.progress.emit(min(done, total), total, fname)
 
+            def handle_read_error(path: Path, error: Exception) -> str:
+                key = str(path.resolve())
+                if self._apply_all_decision is not None:
+                    if self._apply_all_decision != "retry":
+                        return self._apply_all_decision
+                    if key not in self._auto_retry_attempted:
+                        self._auto_retry_attempted.add(key)
+                        return "retry"
+
+                self._decision = None
+                self._decision_event.clear()
+                self.file_access_error.emit(key, str(error))
+                while not self._decision_event.wait(0.1):
+                    if cancel_check():
+                        return "cancel"
+                return self._decision or "cancel"
+
             self.progress.emit(0, total, "开始导入…")
 
             for src_path, excel_sheets in self._jobs:
@@ -107,6 +146,7 @@ class LocalImportWorker(QThread):
                         self._target_parent_id,
                         excel_visible_sheets=excel_sheets,
                         on_file_imported=tick,
+                        on_file_read_error=handle_read_error,
                         conflict=self._conflict,
                         cancel_check=cancel_check,
                     )

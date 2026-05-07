@@ -87,13 +87,18 @@ class TestVfsTreeModelStructure:
             session.close()
             engine.dispose()
 
-    def test_display_role_and_decoration(self, qapp, tree_model_env) -> None:
-        model, _vfs, _session, _engine, _root = tree_model_env
-        idx = model.index(0, 0, QModelIndex())
-        name = model.data(idx, Qt.ItemDataRole.DisplayRole)
-        assert name == "MyFolder"
-        deco = model.data(idx, Qt.ItemDataRole.DecorationRole)
-        assert deco is not None
+    def test_notify_folder_children_resync_repairs_stale_cache(self, qapp, tree_model_env) -> None:
+        """缓存与 VFS 不一致时，单父级 resync 可恢复行数且不 reset 整模型。"""
+        model, vfs, _session, _engine, _root = tree_model_env
+        folder_idx = model.index(0, 0, QModelIndex())
+        folder_id = model.node_id_from_index(folder_idx)
+        assert folder_id is not None
+        assert model.rowCount(folder_idx) == 1
+        # 故意破坏父级子列表缓存（模拟漏信号或外部不一致）
+        model._cache[folder_id] = []  # noqa: SLF001
+        assert model.rowCount(folder_idx) == 0
+        model.notify_folder_children_resync(folder_id)
+        assert model.rowCount(folder_idx) == 1
 
 
 class TestVfsTreeModelDragDrop:
@@ -187,6 +192,35 @@ class TestVfsTreeModelIncrementalNotify:
         dto = vfs.create_folder(ROOT_NODE_ID, "Fresh")
         model.notify_node_inserted(ROOT_NODE_ID, dto.id)
         assert model.rowCount(QModelIndex()) == n0 + 1
+
+    def test_notify_node_removed_three_times_sequential(self, qapp, tmp_path: Path) -> None:
+        """连续多次增量删除：回归 Qt removeRows 与父缓存一致性（曾导致重复删除崩溃）。"""
+        root = tmp_path / "ws_seq_del"
+        root.mkdir()
+        (root / "data").mkdir()
+        init_catalog_db(root)
+        engine = catalog_engine(root)
+        session = Session(engine)
+        try:
+            vfs = VirtualFsService(session, StoragePort(root))
+            model = VfsTreeModel(vfs, FileIconRegistry(), None)
+            ids: list[str] = []
+            for name in ("a.txt", "b.txt", "c.txt"):
+                ids.append(vfs.create_file(ROOT_NODE_ID, name, b"x").id)
+            assert model.rowCount(QModelIndex()) == 3
+            for nid in ids:
+                kids = [n.id for n in vfs.list_children(ROOT_NODE_ID)]
+                row = kids.index(nid)
+                sub = vfs.subtree_node_ids(nid)
+                vfs.delete_subtree(nid)
+                model.notify_node_removed(ROOT_NODE_ID, nid, row, sub)
+                for _ in range(30):
+                    qapp.processEvents()
+            assert vfs.list_children(ROOT_NODE_ID) == []
+            assert model.rowCount(QModelIndex()) == 0
+        finally:
+            session.close()
+            engine.dispose()
 
     def test_notify_node_removed(self, qapp, tree_model_env) -> None:
         model, vfs, _session, _engine, _root = tree_model_env

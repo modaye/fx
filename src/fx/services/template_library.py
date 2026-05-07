@@ -1,0 +1,168 @@
+"""应用级文件模板库：模板文件复制到 app data，由程序托管。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fx.paths import get_app_data_dir
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateLibraryItem:
+    """模板库条目。"""
+
+    id: str
+    name: str
+    original_filename: str
+    stored_filename: str
+    created_at: str
+    updated_at: str
+
+    @property
+    def suffix(self) -> str:
+        return Path(self.original_filename).suffix
+
+
+class TemplateLibraryService:
+    """管理复制到应用数据目录中的模板文件。"""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = (root or get_app_data_dir() / "template_library").resolve()
+        self._files_dir = self._root / "files"
+        self._manifest_path = self._root / "templates.json"
+        self._files_dir.mkdir(parents=True, exist_ok=True)
+
+    def _now(self) -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    def _read_rows(self) -> list[dict[str, str]]:
+        if not self._manifest_path.is_file():
+            return []
+        try:
+            data = json.loads(self._manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [x for x in data if isinstance(x, dict)]
+
+    def _write_rows(self, rows: list[dict[str, str]]) -> None:
+        self._root.mkdir(parents=True, exist_ok=True)
+        self._manifest_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def list_templates(self) -> list[TemplateLibraryItem]:
+        """返回按名称排序的模板条目。"""
+        rows = self._read_rows()
+        items = [
+            TemplateLibraryItem(
+                id=str(r.get("id", "")),
+                name=str(r.get("name", "")),
+                original_filename=str(r.get("original_filename", "")),
+                stored_filename=str(r.get("stored_filename", "")),
+                created_at=str(r.get("created_at", "")),
+                updated_at=str(r.get("updated_at", "")),
+            )
+            for r in rows
+            if r.get("id") and r.get("stored_filename")
+        ]
+        return sorted(items, key=lambda x: x.name.casefold())
+
+    def add_template(self, source: Path, name: str | None = None) -> TemplateLibraryItem:
+        """复制本机文件到模板库。"""
+        src = source.resolve()
+        if not src.is_file():
+            raise FileNotFoundError(f"模板文件不存在: {src}")
+        tid = uuid.uuid4().hex
+        stored = f"{tid}{src.suffix.lower()}"
+        shutil.copy2(src, self._files_dir / stored)
+        now = self._now()
+        row = {
+            "id": tid,
+            "name": (name or src.stem).strip() or src.name,
+            "original_filename": src.name,
+            "stored_filename": stored,
+            "created_at": now,
+            "updated_at": now,
+        }
+        rows = self._read_rows()
+        rows.append(row)
+        self._write_rows(rows)
+        return self._row_to_item(row)
+
+    def rename_template(self, template_id: str, name: str) -> None:
+        """修改模板显示名。"""
+        rows = self._read_rows()
+        changed = False
+        for row in rows:
+            if row.get("id") == template_id:
+                row["name"] = name.strip() or row.get("name", "")
+                row["updated_at"] = self._now()
+                changed = True
+                break
+        if changed:
+            self._write_rows(rows)
+
+    def replace_template_file(self, template_id: str, source: Path) -> None:
+        """替换某个模板的文件内容。"""
+        src = source.resolve()
+        if not src.is_file():
+            raise FileNotFoundError(f"模板文件不存在: {src}")
+        rows = self._read_rows()
+        for row in rows:
+            if row.get("id") != template_id:
+                continue
+            old = row.get("stored_filename", "")
+            if old:
+                try:
+                    (self._files_dir / old).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            stored = f"{template_id}{src.suffix.lower()}"
+            shutil.copy2(src, self._files_dir / stored)
+            row["stored_filename"] = stored
+            row["original_filename"] = src.name
+            row["updated_at"] = self._now()
+            self._write_rows(rows)
+            return
+        raise KeyError(template_id)
+
+    def delete_template(self, template_id: str) -> None:
+        """删除模板条目及托管文件。"""
+        rows = self._read_rows()
+        kept: list[dict[str, str]] = []
+        for row in rows:
+            if row.get("id") == template_id:
+                stored = row.get("stored_filename", "")
+                if stored:
+                    try:
+                        (self._files_dir / stored).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                continue
+            kept.append(row)
+        self._write_rows(kept)
+
+    def read_template_bytes(self, template_id: str) -> bytes:
+        """读取模板文件内容。"""
+        for item in self.list_templates():
+            if item.id == template_id:
+                return (self._files_dir / item.stored_filename).read_bytes()
+        raise KeyError(template_id)
+
+    def _row_to_item(self, row: dict[str, str]) -> TemplateLibraryItem:
+        return TemplateLibraryItem(
+            id=str(row.get("id", "")),
+            name=str(row.get("name", "")),
+            original_filename=str(row.get("original_filename", "")),
+            stored_filename=str(row.get("stored_filename", "")),
+            created_at=str(row.get("created_at", "")),
+            updated_at=str(row.get("updated_at", "")),
+        )
+
+
+__all__ = ["TemplateLibraryItem", "TemplateLibraryService"]

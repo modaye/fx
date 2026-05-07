@@ -273,6 +273,16 @@ def _derive_rel_dirs_and_out_fname(
     return rel_dirs, fname
 
 
+def _output_parent_for_relative_dirs(output_parent_id: str, rel_dirs: list[str]) -> str:
+    """
+    保存文件名含目录段时，按虚拟根目录解析；仅文件名仍落在默认输出父目录。
+
+    用户在数据表中配置的 ``data/template/a.docx`` 通常是从树顶层写起，而不是从数据文件所在
+    ``data`` 目录再追加一层 ``data``。
+    """
+    return ROOT_NODE_ID if rel_dirs else output_parent_id
+
+
 def planned_batch_docx_output_collides_existing_file(
     vfs: VirtualFsService,
     workspace_root: Path,
@@ -323,10 +333,11 @@ def planned_batch_docx_output_collides_existing_file(
             except ValueError:
                 continue
 
+            base_parent_id = _output_parent_for_relative_dirs(output_parent_id, rel_dirs)
             if rel_dirs:
-                folder_id = _resolve_folder_chain_readonly(vfs, output_parent_id, rel_dirs)
+                folder_id = _resolve_folder_chain_readonly(vfs, base_parent_id, rel_dirs)
             else:
-                folder_id = output_parent_id
+                folder_id = base_parent_id
             if folder_id is None:
                 continue
             if vfs.find_child_file_by_name(folder_id, fname) is not None:
@@ -486,7 +497,7 @@ class BatchDocxGenerationService:
 
                 nid, skip = _put_docx(
                     vfs,
-                    output_parent_id,
+                    _output_parent_for_relative_dirs(output_parent_id, rel_dirs),
                     rel_dirs,
                     out_fname,
                     out_bytes,

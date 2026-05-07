@@ -53,6 +53,20 @@ class VirtualFsService:
     def list_children(self, parent_id: str | None) -> list[NodeDTO]:
         return self._repo.list_children(parent_id)
 
+    def ordered_child_ids(self, parent_id: str) -> list[str]:
+        """
+        与目录树模型一致的直接子节点 id 顺序。
+
+        根目录下若存在系统「回收站」文件夹且尚未排在末尾，则移至末尾；
+        与 :meth:`fx.ui.tree_model.VfsTreeModel` 内缓存规则一致，供删除/移动等计算行号使用。
+        """
+        kids = [n.id for n in self.list_children(parent_id)]
+        if parent_id == ROOT_NODE_ID:
+            b = self.find_recycle_bin_folder()
+            if b is not None and b.id in kids and kids[-1] != b.id:
+                kids = [x for x in kids if x != b.id] + [b.id]
+        return kids
+
     def root_id(self) -> str:
         return ROOT_NODE_ID
 
@@ -385,7 +399,13 @@ class VirtualFsService:
         if not kids or kids[-1] == b.id:
             return
         rest = [x for x in kids if x != b.id]
-        self.reorder_within_parent(ROOT_NODE_ID, rest + [b.id])
+        for idx, nid in enumerate(rest + [b.id]):
+            row = self._session.get(VfsNodeRow, nid)
+            if row is None:
+                continue
+            row.order_index = idx
+            self._repo.save(row)
+        self._session.commit()
 
     def ensure_recycle_bin_folder(self) -> NodeDTO:
         """
@@ -497,6 +517,45 @@ class VirtualFsService:
         """在指定文件夹下生成不与现有子节点冲突的文件名。"""
         return self._unique_name(parent_id, desired)
 
+    def suggest_copy_name(self, parent_id: str, original: str) -> str:
+        """生成 ``a copy.ext`` / ``a copy(1).ext`` 风格的副本名称。"""
+        p = Path(original)
+        if p.suffix and original != p.suffix:
+            stem = original[: -len(p.suffix)]
+            suffix = p.suffix
+        else:
+            stem = original
+            suffix = ""
+        first = f"{stem} copy{suffix}"
+        if not self._repo.child_name_exists(parent_id, first):
+            return first
+        for i in range(1, 10000):
+            candidate = f"{stem} copy({i}){suffix}"
+            if not self._repo.child_name_exists(parent_id, candidate):
+                return candidate
+        raise VirtualFsError("无法生成副本名称")
+
+    def clone_node_to_parent(self, node_id: str, target_parent_id: str, *, new_name: str | None = None) -> NodeDTO:
+        """
+        复制文件或文件夹子树到目标目录。
+
+        ``new_name`` 为空时按 ``copy`` 命名规则生成副本名；文件内容与 ``extra`` 元数据一并复制。
+        """
+        node = self._repo.get(node_id)
+        if node is None:
+            raise VirtualFsError("节点不存在")
+        parent = self._repo.get(target_parent_id)
+        if parent is None or not parent.is_folder:
+            raise VirtualFsError("目标父节点无效")
+        name = (new_name or "").strip() or self.suggest_copy_name(target_parent_id, node.name)
+        if node.is_file:
+            data = self.read_file_bytes(node_id)
+            return self.create_file(target_parent_id, name, data, extra=dict(node.extra))
+        folder = self.create_folder(target_parent_id, name)
+        for child in self.list_children(node_id):
+            self.clone_node_to_parent(child.id, folder.id, new_name=child.name)
+        return folder
+
     # -- 从本地路径导入（复制到工作空间内；不保留外部引用） --
     def import_local_path(
         self,
@@ -505,6 +564,7 @@ class VirtualFsService:
         *,
         excel_visible_sheets: list[str] | None = None,
         on_file_imported: Callable[[str], None] | None = None,
+        on_file_read_error: Callable[[Path, Exception], str] | None = None,
         conflict: str = "auto_rename",
         cancel_check: Callable[[], bool] | None = None,
     ) -> NodeDTO | None:
@@ -518,7 +578,23 @@ class VirtualFsService:
             raise ImportCancelled()
 
         if source.is_file():
-            data = source.read_bytes()
+            while True:
+                try:
+                    data = source.read_bytes()
+                    break
+                except (OSError, PermissionError) as e:
+                    if on_file_read_error is None:
+                        raise
+                    decision = on_file_read_error(source, e)
+                    if decision == "retry":
+                        if cancel_check and cancel_check():
+                            raise ImportCancelled()
+                        continue
+                    if decision == "skip":
+                        if on_file_imported is not None:
+                            on_file_imported(source.name)
+                        return None
+                    raise ImportCancelled()
             file_extra: dict[str, Any] | None = None
             if excel_visible_sheets is not None and is_workbook_filename(source.name):
                 file_extra = {EXCEL_VISIBLE_SHEETS_KEY: list(excel_visible_sheets)}
@@ -538,6 +614,7 @@ class VirtualFsService:
                 source,
                 target_parent_id,
                 on_file_imported=on_file_imported,
+                on_file_read_error=on_file_read_error,
                 conflict=conflict,
                 cancel_check=cancel_check,
             )
@@ -565,6 +642,7 @@ class VirtualFsService:
         parent_id: str,
         *,
         on_file_imported: Callable[[str], None] | None = None,
+        on_file_read_error: Callable[[Path, Exception], str] | None = None,
         conflict: str = "auto_rename",
         cancel_check: Callable[[], bool] | None = None,
     ) -> NodeDTO:
@@ -580,6 +658,7 @@ class VirtualFsService:
                     child,
                     folder.id,
                     on_file_imported=on_file_imported,
+                    on_file_read_error=on_file_read_error,
                     conflict=conflict,
                     cancel_check=cancel_check,
                 )
@@ -588,6 +667,7 @@ class VirtualFsService:
                     child,
                     folder.id,
                     on_file_imported=on_file_imported,
+                    on_file_read_error=on_file_read_error,
                     conflict=conflict,
                     cancel_check=cancel_check,
                 )

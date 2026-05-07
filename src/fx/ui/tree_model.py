@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
 from PySide6.QtCore import QAbstractItemModel, QByteArray, QMimeData, QModelIndex, QObject, Qt, QTimer
 
 from fx.domain.dtos import NodeDTO
@@ -50,7 +51,8 @@ class VfsTreeModel(QAbstractItemModel):
     挂虚拟子行（各 sheet），由 :class:`_ExcelSheetPayload` 表示。
 
     顶层项为虚拟根 ``root`` 的直接子节点；不在视图中显示根本身。
-    结构变更优先使用 insert/remove/move 信号，避免 ``beginResetModel`` 以保留展开状态。
+    结构变更优先使用 insert/remove/move 或 :meth:`notify_folder_children_resync` 按父目录对齐，
+    避免 ``beginResetModel`` 以保留展开状态；仅在工作空间切换或无法解析父索引时全量重置。
     """
 
     def __init__(
@@ -214,25 +216,24 @@ class VfsTreeModel(QAbstractItemModel):
             idx = self.index(row, 0, idx)
         return idx
 
+    def index_for_node_id(self, node_id: str) -> QModelIndex:
+        """公开按节点 id 解析模型索引，供主窗口做展开/折叠菜单状态判断。"""
+        return self._index_for_node_id(node_id)
+
     # -- 缓存 --
+
+    def _vfs_ordered_children(self, parent_id: str) -> list[str]:
+        """与 ``VirtualFsService.ordered_child_ids`` 一致；不读写 ``_cache``。"""
+        return self._vfs.ordered_child_ids(parent_id)
 
     def _folder_child_vfs_ids(self, parent_id: str) -> list[str]:
         """某父节点在 VFS 中的真实子节点 id 列表（不含 Excel 虚拟 sheet）。"""
         if parent_id not in self._cache:
-            kids = [n.id for n in self._vfs.list_children(parent_id)]
-            if parent_id == self._root_id:
-                b = self._vfs.find_recycle_bin_folder()
-                if b is not None and b.id in kids and kids[-1] != b.id:
-                    kids = [x for x in kids if x != b.id] + [b.id]
-            self._cache[parent_id] = kids
+            self._cache[parent_id] = self._vfs_ordered_children(parent_id)
         return self._cache[parent_id]
 
     def _sync_cache_for_parent(self, parent_id: str) -> list[str]:
-        kids = [n.id for n in self._vfs.list_children(parent_id)]
-        if parent_id == self._root_id:
-            b = self._vfs.find_recycle_bin_folder()
-            if b is not None and b.id in kids and kids[-1] != b.id:
-                kids = [x for x in kids if x != b.id] + [b.id]
+        kids = self._vfs_ordered_children(parent_id)
         self._cache[parent_id] = kids
         return kids
 
@@ -257,6 +258,18 @@ class VfsTreeModel(QAbstractItemModel):
             self._cache.pop(nid, None)
             self._excel_sheet_cache.pop(nid, None)
 
+    def _cached_subtree_ids(self, root_id: str) -> frozenset[str]:
+        """根据当前模型缓存收集旧子树 id，用于 VFS 已删除后仍能完整清理索引载荷。"""
+        out: set[str] = set()
+        dq: deque[str] = deque([root_id])
+        while dq:
+            nid = dq.popleft()
+            if nid in out:
+                continue
+            out.add(nid)
+            dq.extend(self._cache.get(nid, []))
+        return frozenset(out)
+
     def _detach_subtree_payloads_after_structure_change(self, subtree_ids: frozenset[str]) -> None:
         """
         在 ``endRemoveRows`` / ``endResetModel`` 之后释放子树索引载荷。
@@ -264,6 +277,11 @@ class VfsTreeModel(QAbstractItemModel):
         若在 ``beginRemoveRows`` 与 ``endRemoveRows`` 之间对 ``internalPointer`` 执行
         ``deleteLater()``，部分 Qt 版本在收敛布局时仍可能短暂访问已释放对象导致崩溃。
         """
+        logger.debug(
+            "detach subtree payloads: {} node(s), {} sheet payload key(s)",
+            len(subtree_ids),
+            sum(1 for k in self._sheet_payloads if k[0] in subtree_ids),
+        )
         for nid in subtree_ids:
             p = self._payloads.pop(nid, None)
             if p is not None:
@@ -281,6 +299,75 @@ class VfsTreeModel(QAbstractItemModel):
 
     # -- 增量通知（供 MainWindow / 动作调用） --
 
+    def _purge_metadata_after_child_disappeared_from_parent(self, node_id: str) -> None:
+        """
+        某节点不再出现在其父下列表后，清理懒加载缓存与（若已删）子树索引载荷。
+
+        若节点仍在 VFS 中（如已移到其他父目录），仅清该节点子列表缓存，保留 ``_payload_for``。
+        """
+        if self._vfs.get(node_id) is None:
+            try:
+                st = frozenset(self._vfs.subtree_node_ids(node_id))
+            except Exception:  # noqa: BLE001
+                st = frozenset([node_id])
+            self._purge_subtree_cache_keys_only(st)
+            QTimer.singleShot(0, lambda m=self, s=st: m._detach_subtree_payloads_after_structure_change(s))
+        else:
+            self._cache.pop(node_id, None)
+            self._excel_sheet_cache.pop(node_id, None)
+
+    def notify_folder_children_resync(self, parent_id: str) -> None:
+        """
+        将 ``parent_id`` 下**直接子节点**行与 VFS 当前列表对齐（整块 remove+insert），不 ``beginResetModel``。
+
+        用于缓存与磁盘状态不一致、或无法安全单行 insert/remove 时的回退，语义类似 QFileSystemModel
+        对单目录的刷新。
+        """
+        pq = QModelIndex() if parent_id == self._root_id else self._parent_qmodel_index(parent_id)
+        if parent_id != self._root_id and not pq.isValid():
+            self.invalidate_and_reset()
+            return
+
+        new_kids = self._vfs_ordered_children(parent_id)
+
+        old_kids = self._cache.get(parent_id)
+        if old_kids == new_kids:
+            return
+
+        old_n = len(old_kids) if old_kids else 0
+        new_n = len(new_kids)
+
+        if old_kids is None:
+            self._cache[parent_id] = new_kids
+            for nid in new_kids:
+                self._payload_for(nid)
+            if new_n > 0:
+                self.beginInsertRows(pq, 0, new_n - 1)
+                self.endInsertRows()
+            return
+
+        removed_subtrees = [
+            self._cached_subtree_ids(x)
+            for x in old_kids
+            if x not in new_kids
+        ]
+
+        if old_n > 0:
+            self.beginRemoveRows(pq, 0, old_n - 1)
+            self._cache[parent_id] = []
+            self.endRemoveRows()
+
+        for st in removed_subtrees:
+            self._purge_subtree_cache_keys_only(st)
+            QTimer.singleShot(0, lambda m=self, s=st: m._detach_subtree_payloads_after_structure_change(s))
+
+        self._cache[parent_id] = new_kids
+        for nid in new_kids:
+            self._payload_for(nid)
+        if new_n > 0:
+            self.beginInsertRows(pq, 0, new_n - 1)
+            self.endInsertRows()
+
     def notify_node_inserted(self, parent_id: str, child_id: str) -> None:
         """在 VFS 已插入子节点后调用；若父级子列表尚未缓存则仅更新缓存（不 emit）。"""
         kids_after = [n.id for n in self._vfs.list_children(parent_id)]
@@ -295,7 +382,7 @@ class VfsTreeModel(QAbstractItemModel):
             self._payload_for(child_id)
             return
         if old != expected_before:
-            self.invalidate_and_reset()
+            self.notify_folder_children_resync(parent_id)
             return
         self.beginInsertRows(pq, row, row)
         self._cache[parent_id] = kids_after
@@ -318,6 +405,14 @@ class VfsTreeModel(QAbstractItemModel):
         """
         在 VFS 已删除子树后调用。
 
+        说明：
+            早期实现尝试对单节点删除走 ``beginRemoveRows`` / ``endRemoveRows`` 增量路径，
+            以保留展开状态；删除后 VFS 已不再包含目标节点，因此这里必须完全依赖删除前
+            的 ``row`` 与当前父级缓存做切片。与其它结构同步不同，单节点删除不主动释放
+            已删行的 ``internalPointer`` 载荷，避免 Qt 在 ``endRemoveRows`` 之后短时间内
+            仍访问旧索引对象时命中已释放 QObject 而崩溃；这些载荷会在后续整表 reset /
+            工作空间切换时统一回收。
+
         Args:
             parent_id: 被删节点的直接父 id。
             child_id: 被删根节点 id。
@@ -326,22 +421,59 @@ class VfsTreeModel(QAbstractItemModel):
         """
         pq = self._parent_qmodel_index(parent_id)
         if parent_id != self._root_id and not pq.isValid():
+            logger.warning(
+                "notify_node_removed: 无法解析父索引 parent_id={} child_id={}，执行 invalidate_and_reset",
+                parent_id,
+                child_id,
+            )
             self.invalidate_and_reset()
             return
 
         kids_before = self._cache.get(parent_id)
         if kids_before is None:
-            self.invalidate_and_reset()
+            logger.debug(
+                "notify_node_removed: parent cache miss parent_id={} child_id={}，仅清理元数据",
+                parent_id,
+                child_id,
+            )
+            self._purge_subtree_cache_keys_only(subtree_ids)
             return
         if row < 0 or row >= len(kids_before) or kids_before[row] != child_id:
+            logger.warning(
+                "notify_node_removed: cache 与删除参数不一致 parent_id={} row={} child_id={} "
+                "cache_len={} cache_at_row={}，执行 invalidate_and_reset",
+                parent_id,
+                row,
+                child_id,
+                len(kids_before),
+                kids_before[row] if 0 <= row < len(kids_before) else None,
+            )
             self.invalidate_and_reset()
             return
+
+        expected_after = kids_before[:row] + kids_before[row + 1 :]
+        vfs_after = self._vfs_ordered_children(parent_id)
+        if expected_after != vfs_after:
+            logger.warning(
+                "notify_node_removed: 切片子列表与 VFS 不一致 parent_id={} expected={} vfs={}，执行 invalidate_and_reset",
+                parent_id,
+                expected_after,
+                vfs_after,
+            )
+            self.invalidate_and_reset()
+            return
+
+        logger.debug(
+            "notify_node_removed: removeRows parent_id={} row={} child_id={} subtree_size={}",
+            parent_id,
+            row,
+            child_id,
+            len(subtree_ids),
+        )
         self.beginRemoveRows(pq, row, row)
-        self._sync_cache_for_parent(parent_id)
+        self._cache[parent_id] = expected_after
         self._purge_subtree_cache_keys_only(subtree_ids)
         self.endRemoveRows()
-        ids = subtree_ids
-        QTimer.singleShot(0, lambda m=self, s=ids: m._detach_subtree_payloads_after_structure_change(s))
 
     def notify_node_renamed(self, node_id: str) -> None:
         """节点重命名后刷新显示与图标（扩展名/MIME 可能变）。"""
@@ -751,7 +883,8 @@ class VfsTreeModel(QAbstractItemModel):
         try:
             new_row = final_new.index(src_id)
         except ValueError:
-            self.invalidate_and_reset()
+            self.notify_folder_children_resync(old_parent_id)
+            self.notify_folder_children_resync(target_parent_id)
             return True
 
         def _apply() -> None:
@@ -769,7 +902,7 @@ class VfsTreeModel(QAbstractItemModel):
         return True
 
     def _drop_multiple_internal_nodes(self, norm_ids: list[str], row: int, target_parent_id: str) -> bool:
-        """多选且同源父节点时的树内拖放；落盘后整表刷新以保证顺序与展开状态一致。"""
+        """多选且同源父节点时的树内拖放；落盘后仅同步源/目标父目录子列表。"""
         n0 = self._vfs.get(norm_ids[0])
         if n0 is None or n0.parent_id is None:
             return False
@@ -799,7 +932,8 @@ class VfsTreeModel(QAbstractItemModel):
             return False
 
         def _apply() -> None:
-            self.invalidate_and_reset()
+            self.notify_folder_children_resync(old_parent_id)
+            self.notify_folder_children_resync(target_parent_id)
 
         QTimer.singleShot(0, _apply)
         return True
@@ -909,10 +1043,12 @@ class VfsTreeModel(QAbstractItemModel):
         old_pq = self._parent_qmodel_index(old_parent_id)
         new_pq = self._parent_qmodel_index(new_parent_id)
         if old_parent_id != self._root_id and not old_pq.isValid():
-            self.invalidate_and_reset()
+            self.notify_folder_children_resync(old_parent_id)
+            self.notify_folder_children_resync(new_parent_id)
             return
         if new_parent_id != self._root_id and not new_pq.isValid():
-            self.invalidate_and_reset()
+            self.notify_folder_children_resync(old_parent_id)
+            self.notify_folder_children_resync(new_parent_id)
             return
         self._apply_drag_drop_remove_then_insert(
             old_parent_id,

@@ -17,7 +17,7 @@ class AppSignals(QObject):
     """``message, timeout_ms``：超时 0 表示由状态栏默认处理。"""
 
     refresh_tree_requested = Signal()
-    """请求刷新虚拟树（全量 ``invalidate_and_reset``）。"""
+    """请求重建整棵虚拟树（``invalidate_and_reset``）；仅用于 F5 / 显式「刷新树」等用户主动全量刷新。"""
 
     import_files_requested = Signal()
     """从欢迎页或工具栏触发：将文件导入当前目标目录（由宿主解析具体路径）。"""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timezone
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
@@ -60,6 +61,13 @@ def _type_label(node: NodeDTO) -> str:
     if "." in name:
         return f"{name[name.rindex('.') + 1 :].upper()} 文件"
     return "文件"
+
+
+def _format_local_datetime(dt) -> str:  # noqa: ANN001
+    """将数据库 UTC 时间显示为系统本地时间。"""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 class _FolderTableModel(QAbstractTableModel):
@@ -124,7 +132,7 @@ class _FolderTableModel(QAbstractTableModel):
             if col == 2:
                 return _human_size(node.size_bytes) if node.is_file else ""
             if col == 3:
-                return node.updated_at.strftime("%Y-%m-%d %H:%M")
+                return _format_local_datetime(node.updated_at)
         if role == Qt.ItemDataRole.DecorationRole and col == 0:
             return self._icons.icon_for_node(
                 name=node.name,
@@ -287,6 +295,11 @@ class FolderBrowseTab(QWidget):
             return "工作空间"
         n = self._vfs.get(folder_id)
         return n.name if n is not None else folder_id
+
+    @property
+    def folder_id(self) -> str:
+        """当前浏览的文件夹节点 id。"""
+        return self._model.folder_id
 
     def _emit_nav_title(self) -> None:
         fid = self._model.folder_id

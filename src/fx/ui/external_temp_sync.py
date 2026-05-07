@@ -96,6 +96,16 @@ class ExternalTempSyncWatcher(QObject):
             self._path_to_node.pop(key, None)
             self._last_mtime_ns.pop(key, None)
 
+    def retry_path(self, path: Path | str) -> None:
+        """本次同步读取失败时，将路径标记为待重试，下一轮轮询会再次发出同步请求。"""
+        try:
+            key = _normalize_watch_key(Path(path).resolve())
+        except OSError:
+            key = _normalize_watch_key(path)
+        with self._lock:
+            if key in self._path_to_node:
+                self._last_mtime_ns[key] = None
+
     def shutdown(self) -> None:
         self._stop.set()
 

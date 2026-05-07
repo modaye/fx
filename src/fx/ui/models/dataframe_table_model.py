@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from copy import deepcopy
 from typing import Any
 
@@ -30,6 +31,8 @@ class DataFrameTableModel(QAbstractTableModel):
         self._formula: list[list[str | None]] = [[None for _ in range(c)] for _ in range(r)]
         self._editable_columns = editable_columns or set()
         self._dirty = False
+        self._dirty_cells: set[tuple[int, int]] = set()
+        self._stale_formula_cells: set[tuple[int, int]] = set()
         self._checked_rows: set[int] = set(range(len(self._df)))
 
     @property
@@ -43,6 +46,8 @@ class DataFrameTableModel(QAbstractTableModel):
 
     def set_dirty(self, val: bool) -> None:
         self._dirty = val
+        if not val:
+            self._dirty_cells.clear()
 
     def set_dataframe(
         self,
@@ -66,6 +71,8 @@ class DataFrameTableModel(QAbstractTableModel):
         else:
             self._formula = [[None for _ in range(ncols)] for _ in range(nrows)]
         self._dirty = False
+        self._dirty_cells.clear()
+        self._stale_formula_cells.clear()
         self._checked_rows = set(range(nrows))
         self.endResetModel()
 
@@ -73,6 +80,53 @@ class DataFrameTableModel(QAbstractTableModel):
     def formula_grid(self) -> list[list[str | None]]:
         """与 ``dataframe`` 同形状的公式网格；非 ``None`` 表示该单元格为公式字符串。"""
         return self._formula
+
+    def dirty_cells(self) -> list[tuple[int, int]]:
+        """当前会话中被用户直接编辑过的单元格坐标（0-based 行列）。"""
+        return sorted(self._dirty_cells)
+
+    def dirty_cell_count(self) -> int:
+        return len(self._dirty_cells)
+
+    def stale_formula_count(self) -> int:
+        return len(self._stale_formula_cells)
+
+    def mark_all_formula_cells_stale(self) -> None:
+        """
+        将当前表中的全部公式格标为“结果可能过时”。
+
+        用于 Excel 保存后保留旧缓存展示值，但提醒用户该结果尚未重算。
+        """
+        stale: set[tuple[int, int]] = set()
+        for row in range(len(self._formula)):
+            for col in range(len(self._formula[row])):
+                if self._formula[row][col]:
+                    stale.add((row, col))
+        if stale == self._stale_formula_cells:
+            return
+        changed = stale | self._stale_formula_cells
+        self._stale_formula_cells = stale
+        self._emit_cells_changed(
+            changed,
+            [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ToolTipRole],
+        )
+
+    def clear_stale_formula_flags(self) -> None:
+        """清除全部公式过时标记（例如 Excel 重算后重新加载）。"""
+        if not self._stale_formula_cells:
+            return
+        changed = set(self._stale_formula_cells)
+        self._stale_formula_cells.clear()
+        self._emit_cells_changed(
+            changed,
+            [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ToolTipRole],
+        )
+
+    def _emit_cells_changed(self, cells: Iterable[tuple[int, int]], roles: list[int]) -> None:
+        for row, col in cells:
+            if 0 <= row < self.rowCount() and 0 <= col < self.columnCount():
+                idx = self.index(row, col)
+                self.dataChanged.emit(idx, idx, roles)
 
     def set_editable_columns(self, cols: set[str]) -> None:
         self._editable_columns = cols
@@ -107,7 +161,22 @@ class DataFrameTableModel(QAbstractTableModel):
                 return ""
             return str(value)
 
+        if role == Qt.ItemDataRole.ToolTipRole:
+            tips: list[str] = []
+            f_text = self._formula[row][col]
+            if f_text:
+                tips.append(f"公式: {f_text}")
+            if (row, col) in self._stale_formula_cells:
+                tips.append("当前显示为上次缓存结果，公式结果可能已过时；请使用“用 Excel 重算公式”刷新。")
+            if tips:
+                return "\n".join(tips)
+            return None
+
         if role == Qt.ItemDataRole.BackgroundRole:
+            if (row, col) in self._stale_formula_cells:
+                from PySide6.QtGui import QColor
+
+                return QColor("#FFF4CC")
             if row % 2 == 1:
                 from PySide6.QtGui import QColor
 
@@ -130,21 +199,40 @@ class DataFrameTableModel(QAbstractTableModel):
             return False
 
         text = (str(value).strip() if value is not None else "")
+        pos = (row, col)
+        had_formula_before = self._formula[row][col] is not None
 
         if text.startswith("="):
             self._formula[row][col] = text
+            cur = self._df.iloc[row, col]
+            should_fill_display = False
+            if not had_formula_before:
+                should_fill_display = True
+            try:
+                should_fill_display = should_fill_display or bool(pd.isna(cur))
+            except (TypeError, ValueError):
+                pass
+            if cur is None or str(cur).strip() == "" or str(cur).strip().startswith("="):
+                should_fill_display = True
+            if should_fill_display:
+                self._df.iloc[row, col] = text
             self._dirty = True
+            self._dirty_cells.add(pos)
+            self._stale_formula_cells.add(pos)
             self.dataChanged.emit(
                 index,
                 index,
                 [
                     Qt.ItemDataRole.DisplayRole,
                     Qt.ItemDataRole.EditRole,
+                    Qt.ItemDataRole.BackgroundRole,
+                    Qt.ItemDataRole.ToolTipRole,
                 ],
             )
             return True
 
         self._formula[row][col] = None
+        self._stale_formula_cells.discard(pos)
         old_dtype = self._df[col_name].dtype
         coerced: Any = text
         try:
@@ -157,12 +245,15 @@ class DataFrameTableModel(QAbstractTableModel):
 
         self._df.iloc[row, col] = coerced
         self._dirty = True
+        self._dirty_cells.add(pos)
         self.dataChanged.emit(
             index,
             index,
             [
                 Qt.ItemDataRole.DisplayRole,
                 Qt.ItemDataRole.EditRole,
+                Qt.ItemDataRole.BackgroundRole,
+                Qt.ItemDataRole.ToolTipRole,
             ],
         )
         return True

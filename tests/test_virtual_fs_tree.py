@@ -101,6 +101,19 @@ class TestCreateFile:
         with pytest.raises(VirtualFsError, match="同名"):
             vfs.create_file(ROOT_NODE_ID, "a.txt", b"2")
 
+    def test_list_children_folders_before_files(self, vfs: VirtualFsService) -> None:
+        vfs.create_file(ROOT_NODE_ID, "a.txt", b"1")
+        vfs.create_folder(ROOT_NODE_ID, "z_folder")
+        assert [n.name for n in vfs.list_children(ROOT_NODE_ID)] == ["z_folder", "a.txt"]
+
+    def test_clone_file_uses_copy_names(self, vfs: VirtualFsService) -> None:
+        src = vfs.create_file(ROOT_NODE_ID, "a.txt", b"1")
+        c1 = vfs.clone_node_to_parent(src.id, ROOT_NODE_ID)
+        c2 = vfs.clone_node_to_parent(src.id, ROOT_NODE_ID)
+        assert c1.name == "a copy.txt"
+        assert c2.name == "a copy(1).txt"
+        assert vfs.read_file_bytes(c1.id) == b"1"
+
 
 class TestRename:
     def test_rename_file(self, vfs: VirtualFsService) -> None:
@@ -183,6 +196,16 @@ class TestRecycleBin:
         assert bin_dto.extra.get(FX_RECYCLE_BIN_MARKER_KEY) is True
         again = vfs.ensure_recycle_bin_folder()
         assert again.id == bin_dto.id
+
+    def test_ordered_child_ids_puts_recycle_bin_last(self, vfs: VirtualFsService) -> None:
+        """与目录树缓存一致：根下列表中回收站须排在末尾（删除时用行号对齐模型）。"""
+        vfs.create_folder(ROOT_NODE_ID, "a")
+        bin_dto = vfs.ensure_recycle_bin_folder()
+        vfs.create_folder(ROOT_NODE_ID, "b")
+        ordered = vfs.ordered_child_ids(ROOT_NODE_ID)
+        assert ordered[-1] == bin_dto.id
+        raw_ids = [n.id for n in vfs.list_children(ROOT_NODE_ID)]
+        assert set(raw_ids) == set(ordered)
 
     def test_move_to_recycle_preserves_content_and_parent_meta(self, vfs: VirtualFsService) -> None:
         d = vfs.create_folder(ROOT_NODE_ID, "work")

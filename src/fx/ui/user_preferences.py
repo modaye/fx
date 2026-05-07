@@ -8,6 +8,8 @@ from fx.domain.file_conflict import FileConflictStrategy, normalize_file_conflic
 
 _SETTINGS_KEY_FILE_CONFLICT = "preferences/file_conflict_strategy"
 _SETTINGS_KEY_SAVE_AS_REVEAL = "preferences/save_as_reveal_in_explorer"
+_SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI = "preferences/layer_double_pdf_dpi"
+_DEFAULT_LAYER_DOUBLE_PDF_DPI = 300
 
 
 def read_file_conflict_strategy() -> str:
@@ -44,9 +46,27 @@ def write_save_as_reveal_in_explorer(value: bool) -> None:
     settings.setValue(_SETTINGS_KEY_SAVE_AS_REVEAL, bool(value))
 
 
+def read_layer_double_pdf_dpi() -> int:
+    """读取双层 PDF 转换的栅格化 DPI（默认 300，限制在 72–1200）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI, _DEFAULT_LAYER_DOUBLE_PDF_DPI)
+    try:
+        return max(72, min(1200, int(str(raw).strip())))
+    except (TypeError, ValueError):
+        return _DEFAULT_LAYER_DOUBLE_PDF_DPI
+
+
+def write_layer_double_pdf_dpi(value: int) -> None:
+    """持久化双层 PDF 转换 DPI。"""
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI, max(72, min(1200, int(value))))
+
+
 __all__ = [
     "read_file_conflict_strategy",
+    "read_layer_double_pdf_dpi",
     "read_save_as_reveal_in_explorer",
     "write_file_conflict_strategy",
+    "write_layer_double_pdf_dpi",
     "write_save_as_reveal_in_explorer",
 ]

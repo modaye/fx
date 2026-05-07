@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox, QDialog
 
 from fx.domain.dtos import NodeDTO
 from fx.services.excel_metadata import is_workbook_filename
@@ -16,6 +16,8 @@ from fx.services.virtual_fs import (
     VirtualFsService,
 )
 from fx.ui.action_registry import ActionContext, ActionProvider, ActionRegistry
+from fx.services.template_library import TemplateLibraryService
+from fx.ui.dialogs.new_from_template_dialog import NewFromTemplateDialog
 from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.document_action_providers import (
     ExportDocxDoubleLayerPdfProvider,
@@ -186,7 +188,7 @@ def move_nodes_to_workspace_recycle_bin(ctx: ActionContext, nodes: Sequence[Node
         if ctx.vfs.get(n.id) is None:
             continue
         parent_id = n.parent_id if n.parent_id is not None else ROOT_NODE_ID
-        snap_old = [c.id for c in ctx.vfs.list_children(parent_id)]
+        snap_old = ctx.vfs.ordered_child_ids(parent_id)
         try:
             old_row = snap_old.index(n.id)
         except ValueError:
@@ -207,7 +209,10 @@ def move_nodes_to_workspace_recycle_bin(ctx: ActionContext, nodes: Sequence[Node
         try:
             new_row = snap_bin_after.index(n.id)
         except ValueError:
-            if hasattr(ctx.host, "refresh_tree"):
+            resync = getattr(ctx.host, "resync_tree_folders_for_ids", None)
+            if callable(resync):
+                resync([bin_id, parent_id])
+            elif hasattr(ctx.host, "refresh_tree"):
                 ctx.host.refresh_tree()  # type: ignore[attr-defined]
             continue
         _notify_tree_node_moved(
@@ -294,7 +299,7 @@ def delete_nodes_with_confirm(ctx: ActionContext, nodes: Sequence[NodeDTO]) -> N
         if ctx.vfs.get(n.id) is None:
             continue
         parent_id = n.parent_id if n.parent_id is not None else ROOT_NODE_ID
-        kids = [c.id for c in ctx.vfs.list_children(parent_id)]
+        kids = ctx.vfs.ordered_child_ids(parent_id)
         try:
             row = kids.index(n.id)
         except ValueError:
@@ -397,8 +402,16 @@ class FolderBasicContextMenuProvider(ActionProvider):
             _notify_import(ctx.host, parent.id, dto)
 
         def _refresh() -> None:
-            if hasattr(ctx.host, "refresh_tree"):
-                ctx.host.refresh_tree()  # type: ignore[attr-defined]
+            resync = getattr(w, "resync_tree_folders_for_ids", None)
+            if callable(resync):
+                resync([parent.id])
+            elif hasattr(w, "refresh_tree"):
+                w.refresh_tree()  # type: ignore[attr-defined]
+
+        def _import_data() -> None:
+            fn = getattr(w, "_on_import_data", None)
+            if callable(fn):
+                fn()
 
         def _rename() -> None:
             name, ok = QInputDialog.getText(ctx.host, "重命名", "新名称:", text=parent.name)
@@ -422,10 +435,27 @@ class FolderBasicContextMenuProvider(ActionProvider):
         act_imp_f.triggered.connect(_import_file)  # type: ignore[arg-type]
         menu.addAction(act_imp_f)
 
+        act_imp_data = QAction("导入数据…", w)
+        act_imp_data.setIcon(Icons.data_file())
+        act_imp_data.triggered.connect(_import_data)  # type: ignore[arg-type]
+        menu.addAction(act_imp_data)
+
         act_imp_d = QAction("导入文件夹", w)
         act_imp_d.setIcon(Icons.import_folder())
         act_imp_d.triggered.connect(_import_folder)  # type: ignore[arg-type]
         menu.addAction(act_imp_d)
+
+        is_expanded = False
+        is_expanded_fn = getattr(w, "is_tree_node_expanded", None)
+        if callable(is_expanded_fn):
+            is_expanded = bool(is_expanded_fn(parent.id))
+        if is_expanded:
+            act_fold = QAction("折叠全部", w)
+            act_fold.triggered.connect(lambda: w.collapse_tree_node_recursively(parent.id))  # type: ignore[attr-defined]
+        else:
+            act_fold = QAction("展开全部", w)
+            act_fold.triggered.connect(lambda: w.expand_tree_node_recursively(parent.id))  # type: ignore[attr-defined]
+        menu.addAction(act_fold)
 
         act_ref = QAction("刷新", w)
         act_ref.setIcon(Icons.refresh())
@@ -564,7 +594,7 @@ def target_folder_id_for_child_create(ctx: ActionContext) -> str | None:
 
 
 class NewFileProvider(ActionProvider):
-    """在当前目录上下文中新建空文件（仅输入文件名，写入虚拟目录）。"""
+    """在当前目录上下文中从应用级模板库新建文件。"""
 
     @property
     def priority(self) -> int:
@@ -579,14 +609,15 @@ class NewFileProvider(ActionProvider):
         assert parent_id is not None
 
         def _new_file() -> None:
-            name, ok = QInputDialog.getText(ctx.host, "新建文件", "文件名称:")
-            if not ok or not name.strip():
+            dlg = NewFromTemplateDialog(ctx.host)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
+            svc = TemplateLibraryService()
             try:
                 dto = ctx.vfs.write_file_resolving_name_conflict(
                     parent_id,
-                    name.strip(),
-                    b"",
+                    dlg.output_name(),
+                    svc.read_template_bytes(dlg.template_id()),
                     conflict=read_file_conflict_strategy(),
                 )
             except Exception as e:  # noqa: BLE001
@@ -595,16 +626,53 @@ class NewFileProvider(ActionProvider):
             if dto is None:
                 QMessageBox.information(
                     ctx.host,
-                    "新建文件",
+                    "从模板库新建文件",
                     "同级已存在同名项，当前全局策略为「跳过」，未创建新文件。",
                 )
                 return
             _notify_created(ctx.host, parent_id, dto.id)
 
-        act = QAction("新建文件", w)
-        act.setToolTip("在当前文件夹创建空文件（不打开系统文件选择框）")
+        act = QAction("从模板库新建文件…", w)
+        act.setToolTip("选择模板库中的模板，在当前文件夹创建副本")
         act.setIcon(Icons.new_file())
         act.triggered.connect(_new_file)  # type: ignore[arg-type]
+        menu.addAction(act)
+
+
+class CopyNodeProvider(ActionProvider):
+    """复制单个文件或文件夹到同一父目录，自动使用 copy 命名规则。"""
+
+    @property
+    def priority(self) -> int:
+        return 98
+
+    def applies_to(self, ctx: ActionContext) -> bool:
+        if len(ctx.selected_nodes) != 1:
+            return False
+        n = ctx.selected_nodes[0]
+        if n.id == ROOT_NODE_ID or ctx.vfs.is_recycle_bin_root_folder(n.id):
+            return False
+        return n.parent_id is not None
+
+    def add_actions(self, menu: QMenu, ctx: ActionContext) -> None:
+        w = ctx.host
+        node = ctx.selected_nodes[0]
+        parent_id = node.parent_id or ROOT_NODE_ID
+
+        def _copy() -> None:
+            try:
+                dto = ctx.vfs.clone_node_to_parent(node.id, parent_id)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(ctx.host, "复制失败", str(e))
+                return
+            notify = getattr(ctx.host, "on_tree_import_finished", None)
+            if callable(notify):
+                notify(parent_id, dto)
+            else:
+                _notify_created(ctx.host, parent_id, dto.id)
+
+        act = QAction("复制", w)
+        act.triggered.connect(_copy)  # type: ignore[arg-type]
         menu.addAction(act)
 
 
@@ -675,6 +743,7 @@ def build_default_action_registry() -> ActionRegistry:
     reg.register(FolderBasicContextMenuProvider())
     reg.register(FileBasicContextMenuProvider())
     reg.register(NewFileProvider())
+    reg.register(CopyNodeProvider())
     reg.register(DeleteNodeProvider())
     reg.register(ExportDocxDoubleLayerPdfProvider())
     reg.register(ExportDocxPdfProvider())

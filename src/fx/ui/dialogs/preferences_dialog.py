@@ -10,14 +10,17 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QLabel,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from fx.ui.user_preferences import (
     read_file_conflict_strategy,
+    read_layer_double_pdf_dpi,
     read_save_as_reveal_in_explorer,
     write_file_conflict_strategy,
+    write_layer_double_pdf_dpi,
     write_save_as_reveal_in_explorer,
 )
 
@@ -65,6 +68,16 @@ class PreferencesDialog(QDialog):
         misc_lay.addWidget(self._save_as_reveal)
         root.addWidget(misc_box)
 
+        pdf_box = QGroupBox("转换为双层 PDF")
+        pdf_form = QFormLayout(pdf_box)
+        self._layer_dpi = QSpinBox()
+        self._layer_dpi.setRange(72, 1200)
+        self._layer_dpi.setSuffix(" DPI")
+        self._layer_dpi.setSingleStep(50)
+        self._layer_dpi.setValue(read_layer_double_pdf_dpi())
+        pdf_form.addRow("分辨率", self._layer_dpi)
+        root.addWidget(pdf_box)
+
         idx = self._file_conflict.findData(read_file_conflict_strategy())
         if idx >= 0:
             self._file_conflict.setCurrentIndex(idx)
@@ -80,6 +93,7 @@ class PreferencesDialog(QDialog):
         data = self._file_conflict.currentData()
         write_file_conflict_strategy(str(data) if data else "auto_rename")
         write_save_as_reveal_in_explorer(self._save_as_reveal.isChecked())
+        write_layer_double_pdf_dpi(self._layer_dpi.value())
         self.accept()
 
 

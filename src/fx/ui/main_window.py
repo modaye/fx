@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import traceback
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSettings, QSize, Qt, QThread, QTimer
+from PySide6.QtCore import (
+    QLibraryInfo,
+    QModelIndex,
+    QSettings,
+    QSize,
+    Qt,
+    QThread,
+    QTimer,
+    QTranslator,
+)
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -30,6 +39,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from loguru import logger
 from sqlmodel import Session
 
 from fx.constants import DEFAULT_WORKSPACE_DISPLAY_NAME
@@ -50,8 +60,12 @@ from fx.ui.builtin_actions import build_default_action_registry
 from fx.ui.action_registry import ActionContext
 from fx.ui.external_temp_sync import ExternalTempSyncWatcher
 from fx.ui.dialogs.data_import_dialog import DataImportDialog
+from fx.ui.dialogs.double_pdf_settings_dialog import DoublePdfSettingsDialog
 from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
+from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
+from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
 from fx.ui.dialogs.preferences_dialog import PreferencesDialog
+from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.signals import AppSignals
 from fx.ui.generation_task_center import GenerationTaskCenter
@@ -184,11 +198,13 @@ class MainWindow(QMainWindow):
         self._tree.setAnimated(True)
         self._tree.setIndentation(16)
         self._tree.setExpandsOnDoubleClick(False)
+        self._tree.setMinimumWidth(260)
         branch_qss = tree_branch_expander_stylesheet()
         if branch_qss:
             self._tree.setStyleSheet(branch_qss)
 
         self._tabs = QTabWidget(self._splitter)
+        self._tabs.setMinimumWidth(520)
         self._tabs.setTabsClosable(True)
         self._tabs.tabBar().setMovable(True)
         self._tabs.tabCloseRequested.connect(self._on_tab_close_requested)
@@ -215,7 +231,7 @@ class MainWindow(QMainWindow):
         self._tree_open_timer.setSingleShot(True)
         self._tree_open_timer.setInterval(280)
         self._tree_open_timer.timeout.connect(self._flush_debounced_tree_open)
-        self._pending_tree_index: QPersistentModelIndex | None = None
+        self._pending_tree_open_target: tuple[str, ...] | None = None
         self._tree.clicked.connect(self._on_tree_clicked)
         self._open_workspace(self._workspace_id)
         self._restore_layout_state()
@@ -410,11 +426,23 @@ class MainWindow(QMainWindow):
             )
         )
         worker.job_finished.connect(self.on_tree_import_finished)
+        worker.file_access_error.connect(self._on_import_file_access_error)
         worker.failed.connect(lambda msg, tid=task_id: self._on_import_worker_failed(tid, msg))
         worker.interrupted.connect(lambda tid=task_id: self._on_import_worker_interrupted(tid))
         worker.all_finished.connect(lambda tid=task_id: self._on_import_worker_done(tid))
         worker.finished.connect(self._clear_import_worker_ref)
         worker.start()
+
+    def _on_import_file_access_error(self, path: str, message: str) -> None:
+        """本地导入线程遇到文件占用/权限错误时，在主线程询问处理策略。"""
+        worker = self._import_worker
+        if worker is None:
+            return
+        dlg = FileAccessErrorDialog(path, message, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            worker.resolve_file_access_error(dlg.decision(), apply_all=dlg.apply_all())
+        else:
+            worker.resolve_file_access_error("cancel", apply_all=dlg.apply_all())
 
     def _on_import_worker_failed(self, task_id: str, message: str) -> None:
         self._status_bar.fail_task(task_id, message)
@@ -477,7 +505,7 @@ class MainWindow(QMainWindow):
         self._status_bar.show_info(f"已加载工作空间「{display}」", 4000)
 
     def refresh_tree(self) -> None:
-        """全量重建树（用户按 F5 / 菜单「刷新树」或无法增量同步时的回退）。"""
+        """显式全量重建树（F5 / 菜单「刷新树」）；日常增删改请用 ``on_tree_node_*`` / ``resync_tree_*``。"""
         if self._model is not None:
             self._status_bar.show_info("正在刷新树…", 2500)
             m = self._model
@@ -523,16 +551,52 @@ class MainWindow(QMainWindow):
             self._model.notify_node_inserted(parent_id, nid)
         self._refresh_folder_tabs_listing()
 
+    def resync_tree_folders_for_ids(self, folder_ids: Iterable[str]) -> None:
+        """
+        将若干父节点下的子行列表与 VFS 对齐（不整树 reset）。
+
+        用于回收站移动等路径上无法得到精确行号时的回退，或右键「刷新」当前文件夹。
+        """
+        if self._model is None:
+            return
+        for fid in dict.fromkeys(folder_ids):
+            self._model.notify_folder_children_resync(fid)
+        self._refresh_folder_tabs_listing()
+
+    def resync_tree_folders_under_parents_of_nodes(self, node_ids: list[str]) -> None:
+        """根据一批节点 id 解析其父目录并分别 resync（批量生成等场景的轻量树更新）。"""
+        if self._binding is None or self._model is None or not node_ids:
+            return
+        vfs = self._binding.vfs()
+        parents: set[str] = set()
+        for nid in node_ids:
+            node = vfs.get(nid)
+            if node is not None and node.parent_id is not None:
+                parents.add(node.parent_id)
+        self.resync_tree_folders_for_ids(parents)
+
     def on_tree_node_deleted(self, parent_id: str, child_id: str, row: int, subtree_ids: frozenset[str]) -> None:
         """VFS 已删除子树后的增量更新（须在删除**前**计算 row 与 subtree_ids）。"""
-        if self._model is not None:
-            self._model.notify_node_removed(parent_id, child_id, row, subtree_ids)
-        self._close_tabs_for_deleted_nodes(subtree_ids)
-        # 删除后模型行已移除，若仍保留指向旧行的选择，QTreeView 重绘时可能访问失效索引导致崩溃。
+        logger.debug(
+            "on_tree_node_deleted: parent_id={} child_id={} row={} subtree_ids={}",
+            parent_id,
+            child_id,
+            row,
+            len(subtree_ids),
+        )
+        # 删除过程中禁止再使用旧索引做延迟单击打开，避免 QPersistentModelIndex/已删行交错。
+        self._tree_open_timer.stop()
+        self._pending_tree_open_target = None
+        # 删除行前先释放当前选择，避免 QTreeView 在 removeRows 过程中继续绘制已删除索引。
         sm = self._tree.selectionModel()
         if sm is not None:
             sm.clear()
         self._tree.setCurrentIndex(QModelIndex())
+        if self._model is not None:
+            self._model.notify_node_removed(parent_id, child_id, row, subtree_ids)
+        logger.debug("on_tree_node_deleted: model update finished child_id={}", child_id)
+        self._close_tabs_for_deleted_nodes(subtree_ids)
+        logger.debug("on_tree_node_deleted: closed related tabs child_id={}", child_id)
         QTimer.singleShot(0, self._refresh_folder_tabs_listing)
 
     def _close_tabs_for_deleted_nodes(self, subtree_ids: frozenset[str]) -> None:
@@ -560,6 +624,11 @@ class MainWindow(QMainWindow):
                 close_tab = True
             if close_tab:
                 to_close.append(i)
+        logger.debug(
+            "_close_tabs_for_deleted_nodes: subtree_size={} closing_tabs={}",
+            len(subtree_ids),
+            len(to_close),
+        )
         for i in reversed(to_close):
             ww = self._tabs.widget(i)
             self._tabs.removeTab(i)
@@ -625,6 +694,65 @@ class MainWindow(QMainWindow):
 
         self._refresh_folder_tabs_listing()
 
+    def is_tree_node_expanded(self, node_id: str) -> bool:
+        """当前树中某节点是否处于展开状态。"""
+        if self._model is None:
+            return False
+        if node_id == ROOT_NODE_ID:
+            return self._tree_has_expanded_items()
+        idx = self._model.index_for_node_id(node_id)
+        return idx.isValid() and self._tree.isExpanded(idx)
+
+    def expand_tree_node_recursively(self, node_id: str) -> None:
+        """展开某文件夹及其子层级。"""
+        if self._model is None:
+            return
+        if node_id == ROOT_NODE_ID:
+            self._tree.expandAll()
+            return
+        idx = self._model.index_for_node_id(node_id)
+        if idx.isValid():
+            self._tree.expandRecursively(idx)
+
+    def collapse_tree_node_recursively(self, node_id: str) -> None:
+        """折叠某文件夹及其子层级。"""
+        if self._model is None:
+            return
+        if node_id == ROOT_NODE_ID:
+            self._tree.collapseAll()
+            return
+        idx = self._model.index_for_node_id(node_id)
+        if not idx.isValid():
+            return
+
+        def collapse_children(parent: QModelIndex) -> None:
+            for r in range(self._model.rowCount(parent)):
+                child = self._model.index(r, 0, parent)
+                if child.isValid():
+                    collapse_children(child)
+            self._tree.collapse(parent)
+
+        collapse_children(idx)
+
+    def _tree_has_expanded_items(self) -> bool:
+        """根上下文菜单使用：整棵树中是否存在至少一个已展开的有效节点。"""
+        if self._model is None:
+            return False
+
+        def walk(parent: QModelIndex) -> bool:
+            for row in range(self._model.rowCount(parent)):
+                idx = self._model.index(row, 0, parent)
+                if not idx.isValid():
+                    continue
+                if self._tree.isExpanded(idx):
+                    return True
+                if walk(idx):
+                    return True
+            return False
+
+        return walk(QModelIndex())
+
+
     # -- menus --
     def _build_menus(self) -> None:
         from fx.ui.icons import Icons
@@ -665,9 +793,15 @@ class MainWindow(QMainWindow):
         ws_menu.addAction("导入工作空间备份…", self._on_import_workspace_backup)
 
         edit_menu = bar.addMenu("编辑")
-        edit_menu.addAction("保存当前文档", self._on_save_active_tab, "Ctrl+S")
-        edit_menu.addSeparator()
-        edit_menu.addAction("全局设置…", self._on_preferences)
+        act_save_tab = edit_menu.addAction("保存当前编辑页到工作区", self._on_save_active_tab, "Ctrl+S")
+        act_save_tab.setStatusTip("保存当前打开的文本或表格编辑页到虚拟工作区")
+
+        settings_menu = bar.addMenu("设置")
+        settings_menu.addAction("文件冲突设置…", self._on_file_conflict_settings)
+        settings_menu.addAction("转换为双层 PDF 设置…", self._on_double_pdf_settings)
+        settings_menu.addAction("模板库…", self._on_template_library)
+        settings_menu.addSeparator()
+        settings_menu.addAction("全局设置…", self._on_preferences)
 
         view_menu = bar.addMenu("视图")
         view_menu.addAction("刷新树", self.refresh_tree, "F5")
@@ -685,6 +819,20 @@ class MainWindow(QMainWindow):
         """打开全局设置（文件名冲突策略等）。"""
         if PreferencesDialog(self).exec():
             self._on_app_status_message("已保存全局设置", 2500)
+
+    def _on_file_conflict_settings(self) -> None:
+        """打开单独的文件冲突策略设置。"""
+        if FileConflictSettingsDialog(self).exec():
+            self._on_app_status_message("已保存文件冲突设置", 2500)
+
+    def _on_double_pdf_settings(self) -> None:
+        """打开转换为双层 PDF 参数设置。"""
+        if DoublePdfSettingsDialog(self).exec():
+            self._on_app_status_message("已保存转换为双层 PDF 设置", 2500)
+
+    def _on_template_library(self) -> None:
+        """打开应用级模板库管理。"""
+        TemplateLibraryDialog(self).exec()
 
     def _build_toolbar(self) -> None:
         """快捷入口：与欢迎页/菜单能力对应的常用操作。"""
@@ -719,8 +867,8 @@ class MainWindow(QMainWindow):
         a_ref.triggered.connect(self.refresh_tree)
         tb.addAction(a_ref)
 
-        a_save = QAction(Icons.save(), "保存文档", self)
-        a_save.setToolTip("保存当前文本编辑 Tab（Ctrl+S）")
+        a_save = QAction(Icons.save(), "保存当前编辑页", self)
+        a_save.setToolTip("将当前打开的文本或表格编辑页保存回虚拟工作区（Ctrl+S）")
         a_save.triggered.connect(self._on_save_active_tab)
         tb.addAction(a_save)
 
@@ -768,6 +916,8 @@ class MainWindow(QMainWindow):
         st = s.value("main_window/splitter_state")
         if st is not None:
             self._splitter.restoreState(st)
+        else:
+            self._splitter.setSizes([320, 880])
 
     def _on_about(self) -> None:
         try:
@@ -847,10 +997,12 @@ class MainWindow(QMainWindow):
         if self._binding is None or self._model is None:
             return
         vfs = self._binding.vfs()
-        selected = list(self._tree.selectionModel().selectedRows())
-        nodes = self._tree_context_dtos(vfs, selected)
-        if index.isValid() and not nodes:
-            nodes = self._tree_context_dtos(vfs, [index])
+        nodes: list[NodeDTO] = []
+        if index.isValid():
+            selected = list(self._tree.selectionModel().selectedRows())
+            nodes = self._tree_context_dtos(vfs, selected)
+            if not nodes:
+                nodes = self._tree_context_dtos(vfs, [index])
         if not nodes:
             pnode = vfs.get(ROOT_NODE_ID)
             if pnode is not None:
@@ -872,24 +1024,35 @@ class MainWindow(QMainWindow):
             | Qt.KeyboardModifier.MetaModifier
         ):
             self._tree_open_timer.stop()
-            self._pending_tree_index = None
+            self._pending_tree_open_target = None
             return
-        self._pending_tree_index = QPersistentModelIndex(index)
+        if self._model is None:
+            return
+        sh = self._model.excel_sheet_from_index(index)
+        if sh is not None:
+            wb_id, sheet_name = sh
+            self._pending_tree_open_target = ("sheet", wb_id, sheet_name)
+        else:
+            nid = self._model.node_id_from_index(index)
+            if nid is None:
+                self._tree_open_timer.stop()
+                self._pending_tree_open_target = None
+                return
+            self._pending_tree_open_target = ("node", nid)
         self._tree_open_timer.start()
 
     def _flush_debounced_tree_open(self) -> None:
-        idx = self._pending_tree_index
-        self._pending_tree_index = None
-        if idx is None or not idx.isValid() or self._model is None:
+        target = self._pending_tree_open_target
+        self._pending_tree_open_target = None
+        if target is None or self._model is None:
             return
-        sh = self._model.excel_sheet_from_index(idx)
-        if sh is not None:
-            wb_id, sheet_name = sh
+        if target[0] == "sheet" and len(target) == 3:
+            _, wb_id, sheet_name = target
             self._open_or_focus_excel_sheet_tab(wb_id, sheet_name)
             return
-        nid = self._model.node_id_from_index(idx)
-        if nid is None:
+        if target[0] != "node" or len(target) != 2:
             return
+        _, nid = target
         self.open_tree_node(nid)
 
     def open_tree_node(self, node_id: str) -> None:
@@ -1016,9 +1179,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "打开失败", str(e))
 
     def _refresh_folder_tabs_listing(self) -> None:
+        logger.debug("_refresh_folder_tabs_listing: tab_count={}", self._tabs.count())
         for i in range(self._tabs.count()):
             w = self._tabs.widget(i)
             if isinstance(w, FolderBrowseTab):
+                logger.debug(
+                    "_refresh_folder_tabs_listing: refreshing folder tab index={} folder_id={}",
+                    i,
+                    w.folder_id,
+                )
                 w.refresh_listing()
 
     # -- tabs --
@@ -1069,7 +1238,7 @@ class MainWindow(QMainWindow):
             try:
                 w.save()
                 self._after_file_maybe_workbook_refresh(w.node_id)
-                self._status_bar.show_info("已保存当前文档", 2500)
+                self._status_bar.show_info("已保存当前编辑页到工作区", 2500)
             except Exception as e:  # noqa: BLE001
                 QMessageBox.warning(self, "保存失败", str(e))
             return
@@ -1281,6 +1450,7 @@ class MainWindow(QMainWindow):
         try:
             data = p.read_bytes()
         except PermissionError:
+            self._temp_sync.retry_path(p)
             self._status_bar.show_info("外部文件正被占用，暂缓同步到工作区", 4000)
             return
         except OSError as e:
@@ -1292,12 +1462,12 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "同步失败", str(e))
             return
-        self._refresh_open_tabs_for_node(node_id)
+        self._refresh_open_tabs_for_node(node_id, source_path=p)
         if self._model is not None:
             self._model.notify_file_content_synced(node_id)
         self._status_bar.show_info("已从关联程序保存同步到工作区", 3500)
 
-    def _refresh_open_tabs_for_node(self, node_id: str) -> None:
+    def _refresh_open_tabs_for_node(self, node_id: str, *, source_path: Path | None = None) -> None:
         """将已打开且对应该节点的 Tab 从 VFS 重新加载。"""
         assert self._binding is not None
         key = self._tab_key_preview(node_id)
@@ -1309,9 +1479,9 @@ class MainWindow(QMainWindow):
                 if isinstance(w, SpreadsheetTab):
                     w.reload_from_vfs()
                 elif isinstance(w, DocxPreviewTab):
-                    w.reload_from_vfs()
+                    w.reload_from_vfs(source_path=source_path)
                 elif isinstance(w, PdfPreviewTab):
-                    w.reload_from_vfs()
+                    w.reload_from_vfs(source_path=source_path)
             elif isinstance(w, TextEditorTab) and w.node_id == node_id:
                 w.reload_from_vfs()
 
@@ -1379,23 +1549,26 @@ def bootstrap_or_open_workspace(app_paths: AppPaths) -> str:
 
 
 def launch() -> None:
-    import os
     import sys
 
     app = QApplication(sys.argv)
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")
     app.setStyle("Fusion")
+    translator = QTranslator(app)
+    translations_dir = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if translator.load("qtbase_zh_CN", translations_dir):
+        app.installTranslator(translator)
+        app._fx_qt_translator = translator  # type: ignore[attr-defined]
     apply_light_stylesheet(app)
+    # 在 MainWindow 之前用独立隐藏窗口预热 WebEngine，避免挂到主窗后再初始化导致合成闪烁。
+    from fx.ui.web_engine_preload import prewarm_web_engine_standalone_before_main_window
+
+    prewarm_web_engine_standalone_before_main_window(app)
     app_paths = AppPaths(get_app_data_dir())
     wid = bootstrap_or_open_workspace(app_paths)
     win = MainWindow(app_paths, wid)
     win.show()
-    # 默认不在启动时挂接 WebEngine，避免主窗合成闪烁；需要时可设 FX_PREWARM_WEBENGINE=1。
-    if os.environ.get("FX_PREWARM_WEBENGINE", "").strip().lower() in ("1", "true", "yes", "on"):
-        from fx.ui.web_engine_preload import schedule_web_engine_prewarm
-
-        schedule_web_engine_prewarm(win)
     sys.exit(app.exec())
 
 
