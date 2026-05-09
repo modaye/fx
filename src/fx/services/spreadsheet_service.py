@@ -227,7 +227,6 @@ class SpreadsheetService:
         if ext in {".xlsx", ".xlsm"}:
             sn: str | int = 0 if sheet_name is None else sheet_name
             df = pd.read_excel(str(file_path), sheet_name=sn, engine="openpyxl", dtype=str)
-            df = drop_hidden_excel_columns(df, file_path, sn)
         elif ext == ".parquet":
             df = pd.read_parquet(str(file_path), engine="pyarrow", dtype=str)
         elif ext == ".csv":
@@ -255,11 +254,10 @@ class SpreadsheetService:
         ext = self.detect_format_from_name(name, file_format_hint)
         if ext in {".xlsx", ".xlsm"}:
             sn: str | int = 0 if sheet_name is None else sheet_name
-            raw = pd.read_excel(BytesIO(data), sheet_name=sn, engine="openpyxl", dtype=str)
-            if not isinstance(raw, pd.DataFrame):
+            df = pd.read_excel(BytesIO(data), sheet_name=sn, engine="openpyxl", dtype=str)
+            if not isinstance(df, pd.DataFrame):
                 msg = "无法将工作表读为二维表"
                 raise ValueError(msg)
-            df = drop_hidden_excel_columns_bytes(raw, data, sn)
         elif ext == ".parquet":
             df = pd.read_parquet(BytesIO(data), engine="pyarrow", dtype=str)
         elif ext == ".csv":

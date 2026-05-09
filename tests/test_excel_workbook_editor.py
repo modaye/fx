@@ -13,10 +13,10 @@ import pandas as pd
 from fx.services.excel_workbook_editor import (
     apply_sheet_edits_to_workbook_bytes,
     apply_sheet_patch_edits_to_workbook_bytes,
+    excel_column_indices_aligned_with_dataframe,
     load_sheet_display_and_formula_state,
     merge_data_only_cached_values_into_dataframe,
     read_formula_grid_for_sheet,
-    visible_excel_column_indices_0based,
 )
 
 _OOXML_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -60,7 +60,7 @@ def test_visible_columns_and_formula_grid_roundtrip() -> None:
 
     df = pd.read_excel(BytesIO(data), sheet_name="S1", engine="openpyxl")
     nrows, ncols = len(df), len(df.columns)
-    vis = visible_excel_column_indices_0based(data, "S1", expected_visible_count=ncols)
+    vis = excel_column_indices_aligned_with_dataframe(ncols)
     assert len(vis) == ncols
     fg = read_formula_grid_for_sheet(
         data,
@@ -96,7 +96,7 @@ def test_plain_value_edit_clears_formula_in_apply() -> None:
 
     df = pd.read_excel(BytesIO(data), sheet_name="S1", engine="openpyxl")
     nrows, ncols = len(df), len(df.columns)
-    vis = visible_excel_column_indices_0based(data, "S1", expected_visible_count=ncols)
+    vis = excel_column_indices_aligned_with_dataframe(ncols)
     fg_none = [[None for _ in range(ncols)] for _ in range(nrows)]
     df2 = df.copy()
     df2.iat[0, 1] = 42
@@ -213,7 +213,7 @@ def test_saved_formula_cell_reload_still_shows_formula_text_when_cache_missing()
 
     df = pd.read_excel(BytesIO(data), sheet_name="S1", engine="openpyxl")
     nrows, ncols = len(df), len(df.columns)
-    vis = visible_excel_column_indices_0based(data, "S1", expected_visible_count=ncols)
+    vis = excel_column_indices_aligned_with_dataframe(ncols)
     fg = read_formula_grid_for_sheet(
         data,
         "S1",
@@ -257,7 +257,7 @@ def test_patch_save_preserves_untouched_formula_cached_value_on_same_sheet() -> 
 
     df = pd.read_excel(BytesIO(data), sheet_name="S1", engine="openpyxl")
     nrows, ncols = len(df), len(df.columns)
-    vis = visible_excel_column_indices_0based(data, "S1", expected_visible_count=ncols)
+    vis = excel_column_indices_aligned_with_dataframe(ncols)
     fg = read_formula_grid_for_sheet(
         data,
         "S1",
@@ -307,7 +307,7 @@ def test_patch_save_preserves_untouched_formula_cached_value_on_other_sheet() ->
 
     df = pd.read_excel(BytesIO(data), sheet_name="Input", engine="openpyxl")
     nrows, ncols = len(df), len(df.columns)
-    vis = visible_excel_column_indices_0based(data, "Input", expected_visible_count=ncols)
+    vis = excel_column_indices_aligned_with_dataframe(ncols)
     fg = read_formula_grid_for_sheet(
         data,
         "Input",
@@ -368,7 +368,7 @@ def test_patch_save_preserves_string_formula_cache_type_for_reload() -> None:
 
     df = pd.read_excel(BytesIO(data), sheet_name="S1", engine="openpyxl", dtype=str)
     nrows, ncols = len(df), len(df.columns)
-    vis = visible_excel_column_indices_0based(data, "S1", expected_visible_count=ncols)
+    vis = excel_column_indices_aligned_with_dataframe(ncols)
     fg = read_formula_grid_for_sheet(
         data,
         "S1",

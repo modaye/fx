@@ -43,7 +43,7 @@ from fx.services.excel_workbook_editor import (
     apply_sheet_patch_edits_to_workbook_bytes,
     load_sheet_display_and_formula_state,
 )
-from fx.services.spreadsheet_service import SpreadsheetService
+from fx.services.spreadsheet_service import SpreadsheetService, excel_hidden_column_0based_indexes_bytes
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog
 from fx.ui.dialogs.column_config_dialog import ColumnConfigDialog
@@ -57,6 +57,9 @@ if TYPE_CHECKING:
 
 _SPREADSHEET_COLUMN_KEY = "spreadsheet_column_config"
 _SPREADSHEET_COLUMN_SHEETS_KEY = "sheets"
+
+# ``resizeColumnsToContents`` 会对每一列测量内容宽度；千列级表格会导致加载后界面长时间卡住。
+_MAX_COLUMNS_FOR_AUTO_RESIZE = 64
 
 
 class _CornerToggleButton(QCheckBox):
@@ -134,8 +137,10 @@ class SpreadsheetTab(QWidget):
     """
     从 VFS 读取字节并展示为可编辑表格；列配置保存在节点 ``extra`` 中。
 
-    **Excel（.xlsx / .xlsm）**：首行为列名、剔除工作表隐藏列；单元格常量编辑后立即反映到表格，
-    公式格编辑后仍显示 Excel 缓存值直至「用 Excel 重算」；保存时以 openpyxl 写回当前表（保留其它表），
+    **Excel（.xlsx / .xlsm）**：首行为列名；数据中含 Excel 标记为隐藏的列仍加载到模型（表格视图侧隐藏），
+    列配置中的「隐藏」亦仅影响表格显示；单元格常量编辑后立即反映到表格，
+    公式格编辑后仍显示 Excel 缓存值直至重算；**保存**若含公式会自动调用 Excel 重算并刷新（与「用 Excel 重算公式」相同），
+    亦可在保存前手动重算；保存时以 openpyxl 写回当前表（保留其它表），
     重算依赖本机 Excel + xlwings（重算在后台线程执行，不阻塞界面）。
     """
 
@@ -167,6 +172,7 @@ class SpreadsheetTab(QWidget):
         self._batch_worker: BatchDocxGenerationWorker | None = None
         self._recalc_worker: ExcelRecalcWorker | None = None
         self._visible_excel_cols: list[int] = []
+        self._excel_hidden_column_indices: set[int] = set()
         self._formula_results_may_be_stale = False
 
         self._setup_ui()
@@ -307,7 +313,7 @@ class SpreadsheetTab(QWidget):
         """
         切换到已加载工作簿中的指定工作表。
 
-        与主界面下拉框切换相同，走 ``SpreadsheetService.load_sheet_from_bytes``（首行表头、剔除隐藏列等）。
+        与主界面下拉框切换相同，走 ``SpreadsheetService.load_sheet_from_bytes``（首行表头等）。
         """
         idx = self._sheet_combo.findText(sheet_name)
         if idx < 0:
@@ -333,10 +339,14 @@ class SpreadsheetTab(QWidget):
                 )
                 self._visible_excel_cols = vis
                 self._model.set_dataframe(df, formula_grid=fg)
+                hidden_raw = excel_hidden_column_0based_indexes_bytes(self._raw, sheet_name)
+                nc = len(df.columns)
+                self._excel_hidden_column_indices = {i for i in hidden_raw if 0 <= i < nc}
                 if self._formula_results_may_be_stale:
                     self._model.mark_all_formula_cells_stale()
             else:
                 self._visible_excel_cols = []
+                self._excel_hidden_column_indices = set()
                 df = self._ss.load_sheet_from_bytes(
                     self._raw,
                     name=self._file_name,
@@ -361,13 +371,71 @@ class SpreadsheetTab(QWidget):
         QTimer.singleShot(0, self._refresh_table_view_after_load)
 
     def _refresh_table_view_after_load(self) -> None:
-        self._table.doItemsLayout()
-        self._table.horizontalHeader().viewport().update()
-        self._table.verticalHeader().viewport().update()
-        self._table.resizeColumnsToContents()
-        self._table.updateGeometry()
-        self._table.viewport().update()
-        self._update_corner_toggle_geometry()
+        """加载后刷新视图；宽表不使用 ``resizeColumnsToContents``，避免千列级逐列测量。"""
+        self._table.setUpdatesEnabled(False)
+        try:
+            self._table.doItemsLayout()
+            self._table.horizontalHeader().viewport().update()
+            self._table.verticalHeader().viewport().update()
+            col_count = self._model.columnCount()
+            if col_count <= _MAX_COLUMNS_FOR_AUTO_RESIZE:
+                self._table.resizeColumnsToContents()
+            self._table.updateGeometry()
+            self._table.viewport().update()
+            self._update_corner_toggle_geometry()
+        finally:
+            self._table.setUpdatesEnabled(True)
+
+    def _model_has_any_formula(self) -> bool:
+        """当前模型中是否存在公式单元格（用于保存后自动触发 Excel 重算）。"""
+        for row in self._model.formula_grid:
+            for cell in row:
+                if cell:
+                    return True
+        return False
+
+    def _begin_excel_recalc_worker(
+        self,
+        merged_workbook: bytes,
+        sheet_name: str,
+        *,
+        status_while_running: str = "正在使用 Excel 重算公式…",
+        finished_status_message: str | None = None,
+        on_busy_status: str | None = None,
+    ) -> bool:
+        """
+        启动 Excel 后台重算线程。
+
+        Args:
+            merged_workbook: 待落盘并由 Excel 打开的完整工作簿字节。
+            status_while_running: 任务开始时写入状态栏的文案。
+            finished_status_message: 成功结束时的状态栏文案；``None`` 表示使用默认提示。
+            on_busy_status: 已有重算任务时改为发送该状态栏文案（不弹窗）；``None`` 则弹出「请稍候」对话框。
+
+        Returns:
+            是否已成功启动新任务。
+        """
+        if self._recalc_worker is not None and self._recalc_worker.isRunning():
+            if on_busy_status:
+                self._emit_status(on_busy_status, 5000)
+            else:
+                QMessageBox.information(self, "请稍候", "Excel 重算任务正在运行。")
+            return False
+        suffix = Path(self._file_name).suffix.lower() or ".xlsx"
+        worker = ExcelRecalcWorker(merged_workbook, temp_suffix=suffix, parent=self)
+        self._recalc_worker = worker
+        self._recalc_btn.setEnabled(False)
+        self._recalc_btn.setText("重算中…")
+        self._emit_status(status_while_running, 0)
+
+        def _on_ok(b: bytes) -> None:
+            self._on_excel_recalc_finished_ok(b, sheet_name, status_message=finished_status_message)
+
+        worker.finished_ok.connect(_on_ok)
+        worker.failed.connect(self._on_excel_recalc_failed)
+        worker.finished.connect(self._on_excel_recalc_worker_finished)
+        worker.start()
+        return True
 
     def _on_refresh_formulas(self) -> None:
         """将当前编辑合并进工作簿字节，在后台线程调用 Excel 重算后再回到主线程写回 VFS 并刷新表。"""
@@ -376,9 +444,6 @@ class SpreadsheetTab(QWidget):
         sheet = self._sheet_combo.currentText()
         if not sheet or not self._visible_excel_cols:
             QMessageBox.information(self, "刷新公式", "当前无法解析 Excel 列映射，请重新打开该工作簿。")
-            return
-        if self._recalc_worker is not None and self._recalc_worker.isRunning():
-            QMessageBox.information(self, "请稍候", "Excel 重算任务正在运行。")
             return
         df = self._model.dataframe
         fg = self._model.formula_grid
@@ -402,31 +467,29 @@ class SpreadsheetTab(QWidget):
             QMessageBox.warning(self, "刷新公式", f"写回工作簿失败：\n{e}")
             return
 
-        suffix = Path(self._file_name).suffix.lower() or ".xlsx"
-        worker = ExcelRecalcWorker(merged, temp_suffix=suffix, parent=self)
-        self._recalc_worker = worker
-        self._recalc_btn.setEnabled(False)
-        self._recalc_btn.setText("重算中…")
-        self._emit_status("正在使用 Excel 重算公式…", 0)
+        self._begin_excel_recalc_worker(merged, sheet)
 
-        worker.finished_ok.connect(lambda b, sn=sheet: self._on_excel_recalc_finished_ok(b, sn))
-        worker.failed.connect(self._on_excel_recalc_failed)
-        worker.finished.connect(self._on_excel_recalc_worker_finished)
-
-        worker.start()
-
-    def _on_excel_recalc_finished_ok(self, new_bytes: bytes, sheet_name: str) -> None:
+    def _on_excel_recalc_finished_ok(
+        self,
+        new_bytes: bytes,
+        sheet_name: str,
+        *,
+        status_message: str | None = None,
+    ) -> None:
         """主线程：将重算后的工作簿写回 VFS 并刷新当前表。"""
         try:
             self._vfs.write_file_bytes(self._node_id, new_bytes)
             self._raw = new_bytes
             self._formula_results_may_be_stale = False
             self._load_sheet(sheet_name)
-            self._emit_status("已用 Excel 重算公式并写入工作区", 4500)
+            self._emit_status(status_message or "已用 Excel 重算公式并写入工作区", 4500)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "刷新公式", f"已重算，但写回虚拟目录失败：\n{e}")
 
     def _on_excel_recalc_failed(self, message: str) -> None:
+        if self._model_has_any_formula():
+            self._formula_results_may_be_stale = True
+            self._model.mark_all_formula_cells_stale()
         QMessageBox.warning(
             self,
             "刷新公式失败",
@@ -539,7 +602,12 @@ class SpreadsheetTab(QWidget):
         self._vfs.merge_node_extra(self._node_id, payload)
 
     def save(self) -> None:
-        """将当前 DataFrame 写回 VFS（按文件名扩展名选择编码）。"""
+        """
+        将当前 DataFrame 写回 VFS（按文件名扩展名选择编码）。
+
+        Excel 补丁保存成功后，若当前表含有公式单元格，会自动启动与本页「用 Excel 重算公式」相同的
+        后台任务，避免用户再次手动点击刷新。
+        """
         if not self._model.is_dirty:
             self._emit_status("没有需要保存的更改", 2000)
             return
@@ -576,11 +644,19 @@ class SpreadsheetTab(QWidget):
                 self._vfs.write_file_bytes(self._node_id, new_bytes)
                 self._raw = new_bytes
                 self._model.set_dirty(False)
-                self._formula_results_may_be_stale = True
-                self._model.mark_all_formula_cells_stale()
-                if self._model.stale_formula_count() > 0:
-                    self._emit_status("已保存；公式结果可能过时，可使用“用 Excel 重算公式”刷新", 4500)
+                if self._model_has_any_formula():
+                    started = self._begin_excel_recalc_worker(
+                        new_bytes,
+                        sheet,
+                        status_while_running="已保存，正在使用 Excel 重算公式…",
+                        finished_status_message="已保存并已用 Excel 重算公式",
+                        on_busy_status="已保存；Excel 重算任务仍在运行，完成后将自动刷新",
+                    )
+                    if not started:
+                        self._formula_results_may_be_stale = True
+                        self._model.mark_all_formula_cells_stale()
                 else:
+                    self._formula_results_may_be_stale = False
                     self._emit_status("已保存", 2500)
                 self._update_status()
             except Exception as e:  # noqa: BLE001
@@ -653,7 +729,15 @@ class SpreadsheetTab(QWidget):
         elif action == act_auto_fit:
             self._table.resizeColumnToContents(col)
         elif action == act_auto_fit_all:
-            self._table.resizeColumnsToContents()
+            ncols = self._model.columnCount()
+            if ncols > _MAX_COLUMNS_FOR_AUTO_RESIZE:
+                self._emit_status(
+                    f"当前共 {ncols} 列，超过自适应列宽建议上限（{_MAX_COLUMNS_FOR_AUTO_RESIZE} 列），"
+                    "已跳过以免界面长时间无响应。可对单列使用「自适应列宽」。",
+                    7000,
+                )
+            else:
+                self._table.resizeColumnsToContents()
 
     def _show_column_config(self) -> None:
         if self._model.dataframe.empty:
@@ -822,13 +906,6 @@ class SpreadsheetTab(QWidget):
             return ROOT_NODE_ID
         return node.parent_id if node.parent_id is not None else ROOT_NODE_ID
 
-    def _columns_visible_in_table(self) -> list[str]:
-        """当前表中未隐藏的列名（顺序与 DataFrame 一致）；与 py-tplx ``_visible_columns`` 语义对齐。"""
-        all_cols = [str(c) for c in self._model.dataframe.columns]
-        if not self._visible_columns:
-            return all_cols
-        return [c for c in all_cols if c in self._visible_columns]
-
     def _build_generate_button_text(self) -> str:
         """「生成{当前表名}文档」；过长时省略（表名取自当前 sheet，而非工作簿文件名）。"""
         full = f"生成{self._current_sheet_name_for_generation_ui()}文档"
@@ -836,17 +913,17 @@ class SpreadsheetTab(QWidget):
         return metrics.elidedText(full, Qt.TextElideMode.ElideRight, 180)
 
     def _refresh_batch_generate_ui(self) -> None:
-        """与 py-tplx 一致：须同时存在模板列与「保存文件名」列，且均在当前可见列中。"""
+        """须同时存在模板列与「保存文件名」列；列是否隐藏仅影响表格展示，不影响模板/生成判定。"""
         df = self._model.dataframe
         if df.empty:
             self._gen_btn.setVisible(False)
             self._update_status()
             return
-        visible = self._columns_visible_in_table()
-        self._template_column = pick_template_column(visible)
-        self._output_column = pick_output_filename_column(visible)
+        cols = [str(c) for c in df.columns]
+        self._template_column = pick_template_column(cols)
+        self._output_column = pick_output_filename_column(cols)
         has_tpl = self._template_column is not None
-        has_save = any(str(c).strip() == OUTPUT_FILENAME_COLUMN for c in visible)
+        has_save = any(str(c).strip() == OUTPUT_FILENAME_COLUMN for c in cols)
         can = has_tpl and has_save
         self._gen_btn.setVisible(can)
         stem_doc = f"生成{self._current_sheet_name_for_generation_ui()}文档"
@@ -855,7 +932,7 @@ class SpreadsheetTab(QWidget):
             tc = "、".join(TEMPLATE_FILE_COLUMNS)
             self._gen_btn.setToolTip(
                 f"{stem_doc}\n\n"
-                f"需含「{tc}」与「{OUTPUT_FILENAME_COLUMN}」列（均在当前可见列中）；"
+                f"需含「{tc}」与「{OUTPUT_FILENAME_COLUMN}」列（存在于数据中即可，列隐藏不影响）；"
                 f"「{OUTPUT_FILENAME_COLUMN}」可为相对输出目录的子路径或文件名；"
                 "生成结果默认落在数据文件所在虚拟目录；若目标已有同名文件将提示选择本次策略（默认与「编辑 → 全局设置」一致）。\n"
                 "子文档/图片列规则同 py-tplx。"
@@ -910,10 +987,16 @@ class SpreadsheetTab(QWidget):
         self._editable_columns = editable_set
         self._model.set_editable_columns(editable_set)
         hidden_columns = []
-        for index, column_name in enumerate(all_columns):
-            if column_name not in visible_set:
-                hidden_columns.append(column_name)
-            self._table.setColumnHidden(index, column_name not in visible_set)
+        self._table.setUpdatesEnabled(False)
+        try:
+            for index, column_name in enumerate(all_columns):
+                user_hidden = column_name not in visible_set
+                excel_hidden = index in self._excel_hidden_column_indices
+                if user_hidden or excel_hidden:
+                    hidden_columns.append(column_name)
+                self._table.setColumnHidden(index, user_hidden or excel_hidden)
+        finally:
+            self._table.setUpdatesEnabled(True)
         logger.debug("hidden: {}->{}/{}", hidden_columns, len(hidden_columns), len(all_columns))
         self._refresh_batch_generate_ui()
 

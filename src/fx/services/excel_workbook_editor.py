@@ -1,5 +1,5 @@
 """
-Excel 工作簿就地编辑：与 pandas Tab 对齐的可见列、公式元数据、openpyxl 写回及 xlwings 重算。
+Excel 工作簿就地编辑：与 pandas Tab 对齐的 DataFrame 列、公式元数据、openpyxl 写回及 xlwings 重算。
 
 表结构约定：第 1 行（1-based）为表头；数据自第 2 行起，与 :func:`pandas.read_excel` ``header=0`` 一致。
 """
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 import zipfile
-from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -22,11 +21,12 @@ from openpyxl.utils import get_column_letter
 from fx.services.spreadsheet_service import (
     cell_value_to_display_string,
     coerce_loaded_dataframe_to_strings,
-    excel_hidden_column_0based_indexes_bytes,
 )
 
 _EXCEL_DEBUG_MAX_SAMPLES = 24
 _OOXML_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+# 超大工作表跳过全表 ``isna`` / 公式缺省统计，避免加载阶段额外 O(行×列) 扫描。
+_EXCEL_LOAD_SKIP_CELL_STATS_THRESHOLD = 400_000
 
 ET.register_namespace("", _OOXML_NS)
 
@@ -40,34 +40,14 @@ def _count_formula_cells(formula_grid: list[list[str | None]]) -> int:
     return sum(1 for row in formula_grid for c in row if c is not None)
 
 
-def visible_excel_column_indices_0based(
-    data: bytes,
-    sheet_name: str,
-    *,
-    expected_visible_count: int,
-) -> list[int]:
+def excel_column_indices_aligned_with_dataframe(ncols: int) -> list[int]:
     """
-    返回工作表中「未被隐藏」的列的 0-based 下标，顺序从左到右，长度与 ``expected_visible_count`` 一致。
+    将 DataFrame 列下标映射到工作表物理列（0-based）。
 
-    与 ``drop_hidden_excel_columns`` 之后 DataFrame 的列顺序对齐（按列索引，而非仅表头字符串匹配）。
+    在加载阶段**不再剔除** Excel 中标记为隐藏的列时，``pandas.read_excel`` 与工作表从左到右的
+    列顺序一致，因此第 ``j`` 列 DataFrame 对应工作表第 ``j`` 列（0-based）。
     """
-    hidden = excel_hidden_column_0based_indexes_bytes(data, sheet_name)
-    bio = BytesIO(data)
-    wb = openpyxl.load_workbook(bio, data_only=False, read_only=False)
-    try:
-        ws = wb[sheet_name]
-        max_col = int(ws.max_column or 1)
-        candidates = [c for c in range(max_col) if c not in hidden]
-        if len(candidates) < expected_visible_count:
-            for c in range(max_col, max_col + expected_visible_count * 2 + 8):
-                if c not in hidden:
-                    candidates.append(c)
-                if len(candidates) >= expected_visible_count:
-                    break
-        return candidates[:expected_visible_count]
-    finally:
-        wb.close()
-        bio.close()
+    return list(range(ncols))
 
 
 def read_formula_grid_for_sheet(
@@ -139,6 +119,9 @@ def merge_data_only_cached_values_into_dataframe(
     """
     用 ``data_only=True``、``read_only=False`` 再读一遍工作簿，把单元格中**已保存的公式缓存结果**
     写回 ``DataFrame``。
+
+    ``visible_excel_cols_0based[j]`` 为 DataFrame 第 ``j`` 列对应的工作表物理列下标（0-based），
+    与 :func:`read_formula_grid_for_sheet` 使用同一映射。
 
     ``pandas.read_excel``（openpyxl 引擎在 ``read_only=True`` 下）对部分由 Excel 保存的公式格会读成
     NaN，而本机用 Excel 打开能看到值；此处与 :func:`read_formula_grid_for_sheet` 的行列映射一致，
@@ -434,9 +417,11 @@ def load_sheet_display_and_formula_state(
     file_format_hint: str | None = None,
 ) -> tuple[pd.DataFrame, list[list[str | None]], list[int]]:
     """
-    加载当前工作表：先用 ``SpreadsheetService``（``pd.read_excel`` + 剔除隐藏列）得到表格骨架，再
+    加载当前工作表：``SpreadsheetService``（``pd.read_excel``，保留含 Excel 标记隐藏在内的全部列）得到表格骨架，再
     :func:`merge_data_only_cached_values_into_dataframe` 用文件中公式**缓存结果**填满 pandas 未读出的
     公式格；**公式字符串**仅用于编辑/写回，由 :func:`read_formula_grid_for_sheet` 单独加载。
+
+    返回的第三项为 DataFrame 列下标到工作表物理列（0-based）的映射，用于写回与公式网格对齐。
     """
     from fx.services.spreadsheet_service import SpreadsheetService
 
@@ -450,11 +435,9 @@ def load_sheet_display_and_formula_state(
     nrows, ncols = len(df), len(df.columns)
     if ncols == 0:
         return df, [[] for _ in range(nrows)], []
-    vis = visible_excel_column_indices_0based(
-        data,
-        sheet_name,
-        expected_visible_count=ncols,
-    )
+    cell_budget = nrows * ncols
+    skip_cell_stats = cell_budget > _EXCEL_LOAD_SKIP_CELL_STATS_THRESHOLD
+    vis = excel_column_indices_aligned_with_dataframe(ncols)
     formulas = read_formula_grid_for_sheet(
         data,
         sheet_name,
@@ -463,22 +446,38 @@ def load_sheet_display_and_formula_state(
         visible_excel_cols_0based=vis,
     )
     n_formula = _count_formula_cells(formulas)
-    df_na_total = int(df.isna().sum().sum())
-    logger.info(
-        "[excel] load_sheet file={!r} sheet={!r} shape={}×{} pandas_na_cells={} formula_cells_detected={} "
-        "visible_excel_col_0based={}",
-        name,
-        sheet_name,
-        nrows,
-        ncols,
-        df_na_total,
-        n_formula,
-        vis,
+    if skip_cell_stats:
+        logger.info(
+            "[excel] load_sheet file={!r} sheet={!r} shape={}×{} pandas_na_cells=<skipped large sheet> "
+            "formula_cells_detected={} df_to_excel_col_0based=<{} cols>",
+            name,
+            sheet_name,
+            nrows,
+            ncols,
+            n_formula,
+            ncols,
+        )
+    else:
+        df_na_total = int(df.isna().sum().sum())
+        logger.info(
+            "[excel] load_sheet file={!r} sheet={!r} shape={}×{} pandas_na_cells={} formula_cells_detected={} "
+            "df_to_excel_col_0based={}",
+            name,
+            sheet_name,
+            nrows,
+            ncols,
+            df_na_total,
+            n_formula,
+            vis,
+        )
+    df_before_merge_na_formula = (
+        -1 if skip_cell_stats else _formula_positions_still_missing(df, formulas)
     )
-    df_before_merge_na_formula = _formula_positions_still_missing(df, formulas)
     df = merge_data_only_cached_values_into_dataframe(df, data, sheet_name, vis, formulas)
     df = coerce_loaded_dataframe_to_strings(df)
-    after_na_formula = _formula_positions_still_missing(df, formulas)
+    after_na_formula = (
+        -1 if skip_cell_stats else _formula_positions_still_missing(df, formulas)
+    )
     logger.info(
         "[excel] load_sheet done file={!r} sheet={!r} formula位点pandas缺值={} → 合并后仍缺={}",
         name,
@@ -486,15 +485,16 @@ def load_sheet_display_and_formula_state(
         df_before_merge_na_formula,
         after_na_formula,
     )
-    return df, deepcopy(formulas), vis
+    # ``DataFrameTableModel.set_dataframe`` 会对公式网格再做 ``deepcopy``；此处不再复制一份以降低峰值内存与耗时。
+    return df, formulas, vis
 
 
 __all__ = [
     "apply_sheet_edits_to_workbook_bytes",
     "apply_sheet_patch_edits_to_workbook_bytes",
+    "excel_column_indices_aligned_with_dataframe",
     "load_sheet_display_and_formula_state",
     "merge_data_only_cached_values_into_dataframe",
     "read_formula_grid_for_sheet",
     "recalculate_excel_workbook_with_xlwings",
-    "visible_excel_column_indices_0based",
 ]

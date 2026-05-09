@@ -70,7 +70,7 @@ def _same_path(a: Path, b: Path) -> bool:
 
 class DocxPreviewTab(QWidget):
     """
-    使用 :class:`~fx.services.docx_html.DocxHtmlPreview` 渲染 HTML，
+    使用 :class:`~fx.services.docx_html.DocxHtmlPreview`（Mammoth 转 HTML + python-docx 提取变量），
     布局与文案对齐 ``py_tplx.ui.tabs.template_editor_tab.TemplatePreviewTab``。
 
     在可用 WebEngine 时，将 ``QWebEngineView`` 的创建推迟到当前 Tab 进入事件循环
@@ -126,7 +126,7 @@ class DocxPreviewTab(QWidget):
             self._stack.setCurrentWidget(self._preview_widget)
             if self._mode_label is not None:
                 self._mode_label.setText(
-                    "Chromium 预览" if self._preview_mode == "web" else "HTML 预览(简易)",
+                    "Chromium 预览" if self._preview_mode == "web" else "Mammoth HTML 预览",
                 )
             self._load_template()
         finally:
@@ -156,7 +156,7 @@ class DocxPreviewTab(QWidget):
         if self._defer_web_engine:
             mode_caption = "Chromium 预览（就绪中…）"
         else:
-            mode_caption = "Chromium 预览" if self._preview_mode == "web" else "HTML 预览(简易)"
+            mode_caption = "Chromium 预览" if self._preview_mode == "web" else "Mammoth HTML 预览"
         self._mode_label = QLabel(mode_caption, self)
         self._mode_label.setStyleSheet("color: #757575; font-size: 12px;")
         toolbar.addWidget(self._mode_label)
@@ -186,7 +186,7 @@ class DocxPreviewTab(QWidget):
         layout.addWidget(self._status)
 
         self._caption = QLabel(
-            "下方为从模板转换的 HTML 近似预览，与 Word 原始显示可能略有差异；"
+            "下方通过 Mammoth 将 .docx 转为 HTML 预览，与 Word 原始显示仍可能略有差异；"
             "可点击上方按钮在 Word/WPS 中打开原文件。",
             self,
         )
@@ -247,7 +247,7 @@ class DocxPreviewTab(QWidget):
         try:
             doc = self._converter.load(path)
             self._variables = self._converter.extract_variables(doc)
-            html = self._converter.to_html(doc)
+            html = self._converter.to_preview_html(path)
             self._set_preview_html(html)
             if self._variables:
                 shown = ", ".join(self._variables[:20])
