@@ -138,6 +138,7 @@ class DocxHtmlPreview:
             logger.debug("mammoth: {}", msg)
         inner = result.value or ""
         inner = self._highlight_vars(inner)
+        print(inner)
         return self._html_head() + inner + "</div></body></html>"
 
     def to_html_file(self, path: Path) -> str:

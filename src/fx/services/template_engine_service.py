@@ -16,6 +16,58 @@ from docxtpl import DocxTemplate, InlineImage
 from fx.services.docx_numbering_fix import prepare_doc
 
 
+def remove_empty_table_rows(doc, table_keywords):
+    """
+    删除表格中的空白行（只处理包含特定关键词的表格）
+    :param doc: Word文档对象
+    :param table_keywords: 需要处理的表格关键词列表
+    """
+    # 如果没有提供关键词，则直接返回
+    if not table_keywords:
+        return
+
+    # 遍历文档中的所有表格
+    for table in doc.tables:
+        # 标记表格是否包含关键词
+        table_contains_keyword = False
+
+        # 遍历表格的每一行
+        for row in table.rows:
+            # 遍历行中的每个单元格
+            for cell in row.cells:
+                # 安全处理单元格文本（处理None值）
+                cell_text = cell.text.strip() if cell.text is not None else ""
+
+                # 检查单元格文本是否包含任何关键词
+                for keyword in table_keywords:
+                    if keyword in cell_text:
+                        # 找到关键词，标记并跳出内层循环
+                        table_contains_keyword = True
+                        break
+                # 如果已找到关键词，跳出单元格循环
+                if table_contains_keyword:
+                    break
+            # 如果已找到关键词，跳出行循环
+            if table_contains_keyword:
+                break
+
+        # 如果表格不包含关键词，跳过处理
+        if not table_contains_keyword:
+            continue
+
+        # 倒序遍历表格行（从最后一行开始，避免索引变化问题）
+        for row_idx in reversed(range(len(table.rows))):
+            # 获取当前行
+            row = table.rows[row_idx]
+            # 检查行中所有单元格是否都为空
+            if all((cell.text.strip() if cell.text else "") == "" for cell in row.cells):
+                try:
+                    # 从表格XML结构中删除该行
+                    table._tbl.remove(row._tr)
+                except (KeyError, AttributeError):
+                    # 如果行已被删除则跳过（避免重复删除错误）
+                    continue
+
 class TemplateEngineService:
     """
     Word 模板引擎封装：变量渲染、内嵌图片、子文档、表格空白行清理与空标题段落收缩。
@@ -62,8 +114,10 @@ class TemplateEngineService:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         tpl.render(context)
+        remove_empty_table_rows(tpl.docx, table_row_keywords or set())
+        # tpl.save(output_path)
+        # self._postprocess_document(output_path, table_row_keywords or [])
         tpl.save(str(output_path))
-        self._postprocess_document(output_path, table_row_keywords or [])
 
     def _apply_subdocuments(
         self,

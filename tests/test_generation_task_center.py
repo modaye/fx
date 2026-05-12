@@ -29,6 +29,7 @@ def test_generation_task_center_lifecycle() -> None:
         skipped=1,
         failed=0,
         errors=[],
+        created_node_ids=["node-a"],
         row_details=[(0, "成功", "a.docx"), (1, "跳过", "skip")],
     )
     c.on_task_finished("tid-a", result)
@@ -37,6 +38,7 @@ def test_generation_task_center_lifecycle() -> None:
     assert "成功 4" in r3.summary
     assert r3.row_details is not None
     assert len(r3.row_details) == 2
+    assert r3.row_detail_output_node_ids == ["node-a", None]
     assert c.get_record("tid-a") is r3
 
     c.on_task_started("tid-b", "生成other文档", "other.csv", 1)

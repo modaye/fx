@@ -16,6 +16,7 @@ class DataFrameTableModel(QAbstractTableModel):
     表格视图的数据源：支持按列编辑权限、行勾选状态与脏标记。
 
     用于内置数据表 Tab（CSV / Parquet / JSON / Excel 等）的展示与就地编辑。
+    若 ``read_only=True``，则禁止编辑且不产生脏数据。
     """
 
     def __init__(
@@ -23,9 +24,11 @@ class DataFrameTableModel(QAbstractTableModel):
         df: pd.DataFrame | None = None,
         *,
         editable_columns: set[str] | None = None,
+        read_only: bool = False,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
+        self._read_only = read_only
         self._df = df if df is not None else pd.DataFrame()
         r, c = len(self._df), len(self._df.columns)
         self._formula: list[list[str | None]] = [[None for _ in range(c)] for _ in range(r)]
@@ -33,7 +36,7 @@ class DataFrameTableModel(QAbstractTableModel):
         self._dirty = False
         self._dirty_cells: set[tuple[int, int]] = set()
         self._stale_formula_cells: set[tuple[int, int]] = set()
-        self._checked_rows: set[int] = set(range(len(self._df)))
+        self._checked_rows: set[int] = set()
 
     @property
     def dataframe(self) -> pd.DataFrame:
@@ -73,7 +76,7 @@ class DataFrameTableModel(QAbstractTableModel):
         self._dirty = False
         self._dirty_cells.clear()
         self._stale_formula_cells.clear()
-        self._checked_rows = set(range(nrows))
+        self._checked_rows = set()
         self.endResetModel()
 
     @property
@@ -190,6 +193,8 @@ class DataFrameTableModel(QAbstractTableModel):
         value: Any,
         role: int = Qt.ItemDataRole.EditRole,
     ) -> bool:
+        if self._read_only:
+            return False
         if not index.isValid() or role != Qt.ItemDataRole.EditRole:
             return False
         row, col = index.row(), index.column()
@@ -261,6 +266,8 @@ class DataFrameTableModel(QAbstractTableModel):
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:  # noqa: N802
         base = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
         if not index.isValid():
+            return base
+        if self._read_only:
             return base
         col_name = self._df.columns[index.column()]
         if not self._editable_columns or col_name in self._editable_columns:

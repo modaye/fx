@@ -8,6 +8,17 @@ from PySide6.QtCore import Qt
 from fx.ui.models.dataframe_table_model import DataFrameTableModel
 
 
+def test_new_model_has_no_rows_checked_by_default() -> None:
+    model = DataFrameTableModel(pd.DataFrame([["1"], ["2"]], columns=["x"]))
+    assert model.checked_count() == 0
+
+
+def test_set_dataframe_clears_checked_rows() -> None:
+    model = DataFrameTableModel()
+    model.set_dataframe(pd.DataFrame([["a"]], columns=["c"]))
+    assert model.checked_count() == 0
+
+
 def test_formula_edit_tracks_dirty_cell_and_stale_state() -> None:
     model = DataFrameTableModel(pd.DataFrame([["10"]], columns=["x"]), editable_columns={"x"})
     idx = model.index(0, 0)
@@ -35,6 +46,18 @@ def test_mark_all_formula_cells_stale_marks_loaded_formula_positions() -> None:
     tooltip = str(model.data(model.index(0, 1), Qt.ItemDataRole.ToolTipRole))
     assert "公式: =A2*2" in tooltip
     assert "可能已过时" in tooltip
+
+
+def test_read_only_model_rejects_edits() -> None:
+    model = DataFrameTableModel(
+        pd.DataFrame([["10"]], columns=["x"]),
+        editable_columns={"x"},
+        read_only=True,
+    )
+    idx = model.index(0, 0)
+    assert not (model.flags(idx) & Qt.ItemFlag.ItemIsEditable)
+    assert not model.setData(idx, "99", Qt.ItemDataRole.EditRole)
+    assert not model.is_dirty
 
 
 def test_set_dirty_false_clears_dirty_cells_only() -> None:

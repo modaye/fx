@@ -44,8 +44,9 @@ class GenerationTaskCenterTab(QWidget):
             "此处列出从数据表触发的「批量生成 Word」任务。"
             "进行中的任务亦会出现在右侧状态栏「任务」中；"
             "选中主表一行后，下方展示该次任务的逐行结果；"
-            "筛选框可按时间、数据源、标题、任务 ID、摘要、状态等子串过滤；"
-            "双击主表一行可查看汇总错误文本（若有）。",
+            "筛选框可按时间、数据源、标题、任务 ID、输出路径、说明、状态等子串过滤；"
+            "双击主表一行可查看汇总错误文本（若有）；"
+            "在下方逐行结果表中单击「成功」所在行，可在目录树中打开该行对应的输出文件（与树单击相同）。",
             self,
         )
         hint.setWordWrap(True)
@@ -62,7 +63,7 @@ class GenerationTaskCenterTab(QWidget):
         filter_row = QHBoxLayout()
         filter_row.addWidget(QLabel("筛选：", self))
         self._filter_edit = QLineEdit(self)
-        self._filter_edit.setPlaceholderText("输入关键字，匹配时间 / 数据源 / 标题 / 任务 ID / 摘要 / 状态…")
+        self._filter_edit.setPlaceholderText("输入关键字，匹配时间 / 数据源 / 标题 / 任务 ID / 输出路径 / 说明 / 状态…")
         self._filter_edit.textChanged.connect(self._apply_filter)
         filter_row.addWidget(self._filter_edit, stretch=1)
         layout.addLayout(filter_row)
@@ -73,20 +74,16 @@ class GenerationTaskCenterTab(QWidget):
         self._table = QTableWidget(splitter)
         self._table.setColumnCount(7)
         self._table.setHorizontalHeaderLabels(
-            ["开始时间", "数据源", "任务", "状态", "进度", "摘要", "当前说明"],
+            ["开始时间", "数据源", "任务", "状态", "进度", "输出路径", "说明"],
         )
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.verticalHeader().setVisible(False)
         hdr = self._table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        hdr.setStretchLastSection(False)
+        for c in range(self._table.columnCount()):
+            hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
         self._table.doubleClicked.connect(self._on_double_click)
         self._table.itemSelectionChanged.connect(self._on_main_selection_changed)
 
@@ -105,6 +102,7 @@ class GenerationTaskCenterTab(QWidget):
         dh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         dh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         dh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._detail_table.cellClicked.connect(self._on_detail_cell_clicked)
         dv.addWidget(self._detail_table)
 
         splitter.addWidget(self._table)
@@ -173,7 +171,12 @@ class GenerationTaskCenterTab(QWidget):
                     break
         elif self._table.rowCount() > 0:
             self._table.selectRow(0)
+        self._resize_main_columns_to_contents()
         self._refresh_detail_table()
+
+    def _resize_main_columns_to_contents(self) -> None:
+        """初次填充后按内容估宽，列模式仍为 Interactive 以便用户拖动调整。"""
+        self._table.resizeColumnsToContents()
 
     @staticmethod
     def _record_matches_filter(rec: BatchGenerationTaskRecord, needle: str) -> bool:
@@ -183,6 +186,7 @@ class GenerationTaskCenterTab(QWidget):
             rec.title,
             rec.data_source_name,
             rec.summary,
+            rec.output_display_path,
             rec.status_message,
             rec.started_at.strftime("%Y-%m-%d %H:%M:%S"),
             rec.state,
@@ -190,6 +194,23 @@ class GenerationTaskCenterTab(QWidget):
             rec.error_detail or "",
         ]
         return needle in "\n".join(parts).lower()
+
+    def _on_detail_cell_clicked(self, row: int, _col: int) -> None:
+        """逐行表中单击某行时，若该行批量结果为「成功」则打开对应输出文件节点。"""
+        main_row = self._table.currentRow()
+        if main_row < 0 or main_row >= len(self._visible_recs):
+            return
+        rec = self._visible_recs[main_row]
+        ids = rec.row_detail_output_node_ids
+        if ids is None or row < 0 or row >= len(ids):
+            return
+        nid = ids[row]
+        if not isinstance(nid, str) or not nid:
+            return
+        win = self.window()
+        fn = getattr(win, "open_tree_node", None)
+        if callable(fn):
+            fn(nid)
 
     def _set_main_row(self, row: int, rec: BatchGenerationTaskRecord) -> None:
         t0 = rec.started_at.strftime("%Y-%m-%d %H:%M:%S")
@@ -216,11 +237,18 @@ class GenerationTaskCenterTab(QWidget):
         )
         self._table.setItem(row, 3, item(st))
         self._table.setItem(row, 4, item(prog))
-        self._table.setItem(row, 5, item(rec.summary))
-        msg = rec.status_message
-        if len(msg) > 200:
-            msg = msg[:200] + "…"
-        self._table.setItem(row, 6, item(msg))
+        path_txt = rec.output_display_path or "—"
+        path_it = item(path_txt)
+        self._table.setItem(row, 5, path_it)
+        if rec.state == "running":
+            detail_txt = rec.status_message
+        elif rec.state == "failed":
+            detail_txt = (rec.status_message or rec.summary).strip()
+        else:
+            detail_txt = rec.summary
+        if len(detail_txt) > 200:
+            detail_txt = detail_txt[:200] + "…"
+        self._table.setItem(row, 6, item(detail_txt))
 
     def _on_main_selection_changed(self) -> None:
         self._refresh_detail_table()

@@ -13,6 +13,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal
 
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
+from fx.services.virtual_fs import ROOT_NODE_ID
 
 
 class GenerationTaskCenter(QObject):
@@ -41,6 +42,58 @@ class GenerationTaskCenter(QObject):
         """按 ``task_id`` 取记录；供任务中心 Tab 定位或校验。"""
         return self._by_id.get(task_id)
 
+    @staticmethod
+    def _row_detail_output_node_ids(result: Any) -> list[str | None] | None:
+        """
+        将 ``BatchDocxBatchResult.created_node_ids``（仅成功行）按 ``row_details`` 顺序对齐为逐行列表。
+
+        与 :meth:`BatchDocxGenerationService.run` 中先 ``append`` 成功节点再写 ``row_details`` 的语义一致。
+        """
+        rd = getattr(result, "row_details", None) or []
+        if not rd:
+            return None
+        ids_iter = iter(list(getattr(result, "created_node_ids", []) or []))
+        out: list[str | None] = []
+        for _row_index, status, _detail in rd:
+            if status == "成功":
+                try:
+                    out.append(next(ids_iter))
+                except StopIteration:
+                    out.append(None)
+            else:
+                out.append(None)
+        return out
+
+    def _apply_output_path_fields(self, rec: BatchGenerationTaskRecord, result: Any) -> None:
+        """根据批量结果中的 ``created_node_ids`` 填充输出路径与可打开节点 id。"""
+        rec.output_anchor_node_id = None
+        rec.output_display_path = "—"
+        if result is None or not hasattr(result, "created_node_ids"):
+            return
+        ids = list(getattr(result, "created_node_ids", []) or [])
+        if not ids:
+            return
+        nid = ids[0]
+        host = self.parent()
+        binding = getattr(host, "_binding", None)
+        if binding is None:
+            rec.output_anchor_node_id = nid
+            rec.output_display_path = nid
+            return
+        vfs = binding.vfs()
+        parts: list[str] = []
+        cur = vfs.get(nid)
+        while cur is not None:
+            if cur.id != ROOT_NODE_ID:
+                parts.append(cur.name)
+            pid = cur.parent_id
+            if not pid:
+                break
+            cur = vfs.get(pid)
+        parts.reverse()
+        rec.output_anchor_node_id = nid
+        rec.output_display_path = " / ".join(parts) if parts else nid
+
     def on_task_started(
         self,
         task_id: str,
@@ -60,6 +113,7 @@ class GenerationTaskCenter(QObject):
             current=0,
             status_message="准备…",
             row_details=None,
+            row_detail_output_node_ids=None,
         )
         if task_id in self._order:
             self._order.remove(task_id)
@@ -99,10 +153,14 @@ class GenerationTaskCenter(QObject):
                 rec.error_detail = None
             rd = getattr(r, "row_details", None)
             rec.row_details = list(rd) if rd else []
+            rec.row_detail_output_node_ids = self._row_detail_output_node_ids(r)
+            if bool(getattr(r, "cancelled", False)):
+                rec.summary = f"已取消 — {rec.summary}"
         else:
             rec.summary = "已完成"
             rec.row_details = []
-        rec.status_message = rec.summary
+            rec.row_detail_output_node_ids = None
+        self._apply_output_path_fields(rec, result)
         self.changed.emit()
 
     def on_task_failed(self, task_id: str, message: str) -> None:
@@ -115,6 +173,9 @@ class GenerationTaskCenter(QObject):
         rec.error_detail = message
         rec.status_message = message
         rec.row_details = None
+        rec.row_detail_output_node_ids = None
+        rec.output_anchor_node_id = None
+        rec.output_display_path = "—"
         self.changed.emit()
 
     def clear_finished(self) -> None:

@@ -38,6 +38,9 @@ class AppSignals(QObject):
     generation_task_failed = Signal(str, str)
     """``task_id, message``"""
 
+    cancel_generation_task = Signal(str)
+    """请求取消 ``task_id`` 对应的批量 Word 生成（由状态栏任务卡片触发）。"""
+
     # —— 预留（旧占位，可逐步废弃）——
     generation_started = Signal(int)
     generation_progress = Signal(int, int, int, str)

@@ -4,12 +4,167 @@ from __future__ import annotations
 
 import json
 import math
+import zipfile
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import openpyxl
 import pandas as pd
+from loguru import logger
+
+
+def _strip_ooxml_local_tag(tag: str) -> str:
+    """去掉 Clark 记法命名空间前缀，便于与本地标签名比较。"""
+    return tag.rpartition("}")[2] if "}" in tag else tag
+
+
+def _xl_relationship_target_to_zip_member(target: str) -> str:
+    """将 workbook.rels 中的 ``Target`` 转为 zip 内路径（如 ``xl/worksheets/sheet1.xml``）。"""
+    t = target.replace("\\", "/").strip()
+    if t.startswith("/xl/"):
+        return t.lstrip("/")
+    if t.startswith("xl/"):
+        return t
+    return "xl/" + t.lstrip("/")
+
+
+def _parse_hidden_cols_from_worksheet_xml(xml_bytes: bytes) -> set[int]:
+    """
+    从单个 worksheet 部件解析 ``hidden`` 列，生成 0 基列下标集合。
+
+    OOXML ``col`` 的 ``min`` / ``max`` 为 1-based 闭区间列号。
+    """
+    hidden: set[int] = set()
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        return hidden
+    for el in root.iter():
+        if _strip_ooxml_local_tag(el.tag) != "col":
+            continue
+        if el.get("hidden") not in ("1", "true", "True"):
+            continue
+        try:
+            mn = int(el.get("min", "1"))
+            mx = int(el.get("max", el.get("min", "1")))
+        except ValueError:
+            continue
+        for c in range(mn, mx + 1):
+            hidden.add(c - 1)
+    return hidden
+
+
+def _resolve_worksheet_zip_member(zf: zipfile.ZipFile, sheet_name: str | int) -> str | None:
+    """
+    根据工作表名或 0 基下标，解析 ``xl/worksheets/sheetN.xml`` 在 zip 内的路径。
+
+    仅映射 ``Relationship`` 类型为 worksheet 的项；解析失败返回 ``None``（由调用方回退 openpyxl）。
+    """
+    try:
+        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+    except (KeyError, ET.ParseError, OSError):
+        return None
+
+    sheet_entries: list[tuple[str, str]] = []
+    for el in wb_root.iter():
+        if _strip_ooxml_local_tag(el.tag) != "sheet":
+            continue
+        name = el.get("name")
+        rid = None
+        for ak, av in el.attrib.items():
+            if ak.endswith("}id"):
+                rid = av
+                break
+        if name is None or rid is None:
+            continue
+        sheet_entries.append((str(name), rid))
+
+    if not sheet_entries:
+        return None
+
+    if isinstance(sheet_name, int):
+        if sheet_name < 0 or sheet_name >= len(sheet_entries):
+            return None
+        chosen_rid = sheet_entries[sheet_name][1]
+    else:
+        chosen_rid = None
+        target_name = str(sheet_name)
+        for nm, r in sheet_entries:
+            if nm == target_name:
+                chosen_rid = r
+                break
+        if chosen_rid is None:
+            return None
+
+    try:
+        rel_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+    except (KeyError, ET.ParseError, OSError):
+        return None
+
+    rid_to_target: dict[str, str] = {}
+    for rel in rel_root.iter():
+        if _strip_ooxml_local_tag(rel.tag) != "Relationship":
+            continue
+        rid = rel.get("Id")
+        target = rel.get("Target")
+        typ = rel.get("Type", "")
+        if rid and target and typ.endswith("/worksheet"):
+            rid_to_target[rid] = target
+
+    target = rid_to_target.get(chosen_rid)
+    if not target:
+        return None
+
+    member = _xl_relationship_target_to_zip_member(target)
+    try:
+        zf.getinfo(member)
+    except KeyError:
+        return None
+    return member
+
+
+def _excel_hidden_column_0based_indexes_ooxml_zip(data: bytes, sheet_name: str | int) -> set[int] | None:
+    """
+    仅从 OOXML zip 扫描隐藏列，避免第二次完整 ``openpyxl.load_workbook``。
+
+    Returns:
+        解析成功（含「无隐藏列」的空集）时返回 ``set``；无法从 zip 解析时返回 ``None`` ，由调用方回退。
+    """
+    try:
+        zf = zipfile.ZipFile(BytesIO(data), "r")
+    except zipfile.BadZipFile:
+        return None
+    try:
+        member = _resolve_worksheet_zip_member(zf, sheet_name)
+        if member is None:
+            return None
+        try:
+            xml_bytes = zf.read(member)
+        except KeyError:
+            return None
+        return _parse_hidden_cols_from_worksheet_xml(xml_bytes)
+    finally:
+        zf.close()
+
+
+def _read_excel_sheet_bytes_calamine_or_openpyxl(
+    data: bytes,
+    sheet_name: str | int,
+) -> pd.DataFrame:
+    """优先 ``python-calamine``（Rust），失败则回退 ``openpyxl``。"""
+    bio = BytesIO(data)
+    try:
+        df = pd.read_excel(bio, sheet_name=sheet_name, engine="calamine", dtype=str)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Excel calamine 读取失败，回退 openpyxl: {}", e)
+        bio.seek(0)
+        df = pd.read_excel(bio, sheet_name=sheet_name, engine="openpyxl", dtype=str)
+    if not isinstance(df, pd.DataFrame):
+        msg = "无法将工作表读为二维表"
+        raise ValueError(msg)
+    return df
 
 
 def excel_hidden_column_0based_indexes_workbook(
@@ -41,22 +196,26 @@ def excel_hidden_column_0based_indexes_path(
     file_path: Path | str,
     sheet_name: str | int,
 ) -> set[int]:
-    path = Path(file_path)
-    workbook = None
+    """优先 OOXML 轻量解析；与 :func:`excel_hidden_column_0based_indexes_bytes` 一致。"""
     try:
-        workbook = openpyxl.load_workbook(str(path), read_only=False, data_only=True)
-        return excel_hidden_column_0based_indexes_workbook(workbook, sheet_name)
-    except Exception:  # noqa: BLE001
+        data = Path(file_path).read_bytes()
+    except OSError:
         return set()
-    finally:
-        if workbook is not None:
-            workbook.close()
+    return excel_hidden_column_0based_indexes_bytes(data, sheet_name)
 
 
 def excel_hidden_column_0based_indexes_bytes(
     data: bytes,
     sheet_name: str | int,
 ) -> set[int]:
+    """
+    隐藏列下标：先解析 zip 内 ``sheet.xml`` 的 ``cols/col[@hidden]``，失败再 ``openpyxl`` 全量加载。
+
+    与旧实现相比，常见 xlsx 预览路径不再对同一文件做第二次完整工作簿解析。
+    """
+    fast = _excel_hidden_column_0based_indexes_ooxml_zip(data, sheet_name)
+    if fast is not None:
+        return fast
     workbook = None
     try:
         workbook = openpyxl.load_workbook(BytesIO(data), read_only=False, data_only=True)
@@ -110,15 +269,17 @@ def coerce_loaded_dataframe_to_strings(df: pd.DataFrame) -> pd.DataFrame:
     将整张表（含各列）转为 ``object``  dtype 下的 Python ``str``，避免数字列与文本格冲突。
 
     表头列名亦规范为 ``str``。空单元格为 ``\"\"``。
+
+    Excel 加载后与合并公式缓存值（见 ``excel_workbook_editor.merge_data_only_cached_values_into_dataframe``）
+    均依赖 ``object`` 列可安全写入展示字符串。
     """
     if df.empty:
         out = df.copy()
         out.columns = [str(c) for c in out.columns]
         return out
-    blocks: dict[Any, pd.Series] = {}
+    out = df.copy()
     for c in df.columns:
-        blocks[c] = df[c].map(cell_value_to_display_string).astype(object)
-    out = pd.DataFrame(blocks, index=df.index)
+        out[c] = out[c].map(cell_value_to_display_string).astype(object)
     out.columns = [str(c) for c in out.columns]
     return out
 
@@ -226,7 +387,13 @@ class SpreadsheetService:
         ext = self.detect_format(file_path, file_format_hint)
         if ext in {".xlsx", ".xlsm"}:
             sn: str | int = 0 if sheet_name is None else sheet_name
-            df = pd.read_excel(str(file_path), sheet_name=sn, engine="openpyxl", dtype=str)
+            try:
+                df = pd.read_excel(str(file_path), sheet_name=sn, engine="calamine", dtype=str)
+            except Exception:  # noqa: BLE001
+                df = pd.read_excel(str(file_path), sheet_name=sn, engine="openpyxl", dtype=str)
+            if not isinstance(df, pd.DataFrame):
+                msg = "无法将工作表读为二维表"
+                raise ValueError(msg)
         elif ext == ".parquet":
             df = pd.read_parquet(str(file_path), engine="pyarrow", dtype=str)
         elif ext == ".csv":
@@ -254,10 +421,7 @@ class SpreadsheetService:
         ext = self.detect_format_from_name(name, file_format_hint)
         if ext in {".xlsx", ".xlsm"}:
             sn: str | int = 0 if sheet_name is None else sheet_name
-            df = pd.read_excel(BytesIO(data), sheet_name=sn, engine="openpyxl", dtype=str)
-            if not isinstance(df, pd.DataFrame):
-                msg = "无法将工作表读为二维表"
-                raise ValueError(msg)
+            df = _read_excel_sheet_bytes_calamine_or_openpyxl(data, sn)
         elif ext == ".parquet":
             df = pd.read_parquet(BytesIO(data), engine="pyarrow", dtype=str)
         elif ext == ".csv":

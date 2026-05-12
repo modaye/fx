@@ -388,6 +388,8 @@ class BatchDocxBatchResult:
     单次批量任务的统计结果。
 
     ``row_details``：每项为 ``(数据表行号 0-based, 状态, 说明)``，与勾选行处理顺序一致。
+
+    ``cancelled``：用户在处理中途请求中断（未处理行不再执行）。
     """
 
     success: int = 0
@@ -396,6 +398,7 @@ class BatchDocxBatchResult:
     errors: list[tuple[int, str]] = field(default_factory=list)
     created_node_ids: list[str] = field(default_factory=list)
     row_details: list[tuple[int, str, str]] = field(default_factory=list)
+    cancelled: bool = False
 
 
 class BatchDocxGenerationService:
@@ -427,6 +430,7 @@ class BatchDocxGenerationService:
         conflict_strategy: str = "auto_rename",
         name_rule: str = DEFAULT_OUTPUT_NAME_RULE,
         progress: Callable[[int, int, str], None] | None = None,
+        interrupt_check: Callable[[], bool] | None = None,
     ) -> BatchDocxBatchResult:
         result = BatchDocxBatchResult()
         data_node = vfs.get(data_node_id)
@@ -437,6 +441,9 @@ class BatchDocxGenerationService:
 
         total = len(row_indices)
         for i, row_index in enumerate(row_indices):
+            if interrupt_check is not None and interrupt_check():
+                result.cancelled = True
+                break
             ephemeral: list[Path] = []
             try:
                 if progress is not None:

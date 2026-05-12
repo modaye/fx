@@ -67,6 +67,7 @@ class BatchDocxGenerationWorker(QThread):
                 output_parent_id=self._out_parent,
                 conflict_strategy=self._conflict,
                 progress=cb,
+                interrupt_check=lambda: self.isInterruptionRequested(),
             )
             self.finished_ok.emit(result)
         except Exception as e:  # noqa: BLE001

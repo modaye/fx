@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox, QDialog
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox
 
 from fx.domain.dtos import NodeDTO
 from fx.services.excel_metadata import is_workbook_filename
@@ -16,8 +16,6 @@ from fx.services.virtual_fs import (
     VirtualFsService,
 )
 from fx.ui.action_registry import ActionContext, ActionProvider, ActionRegistry
-from fx.services.template_library import TemplateLibraryService
-from fx.ui.dialogs.new_from_template_dialog import NewFromTemplateDialog
 from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.document_action_providers import (
     ExportDocxDoubleLayerPdfProvider,
@@ -445,17 +443,12 @@ class FolderBasicContextMenuProvider(ActionProvider):
         act_imp_d.triggered.connect(_import_folder)  # type: ignore[arg-type]
         menu.addAction(act_imp_d)
 
-        is_expanded = False
-        is_expanded_fn = getattr(w, "is_tree_node_expanded", None)
-        if callable(is_expanded_fn):
-            is_expanded = bool(is_expanded_fn(parent.id))
-        if is_expanded:
-            act_fold = QAction("折叠全部", w)
-            act_fold.triggered.connect(lambda: w.collapse_tree_node_recursively(parent.id))  # type: ignore[attr-defined]
-        else:
-            act_fold = QAction("展开全部", w)
-            act_fold.triggered.connect(lambda: w.expand_tree_node_recursively(parent.id))  # type: ignore[attr-defined]
-        menu.addAction(act_fold)
+        act_collapse = QAction("折叠全部", w)
+        act_collapse.triggered.connect(lambda: w.collapse_tree_node_recursively(parent.id))  # type: ignore[attr-defined]
+        menu.addAction(act_collapse)
+        act_expand = QAction("展开全部", w)
+        act_expand.triggered.connect(lambda: w.expand_tree_node_recursively(parent.id))  # type: ignore[attr-defined]
+        menu.addAction(act_expand)
 
         act_ref = QAction("刷新", w)
         act_ref.setIcon(Icons.refresh())
@@ -576,69 +569,6 @@ class FileBasicContextMenuProvider(ActionProvider):
         _add_delete_submenu(menu, ctx, [node])
 
 
-def target_folder_id_for_child_create(ctx: ActionContext) -> str | None:
-    """
-    单选时，向「当前上下文」新建子文件应落位的文件夹 id。
-
-    - 选中文件夹：在该文件夹下创建；
-    - 选中文件：在该文件所在父文件夹下创建（与 py-tplx 「输出到当前目录」一致，不打开保存对话框）。
-    """
-    if len(ctx.selected_nodes) != 1:
-        return None
-    n = ctx.selected_nodes[0]
-    if n.is_folder:
-        return n.id
-    if n.is_file:
-        return n.parent_id if n.parent_id is not None else ROOT_NODE_ID
-    return None
-
-
-class NewFileProvider(ActionProvider):
-    """在当前目录上下文中从应用级模板库新建文件。"""
-
-    @property
-    def priority(self) -> int:
-        return 99
-
-    def applies_to(self, ctx: ActionContext) -> bool:
-        return target_folder_id_for_child_create(ctx) is not None
-
-    def add_actions(self, menu: QMenu, ctx: ActionContext) -> None:
-        w = ctx.host
-        parent_id = target_folder_id_for_child_create(ctx)
-        assert parent_id is not None
-
-        def _new_file() -> None:
-            dlg = NewFromTemplateDialog(ctx.host)
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                return
-            svc = TemplateLibraryService()
-            try:
-                dto = ctx.vfs.write_file_resolving_name_conflict(
-                    parent_id,
-                    dlg.output_name(),
-                    svc.read_template_bytes(dlg.template_id()),
-                    conflict=read_file_conflict_strategy(),
-                )
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(ctx.host, "失败", str(e))
-                return
-            if dto is None:
-                QMessageBox.information(
-                    ctx.host,
-                    "从模板库新建文件",
-                    "同级已存在同名项，当前全局策略为「跳过」，未创建新文件。",
-                )
-                return
-            _notify_created(ctx.host, parent_id, dto.id)
-
-        act = QAction("从模板库新建文件…", w)
-        act.setToolTip("选择模板库中的模板，在当前文件夹创建副本")
-        act.setIcon(Icons.new_file())
-        act.triggered.connect(_new_file)  # type: ignore[arg-type]
-        menu.addAction(act)
-
-
 class CopyNodeProvider(ActionProvider):
     """复制单个文件或文件夹到同一父目录，自动使用 copy 命名规则。"""
 
@@ -742,7 +672,6 @@ def build_default_action_registry() -> ActionRegistry:
     reg = ActionRegistry()
     reg.register(FolderBasicContextMenuProvider())
     reg.register(FileBasicContextMenuProvider())
-    reg.register(NewFileProvider())
     reg.register(CopyNodeProvider())
     reg.register(DeleteNodeProvider())
     reg.register(ExportDocxDoubleLayerPdfProvider())

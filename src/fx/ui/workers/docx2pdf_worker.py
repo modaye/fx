@@ -1,4 +1,4 @@
-"""在后台线程中执行 docx2pdf 转换，避免阻塞 UI。"""
+"""在后台线程中执行 Word→PDF，优先常驻 COM（Windows），否则 docx2pdf。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from fx.services.document_ops import convert_docx_to_pdf_docx2pdf
+from fx.services.document_ops import convert_docx_to_pdf_best_available
 
 
 class Docx2PdfWorker(QThread):
@@ -41,12 +41,12 @@ class Docx2PdfWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            self.progress.emit(1, self.STAGE_TOTAL, "准备 docx2pdf…")
+            self.progress.emit(1, self.STAGE_TOTAL, "准备 Word → PDF 转换…")
 
             def on_msg(msg: str) -> None:
                 self.progress.emit(2, self.STAGE_TOTAL, msg)
 
-            convert_docx_to_pdf_docx2pdf(
+            convert_docx_to_pdf_best_available(
                 self._docx,
                 self._pdf,
                 progress=on_msg,

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
-from PySide6.QtCore import QMargins, QPointF, Qt
-from PySide6.QtGui import QIntValidator, QWheelEvent
+from PySide6.QtCore import QMargins, QPointF, Qt, QTimer
+from PySide6.QtGui import QIntValidator
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
@@ -15,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -23,25 +23,9 @@ from fx.services.virtual_fs import VirtualFsService
 from fx.ui.signals import AppSignals
 from fx.ui.system_open import open_local_default, write_temp_copy
 from fx.ui.tabs.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
-
-
-class _InteractivePdfView(QPdfView):
-    """QPdfView + Ctrl+滚轮缩放（py-tplx ``_InteractivePdfView``）。"""
-
-    def __init__(self, zoom_handler: Any, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._zoom_handler = zoom_handler
-
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            delta = event.angleDelta().y()
-            if delta > 0:
-                self._zoom_handler(10)
-            elif delta < 0:
-                self._zoom_handler(-10)
-            event.accept()
-            return
-        super().wheelEvent(event)
+from fx.ui.widgets.busy_indicator import BusyLoadingPanel
+from fx.ui.widgets.interactive_pdf_view import InteractivePdfView
+from fx.ui.workers.pdf_preview_prepare_worker import PdfPreviewPrepareWorker
 
 
 class PdfPreviewTab(QWidget):
@@ -69,8 +53,10 @@ class PdfPreviewTab(QWidget):
         self._zoom_percent = 100
         self._is_multi_page = True
 
+        self._pdf_prepare_worker: PdfPreviewPrepareWorker | None = None
+        self._pdf_load_seq: int = 0
+
         self._setup_ui()
-        self._load_pdf()
 
     def _materialize(self) -> Path:
         if self._local_path is not None:
@@ -89,6 +75,20 @@ class PdfPreviewTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(12)
+
+        self._stack = QStackedWidget(self)
+        self._busy_panel = BusyLoadingPanel(
+            self._stack,
+            title="正在加载 PDF",
+            subtitle="大文件可能需要几秒钟；界面就绪后将自动显示文档。",
+            show_bar=True,
+        )
+        self._stack.addWidget(self._busy_panel)
+
+        self._content_widget = QWidget(self._stack)
+        content_layout = QVBoxLayout(self._content_widget)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(12)
 
         toolbar = QHBoxLayout()
         toolbar.setContentsMargins(0, 0, 0, 0)
@@ -176,54 +176,102 @@ class PdfPreviewTab(QWidget):
         self._open_btn.clicked.connect(self._open_in_default_app)
         toolbar.addWidget(self._open_btn)
 
-        toolbar_widget = QWidget(self)
+        toolbar_widget = QWidget(self._content_widget)
         toolbar_widget.setLayout(toolbar)
         toolbar_widget.setStyleSheet(
             "background: #F5F5F5; border-bottom: 1px solid #E0E0E0;",
         )
         toolbar_widget.setFixedHeight(36)
-        layout.addWidget(toolbar_widget)
+        content_layout.addWidget(toolbar_widget)
 
-        self._status = QLabel("", self)
+        self._status = QLabel("", self._content_widget)
         self._status.setStyleSheet("color: #757575; font-size: 13px; padding: 8px;")
-        layout.addWidget(self._status)
+        content_layout.addWidget(self._status)
 
         self._document = QPdfDocument(self)
-        self._view = _InteractivePdfView(self._change_zoom_by_step, self)
+        self._view = InteractivePdfView(self._change_zoom_by_step, self._content_widget)
         self._view.setDocument(self._document)
         self._view.setPageMode(QPdfView.PageMode.MultiPage)
         self._view.setZoomMode(QPdfView.ZoomMode.FitInView)
         self._view.setPageSpacing(12)
         self._view.setDocumentMargins(QMargins(12, 12, 12, 12))
         self._view.setStyleSheet(
-            "background: #F5F5F5; border: 1px solid #E0E0E0; border-radius: 6px;",
+            "background-color: #FFFFFF; border: 1px solid #E0E0E0; border-radius: 6px;",
         )
-        layout.addWidget(self._view)
+        content_layout.addWidget(self._view)
+        self._stack.addWidget(self._content_widget)
+        layout.addWidget(self._stack)
+        self._stack.setCurrentWidget(self._busy_panel)
+
         self._update_zoom_label()
         self._bind_page_navigator_events()
+        self._status.setText("")
+        QTimer.singleShot(0, self._begin_pdf_prepare)
 
-    def _load_pdf(self) -> None:
+    def _begin_pdf_prepare(self) -> None:
         try:
-            local = self._materialize()
-            load_error = self._document.load(str(local))
+            data = self._vfs.read_file_bytes(self._node_id)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "打开失败", f"无法读取 PDF 文件:\n{exc}")
+            self._stack.setCurrentWidget(self._content_widget)
             return
 
+        self._pdf_load_seq += 1
+        seq = self._pdf_load_seq
+        w = PdfPreviewPrepareWorker(data, filename_hint=self._display_name, parent=self)
+        self._pdf_prepare_worker = w
+        w.finished_ok.connect(lambda path, s=seq: self._on_pdf_temp_ready(path, s))
+        w.failed.connect(lambda msg, s=seq: self._on_pdf_prepare_failed(msg, s))
+        w.finished.connect(self._on_pdf_prepare_worker_finished)
+        w.start()
+
+    def _on_pdf_temp_ready(self, path_str: str, seq: int) -> None:
+        path = Path(path_str)
+        if seq != self._pdf_load_seq:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+
+        load_error = self._document.load(str(path))
         if load_error != QPdfDocument.Error.None_:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
             QMessageBox.warning(
                 self,
                 "打开失败",
                 self._build_pdf_load_error_message(load_error),
             )
+            self._stack.setCurrentWidget(self._content_widget)
             return
 
+        if self._local_path is not None and self._local_path.exists() and path.resolve() != self._local_path.resolve():
+            try:
+                self._local_path.unlink()
+            except OSError:
+                pass
+        self._local_path = path
+
+        self._stack.setCurrentWidget(self._content_widget)
         total = self._document.pageCount()
         self._status.setText(f"当前文件: {self._display_name}，共 {total} 页")
         self._page_total_label.setText(f"/ {total}")
         self._page_edit.setText("1")
         self._update_page_controls()
+        self._zoom_percent = max(25, min(400, int(round(self._view.zoomFactor() * 100))))
         self._emit_status(f"已预览 PDF 文件: {self._display_name}")
+
+    def _on_pdf_prepare_failed(self, message: str, seq: int) -> None:
+        if seq != self._pdf_load_seq:
+            return
+        QMessageBox.warning(self, "打开失败", f"无法准备 PDF 临时文件:\n{message}")
+        self._stack.setCurrentWidget(self._content_widget)
+
+    def _on_pdf_prepare_worker_finished(self) -> None:
+        self._pdf_prepare_worker = None
 
     def _build_pdf_load_error_message(self, load_error: QPdfDocument.Error) -> str:
         status_name = getattr(self._document.status(), "name", str(self._document.status()))
@@ -348,10 +396,12 @@ class PdfPreviewTab(QWidget):
 
     def reload_from_vfs(self, *, source_path: Path | None = None) -> None:
         """VFS 已同步后，更新临时 PDF 并重新载入视图。"""
+        self._stack.setCurrentWidget(self._busy_panel)
         try:
             data = self._vfs.read_file_bytes(self._node_id)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "刷新失败", f"无法读取工作区文件:\n{exc}")
+            self._stack.setCurrentWidget(self._content_widget)
             return
         if self._local_path is not None and self._local_path.exists():
             try:
@@ -363,12 +413,14 @@ class PdfPreviewTab(QWidget):
             err = self._document.load(str(self._local_path))
             if err != QPdfDocument.Error.None_:
                 QMessageBox.warning(self, "刷新失败", self._build_pdf_load_error_message(err))
+                self._stack.setCurrentWidget(self._content_widget)
                 return
+            self._stack.setCurrentWidget(self._content_widget)
             self._update_page_controls()
             self._emit_status("已从外部编辑更新 PDF", 3500)
             return
         self._local_path = None
-        self._load_pdf()
+        self._begin_pdf_prepare()
 
     def _open_in_default_app(self) -> None:
         try:
@@ -386,6 +438,9 @@ class PdfPreviewTab(QWidget):
             )
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        self._pdf_load_seq += 1
+        if self._pdf_prepare_worker is not None and self._pdf_prepare_worker.isRunning():
+            self._pdf_prepare_worker.wait(120_000)
         if self._local_path is not None:
             unreg = getattr(self.window(), "unregister_external_temp_path", None)
             if callable(unreg):

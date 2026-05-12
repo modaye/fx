@@ -14,6 +14,7 @@ class BatchGenerationTaskRecord:
     与 :class:`~fx.services.batch_docx_generation.BatchDocxBatchResult` 在完成时关联。
 
     ``row_details``：每项为 ``(数据表行号 0-based, 状态, 说明)``；UI 展示为 1-based 行号。
+    ``row_detail_output_node_ids``：与 ``row_details`` 等长，仅「成功」项为对应输出文件节点 id。
     旧记录或失败任务可能为 ``None``。
     """
 
@@ -30,6 +31,11 @@ class BatchGenerationTaskRecord:
     summary: str = ""
     error_detail: str | None = None
     row_details: list[tuple[int, str, str]] | None = None
+    row_detail_output_node_ids: list[str | None] | None = None
+    output_anchor_node_id: str | None = None
+    """首个成功生成文件的 VFS 节点 id；供摘要等场景使用。"""
+    output_display_path: str = ""
+    """相对工作区的展示路径（``名称 / 子文件夹 / 文件``）；无输出时为 ``—``。"""
 
 
 __all__ = ["BatchGenerationTaskRecord"]

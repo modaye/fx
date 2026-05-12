@@ -20,7 +20,7 @@ class BatchDocxConflictStrategyDialog(QDialog):
     """
     当预检发现至少一行将写入的路径上已有同名 Word 文件时弹出。
 
-    默认选项与「编辑 → 全局设置」中的文件名冲突策略一致；用户可为本次批量任务临时修改。
+    默认选项与「设置 → 文件冲突设置…」中的文件名冲突策略一致；用户可为本次批量任务临时修改。
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from unittest.mock import MagicMock
+
 import pandas as pd
 import pytest
 
 from fx.domain.template_generation import DEFAULT_OUTPUT_NAME_RULE, OUTPUT_FILENAME_COLUMN
 from fx.services.batch_docx_generation import (
+    BatchDocxGenerationService,
     _build_output_name,
     _row_context,
     planned_batch_docx_output_collides_existing_file,
@@ -46,6 +49,55 @@ def test_coerce_loaded_dataframe_to_strings() -> None:
     assert str(out["a"].dtype) == "object"
     assert out.iat[0, 0] == "1"
     assert out.iat[0, 1] == "542201197605246001"
+
+
+def test_batch_run_interrupt_check_skips_remaining_rows(vfs, workspace_root: Path) -> None:
+    """interrupt_check 在第二轮循环入口为真时只处理第一行并标记 cancelled。"""
+    tpl = workspace_root / "tpl.docx"
+    tpl.write_bytes(b"x")
+    parent = vfs.create_folder(ROOT_NODE_ID, "proj")
+    data = vfs.create_file(parent.id, "data.csv", b"a")
+    df = pd.DataFrame(
+        [
+            {"模板文件": str(tpl.resolve()), OUTPUT_FILENAME_COLUMN: "a.docx"},
+            {"模板文件": str(tpl.resolve()), OUTPUT_FILENAME_COLUMN: "b.docx"},
+        ]
+    )
+    svc = BatchDocxGenerationService(workspace_root)
+    svc._tpl = MagicMock()
+
+    def _fake_render(
+        tpl_path: Path,
+        ctx: dict,
+        local_out: Path,
+        image_fields: object = None,
+        **kwargs: object,
+    ) -> None:
+        del tpl_path, ctx, image_fields, kwargs
+        local_out.write_bytes(b"doc")
+
+    svc._tpl.render_document.side_effect = _fake_render
+
+    calls = {"n": 0}
+
+    def interrupt_check() -> bool:
+        calls["n"] += 1
+        return calls["n"] >= 2
+
+    result = svc.run(
+        vfs,
+        data_node_id=data.id,
+        df=df,
+        row_indices=[0, 1],
+        template_column="模板文件",
+        output_filename_column=OUTPUT_FILENAME_COLUMN,
+        output_parent_id=parent.id,
+        interrupt_check=interrupt_check,
+    )
+    assert result.cancelled is True
+    assert result.success == 1
+    assert len(result.created_node_ids) == 1
+    assert calls["n"] == 2
 
 
 @pytest.mark.parametrize(

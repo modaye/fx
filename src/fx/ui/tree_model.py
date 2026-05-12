@@ -649,7 +649,7 @@ class VfsTreeModel(QAbstractItemModel):
                     mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 )
             if role == Qt.ItemDataRole.ToolTipRole:
-                return f"工作表\n工作簿节点: {ptr.workbook_id}\n{ptr.sheet_name}"
+                return None
             return None
         if not isinstance(ptr, _NodeIndexPayload):
             return None
@@ -665,7 +665,7 @@ class VfsTreeModel(QAbstractItemModel):
                 mime_type=node.mime_type,
             )
         if role == Qt.ItemDataRole.ToolTipRole:
-            return f"{node.kind}\n{node.id}"
+            return None
         return None
 
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole):  # type: ignore[override]

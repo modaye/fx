@@ -1,4 +1,4 @@
-"""跨会话的 Qt 设置（QSettings 持久化），供「全局设置」等对话框读写。"""
+"""跨会话的 Qt 设置（QSettings 持久化），供「导出文件设置」「文件冲突设置」等对话框读写。"""
 
 from __future__ import annotations
 

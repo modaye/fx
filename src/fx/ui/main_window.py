@@ -65,7 +65,6 @@ from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
 from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
 from fx.ui.dialogs.preferences_dialog import PreferencesDialog
-from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.signals import AppSignals
 from fx.ui.generation_task_center import GenerationTaskCenter
@@ -268,6 +267,7 @@ class MainWindow(QMainWindow):
         self._signals.generation_task_failed.connect(c.on_task_failed)
         self._signals.generation_task_finished.connect(self._on_generation_task_finished_navigate)
         self._signals.generation_task_failed.connect(self._on_generation_task_failed_navigate)
+        self._status_bar.task_cancel_requested.connect(self._signals.cancel_generation_task.emit)
 
     def _on_app_status_message(self, message: str, timeout_ms: int) -> None:
         if timeout_ms <= 0:
@@ -780,6 +780,14 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
+        act_save_tab = QAction("保存当前编辑页到工作区", self)
+        act_save_tab.setShortcut(QKeySequence("Ctrl+S"))
+        act_save_tab.setStatusTip("保存当前打开的文本或表格编辑页到虚拟工作区")
+        act_save_tab.triggered.connect(self._on_save_active_tab)
+        file_menu.addAction(act_save_tab)
+
+        file_menu.addSeparator()
+
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(QApplication.instance().quit)  # type: ignore[union-attr]
         file_menu.addAction(act_quit)
@@ -792,33 +800,19 @@ class MainWindow(QMainWindow):
         ws_menu.addAction("导出工作空间备份…", self._on_export_workspace_backup)
         ws_menu.addAction("导入工作空间备份…", self._on_import_workspace_backup)
 
-        edit_menu = bar.addMenu("编辑")
-        act_save_tab = edit_menu.addAction("保存当前编辑页到工作区", self._on_save_active_tab, "Ctrl+S")
-        act_save_tab.setStatusTip("保存当前打开的文本或表格编辑页到虚拟工作区")
-
         settings_menu = bar.addMenu("设置")
         settings_menu.addAction("文件冲突设置…", self._on_file_conflict_settings)
         settings_menu.addAction("转换为双层 PDF 设置…", self._on_double_pdf_settings)
-        settings_menu.addAction("模板库…", self._on_template_library)
         settings_menu.addSeparator()
-        settings_menu.addAction("全局设置…", self._on_preferences)
-
-        view_menu = bar.addMenu("视图")
-        view_menu.addAction("刷新树", self.refresh_tree, "F5")
-        view_menu.addAction("任务中心…", self._open_generation_task_center_tab)
-        self._act_toggle_toolbar = QAction("显示主工具栏", self)
-        self._act_toggle_toolbar.setCheckable(True)
-        self._act_toggle_toolbar.setChecked(True)
-        self._act_toggle_toolbar.triggered.connect(self._on_toggle_main_toolbar)
-        view_menu.addAction(self._act_toggle_toolbar)
+        settings_menu.addAction("导出文件设置…", self._on_preferences)
 
         help_menu = bar.addMenu("帮助")
         help_menu.addAction("关于 FX…", self._on_about)
 
     def _on_preferences(self) -> None:
-        """打开全局设置（文件名冲突策略等）。"""
+        """打开导出文件设置（本机另存为行为等）。"""
         if PreferencesDialog(self).exec():
-            self._on_app_status_message("已保存全局设置", 2500)
+            self._on_app_status_message("已保存导出文件设置", 2500)
 
     def _on_file_conflict_settings(self) -> None:
         """打开单独的文件冲突策略设置。"""
@@ -829,10 +823,6 @@ class MainWindow(QMainWindow):
         """打开转换为双层 PDF 参数设置。"""
         if DoublePdfSettingsDialog(self).exec():
             self._on_app_status_message("已保存转换为双层 PDF 设置", 2500)
-
-    def _on_template_library(self) -> None:
-        """打开应用级模板库管理。"""
-        TemplateLibraryDialog(self).exec()
 
     def _build_toolbar(self) -> None:
         """快捷入口：与欢迎页/菜单能力对应的常用操作。"""
@@ -867,11 +857,6 @@ class MainWindow(QMainWindow):
         a_ref.triggered.connect(self.refresh_tree)
         tb.addAction(a_ref)
 
-        a_save = QAction(Icons.save(), "保存当前编辑页", self)
-        a_save.setToolTip("将当前打开的文本或表格编辑页保存回虚拟工作区（Ctrl+S）")
-        a_save.triggered.connect(self._on_save_active_tab)
-        tb.addAction(a_save)
-
         tb.addSeparator()
         a_tasks = QAction(Icons.batch_generation_tasks(), "任务中心", self)
         a_tasks.setToolTip("打开任务中心（Word 批量生成历史、逐行结果与错误详情）")
@@ -902,10 +887,6 @@ class MainWindow(QMainWindow):
         self._tabs.setCurrentIndex(idx)
         if focus_task_id is not None:
             tab.focus_task_by_id(focus_task_id)
-
-    def _on_toggle_main_toolbar(self, checked: bool) -> None:
-        if self._main_toolbar is not None:
-            self._main_toolbar.setVisible(checked)
 
     def _restore_layout_state(self) -> None:
         """从 QSettings 恢复窗口几何与分割条比例。"""
@@ -1562,11 +1543,14 @@ def launch() -> None:
         app._fx_qt_translator = translator  # type: ignore[attr-defined]
     apply_light_stylesheet(app)
     # 在 MainWindow 之前用独立隐藏窗口预热 WebEngine，避免挂到主窗后再初始化导致合成闪烁。
-    from fx.ui.web_engine_preload import prewarm_web_engine_standalone_before_main_window
-
-    prewarm_web_engine_standalone_before_main_window(app)
+    # from fx.ui.web_engine_preload import prewarm_web_engine_standalone_before_main_window
+    # 注释，现在最新版本不用预加载webengine了
+    # prewarm_web_engine_standalone_before_main_window(app)
     app_paths = AppPaths(get_app_data_dir())
     wid = bootstrap_or_open_workspace(app_paths)
+    from fx.services.word_pdf_persistent import shutdown_persistent_word_pdf_bridge
+
+    app.aboutToQuit.connect(shutdown_persistent_word_pdf_bridge)
     win = MainWindow(app_paths, wid)
     win.show()
     sys.exit(app.exec())

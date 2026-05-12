@@ -1,5 +1,5 @@
 """
-应用程序状态栏：临时提示、工作区路径、可折叠任务进度汇总与明细对话框。
+应用程序状态栏：临时提示、可折叠任务进度汇总与明细对话框。
 
 设计参考 ``py_tplx`` 同类组件：多任务聚合进度条、任务列表 TTL 清理、明细弹窗。
 """
@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from time import monotonic
+from typing import Callable
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -40,8 +41,15 @@ class _TaskState:
 class _TaskItemWidget(QFrame):
     """任务进度对话框中的单行卡片。"""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        on_cancel: Callable[[str], None] | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._on_cancel = on_cancel
+        self._cancel_btn: QPushButton | None = None
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setProperty("taskItem", True)
 
@@ -63,6 +71,13 @@ class _TaskItemWidget(QFrame):
         self._state_label.setProperty("secondary", True)
         top.addWidget(self._state_label)
 
+        if on_cancel is not None:
+            self._cancel_btn = QPushButton("取消", self)
+            self._cancel_btn.setProperty("statusTaskButton", True)
+            self._cancel_btn.setVisible(False)
+            self._cancel_btn.clicked.connect(self._emit_cancel)
+            top.addWidget(self._cancel_btn)
+
         layout.addLayout(top)
 
         self._progress = QProgressBar(self)
@@ -74,10 +89,20 @@ class _TaskItemWidget(QFrame):
         self._status_label.setProperty("secondary", True)
         layout.addWidget(self._status_label)
 
+        self._bound_task_id: str = ""
+
+    def _emit_cancel(self) -> None:
+        if self._on_cancel is not None and self._bound_task_id:
+            self._on_cancel(self._bound_task_id)
+
     def update_state(self, task: _TaskState) -> None:
+        self._bound_task_id = task.task_id
         self._title_label.setText(task.title)
         self._state_label.setText(_state_label_text(task.state))
         self._status_label.setText(_format_task_status(task))
+
+        if self._cancel_btn is not None:
+            self._cancel_btn.setVisible(task.state == "running")
 
         if task.total > 0:
             self._progress.setRange(0, task.total)
@@ -136,7 +161,16 @@ class _TaskProgressDialog(QDialog):
         self._content_layout.addStretch()
         self._scroll.setWidget(self._content)
 
-    def sync_tasks(self, tasks: list[_TaskState], active_count: int) -> None:
+        self._cancel_cb: Callable[[str], None] | None = None
+
+    def sync_tasks(
+        self,
+        tasks: list[_TaskState],
+        active_count: int,
+        *,
+        on_cancel: Callable[[str], None] | None = None,
+    ) -> None:
+        self._cancel_cb = on_cancel
         running_tasks = [t for t in tasks if t.state == "running"]
         failed_tasks = [t for t in tasks if t.state == "failed"]
         completed_tasks = [t for t in tasks if t.state == "completed"]
@@ -178,7 +212,12 @@ class _TaskProgressDialog(QDialog):
             if widget is not None:
                 widget.deleteLater()
         for task in tasks:
-            card = _TaskItemWidget(self._content)
+            on_cancel = (
+                self._cancel_cb
+                if self._cancel_cb is not None and task.state == "running"
+                else None
+            )
+            card = _TaskItemWidget(self._content, on_cancel=on_cancel)
             card.update_state(task)
             vlayout.addWidget(card)
         vlayout.addStretch()
@@ -207,10 +246,13 @@ class AppStatusBar(QStatusBar):
     扩展状态栏：
 
     - 左侧 ``showMessage``：短暂信息（与 ``show_info`` 相同语义）；
-    - 右侧常驻：「任务」按钮、汇总进度条、当前工作空间路径；
+    - 右侧常驻：「任务」托盘（左侧为打开明细对话框的按钮，右侧为汇总进度条）；
     - ``start_task`` / ``update_task`` / ``finish_task`` / ``fail_task``：供**后台型**耗时操作接入
       （用户可继续操作界面；与主窗口上工作空间备份的**阻塞型**模态进度框区分）。
     """
+
+    task_cancel_requested = Signal(str)
+    """请求取消指定 ``task_id`` 的后台任务（由任务进度对话框中的「取消」触发）。"""
 
     COMPLETED_TASK_TTL = 30.0
     FAILED_TASK_TTL = 180.0
@@ -226,18 +268,24 @@ class AppStatusBar(QStatusBar):
         self._task_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._task_button.setProperty("statusTaskButton", True)
         self._task_button.clicked.connect(self._show_task_dialog)
-        self.addPermanentWidget(self._task_button)
 
         self._summary_progress = QProgressBar(self)
-        self._summary_progress.setFixedWidth(110)
+        self._summary_progress.setFixedWidth(220)
         self._summary_progress.setFixedHeight(12)
         self._summary_progress.setTextVisible(False)
-        self.addPermanentWidget(self._summary_progress)
 
-        self._workspace_label = QLabel("", self)
-        self._workspace_label.setProperty("workspacePathLabel", True)
-        self.addPermanentWidget(self._workspace_label)
+        # 单一常驻容器：避免多个 addPermanentWidget(stretch) 挤压「任务」按钮导致不可见。
+        self._tasks_tray = QWidget(self)
+        tray_lay = QHBoxLayout(self._tasks_tray)
+        tray_lay.setContentsMargins(0, 0, 0, 0)
+        tray_lay.setSpacing(10)
+        tray_lay.addWidget(self._task_button, 0)
+        tray_lay.addStretch(1)
+        tray_lay.addWidget(self._summary_progress, 0, Qt.AlignmentFlag.AlignVCenter)
+        tray_lay.addStretch(1)
+        self.addPermanentWidget(self._tasks_tray, 0)
 
+        self._tasks_tray.hide()
         self._task_button.hide()
         self._summary_progress.hide()
         self.showMessage("就绪")
@@ -252,8 +300,8 @@ class AppStatusBar(QStatusBar):
         self.showMessage(msg, timeout)
 
     def set_workspace_path(self, path: str) -> None:
-        """更新右侧工作空间根目录展示文案。"""
-        self._workspace_label.setText(f"工作空间: {path}")
+        """保留 API 兼容；不在状态栏展示工作空间路径。"""
+        del path
 
     def start_task(
         self,
@@ -343,20 +391,24 @@ class AppStatusBar(QStatusBar):
         if active_tasks:
             self._task_button.setText(f"任务 {len(active_tasks)}")
             self._task_button.setToolTip("查看任务进度")
+            self._tasks_tray.show()
             self._task_button.show()
             self._summary_progress.show()
         elif total_tasks:
             self._task_button.setText("任务 0")
             self._task_button.setToolTip("查看最近任务")
+            self._tasks_tray.show()
             self._task_button.show()
             self._summary_progress.hide()
         else:
+            self._tasks_tray.hide()
             self._task_button.hide()
             self._summary_progress.hide()
 
         determinate = [t for t in active_tasks if t.total > 0]
         indeterminate_count = sum(1 for t in active_tasks if t.total <= 0)
         if active_tasks:
+            # 任一进行中任务未知总量时，汇总条使用不确定样式（0–0），避免与有总量任务混算误导。
             if indeterminate_count > 0:
                 self._summary_progress.setRange(0, 0)
             else:
@@ -366,12 +418,20 @@ class AppStatusBar(QStatusBar):
                 self._summary_progress.setValue(current)
 
         if self._task_dialog is not None:
-            self._task_dialog.sync_tasks(self._ordered_tasks(), len(active_tasks))
+            self._task_dialog.sync_tasks(
+                self._ordered_tasks(),
+                len(active_tasks),
+                on_cancel=lambda tid: self.task_cancel_requested.emit(tid),
+            )
 
     def _show_task_dialog(self) -> None:
         if self._task_dialog is None:
             self._task_dialog = _TaskProgressDialog(self)
-        self._task_dialog.sync_tasks(self._ordered_tasks(), len(self._active_tasks()))
+        self._task_dialog.sync_tasks(
+            self._ordered_tasks(),
+            len(self._active_tasks()),
+            on_cancel=lambda tid: self.task_cancel_requested.emit(tid),
+        )
         self._task_dialog.show()
         self._task_dialog.raise_()
         self._task_dialog.activateWindow()

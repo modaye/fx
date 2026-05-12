@@ -50,7 +50,7 @@ class BatchGenerateDialog(QDialog):
         self._conflict.addItem("自动重命名", "auto_rename")
         self._conflict.addItem("跳过已存在", "skip")
         self._conflict.addItem("覆盖已存在", "overwrite")
-        self._conflict.setToolTip("默认与「编辑 → 全局设置」中的文件名冲突策略一致；可在此处为本次批量任务临时修改。")
+        self._conflict.setToolTip("默认与「设置 → 文件冲突设置…」中的文件名冲突策略一致；可在此处为本次批量任务临时修改。")
         form.addRow("同名文件", self._conflict)
         root.addLayout(form)
 

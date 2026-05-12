@@ -124,6 +124,8 @@ class _FolderTableModel(QAbstractTableModel):
             return None
         node = self._rows[index.row()]
         col = index.column()
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return None
         if role == Qt.ItemDataRole.DisplayRole:
             if col == 0:
                 return node.name
