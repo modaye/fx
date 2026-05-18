@@ -7,10 +7,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from loguru import logger
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import QTreeView, QWidget
 
+from fx.ui.sidebar_tree_debug import sidebar_tree_debug_enabled
 from fx.ui.tree_model import MIME_NODE_ID, MIME_NODE_IDS
 
 _LOG = logging.getLogger(__name__)
@@ -45,6 +47,9 @@ class VfsDropTreeView(QTreeView):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         md = event.mimeData()
+        if sidebar_tree_debug_enabled():
+            fmts = md.formats() if md is not None else []
+            logger.debug("VfsDropTreeView.dragEnterEvent formats={}", list(fmts))
         if self.model() is not None and (md.hasFormat(MIME_NODE_IDS) or md.hasFormat(MIME_NODE_ID)):
             super().dragEnterEvent(event)
             return
@@ -73,6 +78,8 @@ class VfsDropTreeView(QTreeView):
             super().dropEvent(event)
             return
         paths = self._local_paths_from_mime(md)
+        if sidebar_tree_debug_enabled():
+            logger.debug("VfsDropTreeView.dropEvent external_paths={}", paths)
         if not paths or self.model() is None:
             super().dropEvent(event)
             return

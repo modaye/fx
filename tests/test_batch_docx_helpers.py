@@ -15,8 +15,15 @@ from fx.services.batch_docx_generation import (
     _build_output_name,
     _row_context,
     planned_batch_docx_output_collides_existing_file,
+    workspace_batch_docx_cache_dir,
 )
 from fx.services.virtual_fs import ROOT_NODE_ID
+
+
+def test_workspace_batch_docx_cache_dir_under_workspace(workspace_root: Path) -> None:
+    d = workspace_batch_docx_cache_dir(workspace_root)
+    assert d.is_dir()
+    assert d.resolve().is_relative_to(workspace_root.resolve())
 
 
 def test_row_context_nan_to_empty_string() -> None:
@@ -166,3 +173,57 @@ def test_planned_batch_no_collision_when_target_missing(vfs, workspace_root: Pat
         output_filename_column=OUTPUT_FILENAME_COLUMN,
         output_parent_id=parent.id,
     )
+
+
+def test_materialize_template_outcome_walk_missing(vfs, workspace_root: Path) -> None:
+    """VFS 路径无法解析时应给出结构化失败原因，而非笼统「未找到」。"""
+    from fx.services.batch_docx_generation import _materialize_template_path_outcome
+    from fx.services.virtual_fs import ROOT_NODE_ID
+
+    parent = vfs.create_folder(ROOT_NODE_ID, "data_proj")
+    data = vfs.create_file(parent.id, "sheet.csv", b"a")
+    node = vfs.get(data.id)
+    assert node is not None
+    data_parent_id = node.parent_id or ROOT_NODE_ID
+    ephemeral: list[Path] = []
+    out = _materialize_template_path_outcome(
+        vfs,
+        data_parent_id,
+        workspace_root,
+        "no_such_folder/file.docx",
+        ephemeral,
+    )
+    assert out.path is None
+    assert "未在工作区目录树" in out.failure_reason
+    assert out.vfs_template_node_id is None
+
+
+def test_materialize_template_outcome_read_failure_contains_node_id(
+    vfs,
+    workspace_root: Path,
+) -> None:
+    """树中已定位节点但 read_file_bytes 失败时，失败信息须带 node_id 便于对照日志。"""
+    from unittest.mock import patch
+
+    from fx.services.batch_docx_generation import _materialize_template_path_outcome
+    from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsError
+
+    fold = vfs.create_folder(ROOT_NODE_ID, "p")
+    tpl = vfs.create_file(fold.id, "t.docx", b"x")
+    data = vfs.create_file(fold.id, "d.csv", b"1")
+    node = vfs.get(data.id)
+    assert node is not None
+    data_parent_id = node.parent_id or ROOT_NODE_ID
+    ephemeral: list[Path] = []
+    with patch.object(vfs, "read_file_bytes", side_effect=VirtualFsError("blob 读取失败")):
+        out = _materialize_template_path_outcome(
+            vfs,
+            data_parent_id,
+            workspace_root,
+            "t.docx",
+            ephemeral,
+        )
+    assert out.path is None
+    assert tpl.id in out.failure_reason
+    assert "node_id=" in out.failure_reason
+    assert "读取内容失败" in out.failure_reason

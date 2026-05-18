@@ -116,12 +116,22 @@ def assert_importable_workspace_extract(extracted_root: Path) -> None:
         raise ValueError(msg)
 
 
+def _zip_arcname_for_workspace_member(workspace_name: str, relative: Path) -> str:
+    """ZIP 内成员名：与历史 ``shutil.make_archive(..., base_dir=workspace_name)`` 布局一致。"""
+    return f"{workspace_name}/{relative.as_posix()}"
+
+
+def _is_under_workspace_fx_cache(relative: Path) -> bool:
+    """批量 Word 等使用的本机缓存目录，不参与工作空间备份。"""
+    return bool(relative.parts) and relative.parts[0] == ".fx-cache"
+
+
 def export_workspace_to_zip(workspace_root: Path, archive_path: Path) -> None:
     """
-    将工作空间目录打包为 ZIP 字节流并写入 ``archive_path``。
+    将工作空间目录打包为 ZIP 并写入 ``archive_path``。
 
     推荐使用 ``WORKSPACE_ARCHIVE_EXTENSION`` 扩展名；若目标为 ``.zip`` 亦兼容。
-    ``shutil.make_archive`` 会生成临时 ``.zip`` 再移动到目标路径。
+    打包时排除根目录下的 ``.fx-cache``（含批量 Word 中间文件），避免备份膨胀与无关数据。
     """
     archive_path = archive_path.resolve()
     archive_path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,24 +139,25 @@ def export_workspace_to_zip(workspace_root: Path, archive_path: Path) -> None:
     if suf not in (".zip", WORKSPACE_ARCHIVE_EXTENSION):
         archive_path = archive_path.with_suffix(WORKSPACE_ARCHIVE_EXTENSION)
 
-    base_name = workspace_root.name
-    root_parent = workspace_root.parent
-    staging_base = archive_path.parent / f"_fx_ws_export_{uuid.uuid4().hex}"
-    shutil.make_archive(
-        str(staging_base),
-        "zip",
-        root_dir=str(root_parent),
-        base_dir=base_name,
-    )
-    produced_zip = Path(str(staging_base) + ".zip")
+    root = workspace_root.resolve()
+    base_name = root.name
+    staging_zip = archive_path.parent / f"_fx_ws_export_{uuid.uuid4().hex}.zip"
     try:
+        with zipfile.ZipFile(staging_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for path in root.rglob("*"):
+                rel = path.relative_to(root)
+                if _is_under_workspace_fx_cache(rel):
+                    continue
+                if path.is_dir():
+                    continue
+                zf.write(path, arcname=_zip_arcname_for_workspace_member(base_name, rel))
         if archive_path.exists():
             archive_path.unlink()
-        shutil.move(str(produced_zip), str(archive_path))
+        shutil.move(str(staging_zip), str(archive_path))
     finally:
-        if produced_zip.exists():
+        if staging_zip.exists():
             try:
-                produced_zip.unlink()
+                staging_zip.unlink()
             except OSError:
                 pass
 

@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
 
 from docx import Document
+from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
 from docx.shared import Mm
 from docx.table import Table
@@ -133,7 +135,13 @@ class TemplateEngineService:
             subdoc_path = self._resolve_subdoc_path(raw_value, workspace_root)
             if subdoc_path is None:
                 continue
-            subdoc_path = prepare_doc(str(subdoc_path))
+            try:
+                subdoc_path = prepare_doc(str(subdoc_path))
+            except (PackageNotFoundError, BadZipFile, OSError) as exc:
+                raise ValueError(
+                    f"子文档列「{field_name}」无法打开（文件损坏、被截断或不是有效 .docx）："
+                    f"{subdoc_path}。底层错误: {type(exc).__name__}: {exc}",
+                ) from exc
             context[field_name] = tpl.new_subdoc(str(subdoc_path))
 
     def _resolve_subdoc_path(

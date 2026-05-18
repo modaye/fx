@@ -599,6 +599,17 @@ class MainWindow(QMainWindow):
         logger.debug("on_tree_node_deleted: closed related tabs child_id={}", child_id)
         QTimer.singleShot(0, self._refresh_folder_tabs_listing)
 
+    def _prepare_tab_widget_for_removal(self, ww: QWidget | None) -> None:
+        """在 ``removeTab`` + ``deleteLater`` 之前调用 Tab 的可选 ``prepare_destroy`` 协议。"""
+        if ww is None:
+            return
+        try:
+            prepare = getattr(ww, "prepare_destroy", None)
+            if callable(prepare):
+                prepare()
+        except Exception:
+            logger.exception("关闭 Tab 时 prepare_destroy 失败")
+
     def _close_tabs_for_deleted_nodes(self, subtree_ids: frozenset[str]) -> None:
         """关闭指向已删除节点（含子树）的内容区 Tab，避免保留失效视图。"""
         dead = set(subtree_ids)
@@ -633,6 +644,7 @@ class MainWindow(QMainWindow):
             ww = self._tabs.widget(i)
             self._tabs.removeTab(i)
             if ww is not None:
+                self._prepare_tab_widget_for_removal(ww)
                 ww.deleteLater()
 
     def on_tree_node_moved(
@@ -1064,8 +1076,10 @@ class MainWindow(QMainWindow):
 
     def _open_or_focus_excel_sheet_tab(self, workbook_id: str, sheet_name: str) -> None:
         """
-        树中虚拟 sheet 行：使用 :class:`SpreadsheetTab` 打开工作簿并**固定该表**（无工作表下拉框；
-        仍可从树点击其他 sheet 在同一 Tab 内切换）。与双击整个工作簿文件（多表时显示切换器）不同。
+        树中虚拟 sheet 行：打开工作簿并定位到指定工作表。
+
+        若已存在同一文件的预览 Tab，则通过 :meth:`replace_spreadsheet_preview_sheet`
+        用**新 Tab 实例**切换表（保留 ``fx_tab_key``），避免在同一 ``QTableView`` 上残留列宽记忆。
         """
         assert self._binding is not None
         vfs = self._binding.vfs()
@@ -1092,6 +1106,77 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(tab, base)
         self._tabs.setCurrentWidget(tab)
         self._status_bar.show_info(f"已打开: {base} — {sheet_name}", 2000)
+
+    def replace_spreadsheet_preview_sheet(self, old: SpreadsheetTab, sheet_name: str) -> None:
+        """
+        用新的 :class:`~fx.ui.tabs.spreadsheet_tab.SpreadsheetTab` 替换当前预览页并加载指定工作表。
+
+        与在同一 ``QTableView`` 上反复 ``_load_sheet`` 相比，列宽与表头状态不会跨表「串味」。
+        """
+        assert self._binding is not None
+        if (
+            old._fx_last_committed_sheet == sheet_name
+            and old._model.rowCount() > 0
+            and old._sheet_combo.currentText() == sheet_name
+        ):
+            return
+        if old._batch_worker is not None and old._batch_worker.isRunning():
+            QMessageBox.information(
+                self,
+                "请稍候",
+                "批量 Word 生成进行中，请待任务完成或取消后再切换工作表。",
+            )
+            self._revert_spreadsheet_sheet_combo(old)
+            return
+        idx = self._tabs.indexOf(old)
+        if idx < 0:
+            return
+        vfs = self._binding.vfs()
+        node_id = old.node_id
+        tab_key = old.property("fx_tab_key")
+        file_fmt = old._file_format
+        file_name = old._file_name
+        pinned = old.is_workbook_sheet_pinned()
+        self._prepare_tab_widget_for_removal(old)
+        self._tabs.removeTab(idx)
+        old.deleteLater()
+
+        if pinned:
+            new_tab = SpreadsheetTab(
+                node_id,
+                vfs,
+                self,
+                self._tabs,
+                initial_sheet_name=sheet_name,
+            )
+        else:
+            new_tab = SpreadsheetTab(
+                node_id,
+                vfs,
+                self,
+                self._tabs,
+                preferred_sheet=sheet_name,
+            )
+        if tab_key is not None:
+            new_tab.setProperty("fx_tab_key", tab_key)
+        if file_fmt in {".xlsx", ".xlsm"}:
+            new_label = f"{Path(file_name).name} — {sheet_name}"
+        else:
+            new_label = Path(file_name).name
+        self._tabs.insertTab(idx, new_tab, new_label)
+        self._tabs.setCurrentIndex(idx)
+
+    def _revert_spreadsheet_sheet_combo(self, old: SpreadsheetTab) -> None:
+        """批量任务阻止切换表时，将工作表下拉框恢复到当前已提交的工作表。"""
+        target = old._fx_last_committed_sheet or old.property("fx_sheet_name") or ""
+        if not isinstance(target, str) or not target.strip():
+            return
+        i = old._sheet_combo.findText(target)
+        if i < 0:
+            return
+        old._sheet_combo.blockSignals(True)
+        old._sheet_combo.setCurrentIndex(i)
+        old._sheet_combo.blockSignals(False)
 
     def _folder_tab_title(self, folder_id: str) -> str:
         if folder_id == ROOT_NODE_ID:
@@ -1211,6 +1296,7 @@ class MainWindow(QMainWindow):
                 w.save()
         self._tabs.removeTab(idx)
         if w is not None:
+            self._prepare_tab_widget_for_removal(w)
             w.deleteLater()
 
     def _on_save_active_tab(self) -> None:

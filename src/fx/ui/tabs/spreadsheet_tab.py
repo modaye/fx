@@ -57,6 +57,18 @@ _SPREADSHEET_COLUMN_KEY = "spreadsheet_column_config"
 _SPREADSHEET_COLUMN_SHEETS_KEY = "sheets"
 
 _MAX_COLUMNS_FOR_AUTO_RESIZE = 64
+# 列数不超过上面常量时，才考虑加载后自动按内容估列宽（仍受下面单元格上限约束）。
+_MAX_CELLS_FOR_COLUMN_AUTOSIZE = 4096
+# 列×行上限：短时启用表头 ResizeToContents 仍可能触发布局测量，大表跳过仅用 Interactive。
+
+
+def _auto_column_width_heuristic_ok(col_count: int, row_count: int) -> bool:
+    """是否适合在加载或「自适应所有列」时对整表做按内容列宽（避免主线程长时间阻塞）。"""
+    if col_count <= 0 or row_count < 0:
+        return False
+    if col_count > _MAX_COLUMNS_FOR_AUTO_RESIZE:
+        return False
+    return col_count * row_count <= _MAX_CELLS_FOR_COLUMN_AUTOSIZE
 
 
 class _CornerToggleButton(QCheckBox):
@@ -136,6 +148,9 @@ class SpreadsheetTab(QWidget):
 
     Excel 优先 ``pandas`` + ``python-calamine``，失败回退 ``openpyxl``；可选剔除 Excel 标记为隐藏的列。
     不提供单元格编辑与排序。
+
+    同一工作簿多工作表时，从下拉框或树切换表会由主窗口**整页替换为新 Tab**（相同 ``fx_tab_key``），
+    避免在同一 ``QTableView`` 上残留上一表的列宽与表头状态。
     """
 
     def __init__(
@@ -146,6 +161,7 @@ class SpreadsheetTab(QWidget):
         parent: QWidget | None = None,
         *,
         initial_sheet_name: str | None = None,
+        preferred_sheet: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._node_id = node_id
@@ -154,6 +170,7 @@ class SpreadsheetTab(QWidget):
         self._signals: AppSignals | None = getattr(host, "signals", None)
         self._ss = SpreadsheetService()
         self._initial_sheet_name = initial_sheet_name.strip() if initial_sheet_name else None
+        self._preferred_sheet = preferred_sheet.strip() if preferred_sheet else None
 
         node = vfs.get(node_id)
         self._file_name = node.name if node is not None else node_id
@@ -166,6 +183,11 @@ class SpreadsheetTab(QWidget):
         self._active_batch_task_id: str | None = None
         self._sheet_load_seq: int = 0
         self._sheet_worker: SpreadsheetPreviewLoadWorker | None = None
+        # 表头先 ResizeToContents 再延迟切 Interactive 时，用于丢弃过期 QTimer 回调。
+        self._header_interactive_switch_seq: int = 0
+        self._prepare_spreadsheet_destroy_done: bool = False
+        # 最近一次成功加载的工作表名；批量生成进行中阻止切换表时用于恢复下拉框。
+        self._fx_last_committed_sheet: str | None = None
 
         self._setup_ui()
         if self._signals is not None:
@@ -308,7 +330,11 @@ class SpreadsheetTab(QWidget):
         self._sheet_label.setVisible(show_sheet_switcher)
 
         pick = 0
-        if is_workbook and self._initial_sheet_name:
+        if self._preferred_sheet:
+            found = self._sheet_combo.findText(self._preferred_sheet)
+            if found >= 0:
+                pick = found
+        elif is_workbook and self._initial_sheet_name:
             found = self._sheet_combo.findText(self._initial_sheet_name)
             if found >= 0:
                 pick = found
@@ -321,10 +347,24 @@ class SpreadsheetTab(QWidget):
         else:
             self._stack.setCurrentWidget(self._content)
 
+    def is_workbook_sheet_pinned(self) -> bool:
+        """树中虚拟 sheet 行打开：隐藏工作表下拉框，只能从树切换表。"""
+        return self._initial_sheet_name is not None
+
     def focus_sheet(self, sheet_name: str) -> bool:
         idx = self._sheet_combo.findText(sheet_name)
         if idx < 0:
             return False
+        if (
+            self._sheet_combo.currentIndex() == idx
+            and self.property("fx_sheet_name") == sheet_name
+            and self._model.rowCount() > 0
+        ):
+            return True
+        repl = getattr(self._host, "replace_spreadsheet_preview_sheet", None)
+        if callable(repl):
+            repl(self, sheet_name)
+            return True
         self._sheet_combo.blockSignals(True)
         self._sheet_combo.setCurrentIndex(idx)
         self._sheet_combo.blockSignals(False)
@@ -332,8 +372,13 @@ class SpreadsheetTab(QWidget):
         return True
 
     def _on_sheet_changed(self, sheet_name: str) -> None:
-        if sheet_name:
-            self._load_sheet(sheet_name)
+        if not sheet_name:
+            return
+        repl = getattr(self._host, "replace_spreadsheet_preview_sheet", None)
+        if callable(repl):
+            repl(self, sheet_name)
+            return
+        self._load_sheet(sheet_name)
 
     def _load_sheet(self, sheet_name: str) -> None:
         self._stack.setCurrentWidget(self._busy)
@@ -364,6 +409,7 @@ class SpreadsheetTab(QWidget):
             self._emit_status(f"已加载: {self._file_name} / {sheet_name}")
             if self._file_format in {".xlsx", ".xlsm"}:
                 self.setProperty("fx_sheet_name", sheet_name)
+                self._fx_last_committed_sheet = sheet_name
                 self._sync_workbook_tab_caption(sheet_name)
             self._refresh_batch_generate_ui()
             self._schedule_table_view_refresh()
@@ -386,33 +432,43 @@ class SpreadsheetTab(QWidget):
         self._table.clearSelection()
         QTimer.singleShot(0, self._refresh_table_view_after_load)
 
+    def _schedule_horizontal_header_switch_to_interactive(self) -> None:
+        """下一事件循环把表头切回可拖拽；与短时 ``ResizeToContents`` 初始化配合（避免长期占用该模式）。"""
+        self._header_interactive_switch_seq += 1
+        seq = self._header_interactive_switch_seq
+        QTimer.singleShot(0, lambda s=seq: self._switch_horizontal_header_to_interactive(s))
+
+    def _switch_horizontal_header_to_interactive(self, seq: int) -> None:
+        if seq != self._header_interactive_switch_seq:
+            return
+        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+
     def _apply_horizontal_header_resize_policy(self) -> None:
         """
-        列数在阈值内时为各列启用「按内容宽度」；超过阈值则保持可拖拽列宽，避免超大表卡顿。
+        小表：表头一次性 ``ResizeToContents`` 做初调列宽，再延迟切回 ``Interactive``（可拖拽）。
 
-        与表头右键「自适应列宽」共用同一上限常量。
+        不使用 ``resizeColumnsToContents()``（对大量单元格性能很差）。大表直接 ``Interactive``。
         """
         hdr = self._table.horizontalHeader()
         hdr.setStretchLastSection(False)
-        n = self._model.columnCount()
-        if n <= 0:
+        n_col = self._model.columnCount()
+        n_row = self._proxy.rowCount()
+        if n_col <= 0:
             hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
             return
-        if n <= _MAX_COLUMNS_FOR_AUTO_RESIZE:
-            for c in range(n):
-                hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        if _auto_column_width_heuristic_ok(n_col, n_row):
+            hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            self._schedule_horizontal_header_switch_to_interactive()
         else:
             hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
 
     def _refresh_table_view_after_load(self) -> None:
+        self._header_interactive_switch_seq += 1
         self._table.setUpdatesEnabled(False)
         try:
             self._table.doItemsLayout()
             self._table.horizontalHeader().viewport().update()
             self._table.verticalHeader().viewport().update()
-            col_count = self._model.columnCount()
-            if col_count <= _MAX_COLUMNS_FOR_AUTO_RESIZE:
-                self._table.resizeColumnsToContents()
             self._apply_horizontal_header_resize_policy()
             self._table.updateGeometry()
             self._table.viewport().update()
@@ -546,15 +602,25 @@ class SpreadsheetTab(QWidget):
             self._table.resizeColumnToContents(col)
         elif action == act_auto_fit_all:
             ncols = self._model.columnCount()
+            nrows = self._proxy.rowCount()
+            cells = ncols * nrows
             if ncols > _MAX_COLUMNS_FOR_AUTO_RESIZE:
                 self._emit_status(
-                    f"当前共 {ncols} 列，超过自适应上限（{_MAX_COLUMNS_FOR_AUTO_RESIZE}），"
-                    "仅对单列使用「自适应列宽」以免界面长时间无响应。",
+                    f"当前共 {ncols} 列，超过全表自适应列数上限（{_MAX_COLUMNS_FOR_AUTO_RESIZE}），"
+                    "请使用「自适应列宽」逐列操作，以免界面长时间无响应。",
                     7000,
                 )
+            elif cells > _MAX_CELLS_FOR_COLUMN_AUTOSIZE:
+                self._emit_status(
+                    f"当前约 {nrows} 行 × {ncols} 列（约 {cells} 格），超过全表自适应安全上限 "
+                    f"（{_MAX_CELLS_FOR_COLUMN_AUTOSIZE} 格），批量测量会长时间阻塞界面。"
+                    "请逐列「自适应列宽」或先缩小筛选范围。",
+                    9000,
+                )
             else:
-                self._table.resizeColumnsToContents()
-                self._apply_horizontal_header_resize_policy()
+                hdr = self._table.horizontalHeader()
+                hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+                self._schedule_horizontal_header_switch_to_interactive()
 
     def _show_column_config(self) -> None:
         if self._model.dataframe.empty:
@@ -814,11 +880,19 @@ class SpreadsheetTab(QWidget):
             return [str(c) for c in columns]
         return [str(c) for c in columns if str(c) in self._visible_columns]
 
+    def prepare_destroy(self) -> None:
+        """在 ``removeTab``/``deleteLater`` 前释放加载线程（``closeEvent`` 在 deleteLater 路径可能不调）。"""
+        if self._prepare_spreadsheet_destroy_done:
+            return
+        self._prepare_spreadsheet_destroy_done = True
+        self._sheet_load_seq += 1
+        w = self._sheet_worker
+        if w is not None and w.isRunning():
+            w.wait(120_000)
+
     def closeEvent(self, event) -> None:  # type: ignore[override]
         """取消挂起的表格加载任务后再销毁。"""
-        self._sheet_load_seq += 1
-        if self._sheet_worker is not None and self._sheet_worker.isRunning():
-            self._sheet_worker.wait(120_000)
+        self.prepare_destroy()
         super().closeEvent(event)
 
 

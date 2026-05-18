@@ -13,6 +13,7 @@ from fx.domain.dtos import NodeDTO
 from fx.services.excel_metadata import is_workbook_node, visible_sheet_names
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.builtin_actions import normalize_delete_targets
+from fx.ui.sidebar_tree_debug import sidebar_tree_debug_enabled
 
 if TYPE_CHECKING:
     from fx.ui.file_icon_registry import FileIconRegistry
@@ -715,6 +716,8 @@ class VfsTreeModel(QAbstractItemModel):
             ordered.append(nid)
         if not ordered:
             return md
+        if sidebar_tree_debug_enabled():
+            logger.debug("VfsTreeModel.mimeData n_indexes={} node_ids={}", len(ordered), ordered[:12])
         payload = "\n".join(ordered).encode("utf-8")
         md.setData(MIME_NODE_IDS, QByteArray(payload))
         md.setData(MIME_NODE_ID, QByteArray(ordered[0].encode("utf-8")))
@@ -954,6 +957,15 @@ class VfsTreeModel(QAbstractItemModel):
         if not norm_ids:
             return False
         target_parent_id = self._resolve_drop_parent(parent)
+        if sidebar_tree_debug_enabled():
+            logger.debug(
+                "VfsTreeModel.dropMimeData row={} col={} parent_valid={} n_targets={} target_parent={}",
+                row,
+                column,
+                parent.isValid(),
+                len(norm_ids),
+                target_parent_id,
+            )
         if self._vfs.get(target_parent_id) is None:
             return False
         moved = set(norm_ids)

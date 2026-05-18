@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import math
 import re
-import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 import pandas as pd
+from docx.opc.exceptions import PackageNotFoundError
+from loguru import logger
+from zipfile import BadZipFile
 
 from fx.domain.template_generation import (
     DEFAULT_OUTPUT_NAME_RULE,
@@ -22,7 +24,22 @@ from fx.domain.template_generation import (
     parse_output_relative_path,
 )
 from fx.services.template_engine_service import TemplateEngineService
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsError, VirtualFsService
+
+# 相对工作空间根目录；用于 VFS 模板/子文档物化与渲染中间文件，避免使用系统 %TEMP%。
+_BATCH_DOCX_CACHE_REL = Path(".fx-cache") / "batch-docx"
+
+
+def workspace_batch_docx_cache_dir(workspace_root: Path) -> Path:
+    """
+    返回当前工作空间下批量 Word 专用缓存目录，并确保已创建。
+
+    路径形如 ``<workspace_root>/.fx-cache/batch-docx``；行级渲染结束后仍会删除
+    本行产生的临时文件，目录内通常仅短暂存在文件。
+    """
+    d = (workspace_root.resolve() / _BATCH_DOCX_CACHE_REL).resolve()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def _split_path_parts(raw: str) -> list[str]:
@@ -30,27 +47,135 @@ def _split_path_parts(raw: str) -> list[str]:
     return [p for p in text.split("/") if p and p not in (".",)]
 
 
-def _walk_resolve_docx_node_id(vfs: VirtualFsService, start_parent_id: str, parts: list[str]) -> str | None:
+def _walk_resolve_docx_node_id_with_reason(
+    vfs: VirtualFsService,
+    start_parent_id: str,
+    parts: list[str],
+) -> tuple[str | None, str | None]:
+    """
+    在 VFS 上按相对路径解析 .doc/.docx 文件节点。
+
+    成功时返回 ``(node_id, None)``；任一步失败时返回 ``(None, 中文原因)``（便于与模板单元格对照排查）。
+    """
     if not parts:
-        return None
+        return None, "路径片段为空"
     cur = start_parent_id
-    for seg in parts[:-1]:
+    for idx, seg in enumerate(parts[:-1]):
         nxt = None
         for ch in vfs.list_children(cur):
             if ch.is_folder and vfs._same_fs_name(ch.name, seg):
                 nxt = ch.id
                 break
         if nxt is None:
-            return None
+            return None, f"在父节点 id={cur} 下找不到子文件夹「{seg}」（路径第 {idx + 1} 段）"
         cur = nxt
     fname = parts[-1]
     f = vfs.find_child_file_by_name(cur, fname)
     if f is None:
-        return None
+        return None, f"在父节点 id={cur} 下找不到名为「{fname}」的文件"
     low = f.name.lower()
     if not low.endswith((".docx", ".doc")):
-        return None
-    return f.id
+        return None, f"找到「{f.name}」但后缀不是 .doc/.docx（node_id={f.id}）"
+    return f.id, None
+
+
+@dataclass(frozen=True)
+class _MaterializedTemplateOutcome:
+    """模板物化结果：成功时 ``path`` 非空且 ``failure_reason`` 为空字符串。"""
+
+    path: Path | None
+    failure_reason: str
+    vfs_template_node_id: str | None = None
+    resolved_display_name: str | None = None
+
+
+def _materialize_template_path_outcome(
+    vfs: VirtualFsService,
+    data_parent_id: str,
+    workspace_root: Path,
+    raw_cell: str,
+    ephemeral: list[Path],
+) -> _MaterializedTemplateOutcome:
+    """
+    将单元格中的模板说明解析为本机可读 .docx Path（VFS 来源时写入工作空间缓存目录）。
+
+    与仅返回 ``Path | None`` 的旧逻辑不同：在「树里看得见文件但读失败」等场景给出明确 ``failure_reason``，
+    避免误报成「未找到模板」。
+    """
+    text = str(raw_cell).strip()
+    if not text:
+        return _MaterializedTemplateOutcome(None, "模板列单元格为空")
+
+    p = Path(text)
+    if p.is_absolute():
+        if p.is_file() and p.suffix.lower() in {".docx", ".doc"}:
+            rp = p.resolve()
+            return _MaterializedTemplateOutcome(rp, "", None, rp.name)
+        if p.is_file():
+            return _MaterializedTemplateOutcome(
+                None,
+                f"绝对路径指向的文件存在，但后缀不是 Word 模板（当前为 {p.suffix!r}）: {p}",
+            )
+        if p.exists():
+            return _MaterializedTemplateOutcome(None, f"绝对路径存在但不是常规文件（可能为目录）: {p}")
+        return _MaterializedTemplateOutcome(None, f"绝对路径磁盘上不存在该文件: {p}")
+
+    norm = text.replace("\\", "/")
+    rel_ws = workspace_root / norm
+    if rel_ws.is_file() and rel_ws.suffix.lower() in {".docx", ".doc"}:
+        rp = rel_ws.resolve()
+        return _MaterializedTemplateOutcome(rp, "", None, rp.name)
+
+    parts = _split_path_parts(text)
+    if not parts:
+        return _MaterializedTemplateOutcome(None, f"无法将模板路径解析为有效片段: {text!r}")
+
+    stem_candidate = workspace_root / parts[-1]
+    if stem_candidate.is_file() and stem_candidate.suffix.lower() in {".docx", ".doc"}:
+        rp = stem_candidate.resolve()
+        return _MaterializedTemplateOutcome(rp, "", None, rp.name)
+
+    walk_notes: list[str] = []
+    for scope_label, start_id in (
+        ("数据表所在父目录", data_parent_id),
+        ("工作空间根目录", ROOT_NODE_ID),
+    ):
+        nid, wreason = _walk_resolve_docx_node_id_with_reason(vfs, start_id, parts)
+        if nid is None:
+            walk_notes.append(f"自{scope_label}解析: {wreason}")
+            continue
+        node = vfs.get(nid)
+        vfs_name = node.name if node is not None else parts[-1]
+        try:
+            data = vfs.read_file_bytes(nid)
+        except (VirtualFsError, OSError) as exc:
+            return _MaterializedTemplateOutcome(
+                None,
+                f"已在工作区定位到模板「{vfs_name}」（node_id={nid}），但读取内容失败: "
+                f"{type(exc).__name__}: {exc}",
+                nid,
+                vfs_name,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _MaterializedTemplateOutcome(
+                None,
+                f"已在工作区定位到模板「{vfs_name}」（node_id={nid}），但读取内容失败: "
+                f"{type(exc).__name__}: {exc}",
+                nid,
+                vfs_name,
+            )
+        ext = Path(parts[-1]).suffix or ".docx"
+        cache = workspace_batch_docx_cache_dir(workspace_root)
+        tmp = cache / f"fx-tpl-{uuid.uuid4().hex}{ext}"
+        tmp.write_bytes(data)
+        ephemeral.append(tmp)
+        return _MaterializedTemplateOutcome(tmp.resolve(), "", nid, vfs_name)
+
+    joined = "；".join(walk_notes)
+    return _MaterializedTemplateOutcome(
+        None,
+        f"未在工作区目录树中解析到可用的 Word 模板文件。{joined}。原始单元格: {text!r}",
+    )
 
 
 def _materialize_template_path(
@@ -60,40 +185,9 @@ def _materialize_template_path(
     raw_cell: str,
     ephemeral: list[Path],
 ) -> Path | None:
-    """将单元格中的模板说明解析为本机可读 .docx Path（可能为临时文件）。"""
-    text = str(raw_cell).strip()
-    if not text:
-        return None
-    p = Path(text)
-    if p.is_absolute() and p.is_file() and p.suffix.lower() in {".docx", ".doc"}:
-        return p
-
-    norm = text.replace("\\", "/")
-    rel_ws = workspace_root / norm
-    if rel_ws.is_file() and rel_ws.suffix.lower() in {".docx", ".doc"}:
-        return rel_ws.resolve()
-
-    parts = _split_path_parts(text)
-    if not parts:
-        return None
-    stem_candidate = workspace_root / parts[-1]
-    if stem_candidate.is_file() and stem_candidate.suffix.lower() in {".docx", ".doc"}:
-        return stem_candidate.resolve()
-
-    for start in (data_parent_id, ROOT_NODE_ID):
-        nid = _walk_resolve_docx_node_id(vfs, start, parts)
-        if nid is None:
-            continue
-        try:
-            data = vfs.read_file_bytes(nid)
-        except Exception:  # noqa: BLE001
-            continue
-        ext = Path(parts[-1]).suffix or ".docx"
-        tmp = Path(tempfile.gettempdir()) / f"fx-tpl-{uuid.uuid4().hex}{ext}"
-        tmp.write_bytes(data)
-        ephemeral.append(tmp)
-        return tmp
-    return None
+    """将单元格中的模板说明解析为本机可读 .docx Path；失败时返回 ``None``（兼容旧调用方）。"""
+    o = _materialize_template_path_outcome(vfs, data_parent_id, workspace_root, raw_cell, ephemeral)
+    return o.path
 
 
 def _row_context(series: pd.Series) -> dict[str, Any]:
@@ -160,7 +254,7 @@ def _collect_subdoc_paths(
     skip_keys: frozenset[str],
 ) -> dict[str, Path]:
     """
-    扫描上下文中可能指向 .doc/.docx 的列，物化到本机临时路径。
+    扫描上下文中可能指向 .doc/.docx 的列，物化到工作空间缓存目录下的本机路径。
 
     :class:`~fx.services.template_engine_service.TemplateEngineService` 的
     ``_apply_subdocuments`` 仅用 ``workspace_root`` 解析字符串，无法识别纯 VFS 路径；
@@ -176,9 +270,18 @@ def _collect_subdoc_paths(
         suf = Path(v.strip()).suffix.lower()
         if suf not in {".docx", ".doc"}:
             continue
-        mp = _materialize_template_path(vfs, data_parent_id, workspace_root, v, ephemeral)
+        mp_out = _materialize_template_path_outcome(vfs, data_parent_id, workspace_root, v, ephemeral)
+        mp = mp_out.path
         if mp is not None and mp.is_file():
             out[key] = mp
+        elif mp_out.failure_reason:
+            logger.warning(
+                "batch_docx 子文档列未能物化: column={!r} cell={!r} vfs_node_id={} detail={}",
+                key,
+                (v.strip()[:500] + ("…" if len(v.strip()) > 500 else "")),
+                mp_out.vfs_template_node_id or "-",
+                mp_out.failure_reason,
+            )
     return out
 
 
@@ -410,12 +513,13 @@ class BatchDocxGenerationService:
     - ``模板文件`` / ``模版文件``：模板 docx；
     - ``保存文件名``（py-tplx 工具栏要求该列在可见列中；可选列 ``输出文件名`` 仅在同表存在时参与解析）；
     - ``需清空行表格所带字符``（可选）：逗号分隔关键字，用于圈定含该说明的 Word 表格；生成后删除这些表格中**整行均为空白**的单元格行（不误删仍含说明文字的指示行）。若渲染后文档中已无关键字，则对所有表格执行空白行删除；
-    - 子文档：除模板/输出/关键字等元数据列外，值为可解析 .doc/.docx 路径的列会嵌套子文档；VFS 路径会先物化为本地临时路径再交给模板引擎。
+    - 子文档：除模板/输出/关键字等元数据列外，值为可解析 .doc/.docx 路径的列会嵌套子文档；VFS 路径会先物化到工作空间 ``.fx-cache/batch-docx`` 再交给模板引擎。
     """
 
     def __init__(self, workspace_root: Path) -> None:
         self._workspace_root = workspace_root.resolve()
         self._tpl = TemplateEngineService()
+        self._batch_docx_cache_dir = workspace_batch_docx_cache_dir(self._workspace_root)
 
     def run(
         self,
@@ -451,16 +555,40 @@ class BatchDocxGenerationService:
                 row = df.iloc[row_index]
                 ctx = _row_context(row)
                 tpl_raw = ctx.get(template_column)
-                tpl_path = _materialize_template_path(
+                tpl_out = _materialize_template_path_outcome(
                     vfs,
                     data_parent_id,
                     self._workspace_root,
                     str(tpl_raw or ""),
                     ephemeral,
                 )
+                tpl_path = tpl_out.path
                 if tpl_path is None or not tpl_path.is_file():
-                    msg = f"未找到模板: {tpl_raw!r}"
+                    parts = [
+                        f"第 {row_index + 1} 行",
+                        f"数据表节点 data_node_id={data_node_id}",
+                    ]
+                    if tpl_out.vfs_template_node_id:
+                        parts.append(f"模板 node_id={tpl_out.vfs_template_node_id}")
+                    if tpl_out.resolved_display_name:
+                        parts.append(f"模板文件名「{tpl_out.resolved_display_name}」")
+                    parts.append(f"单元格原文={tpl_raw!r}")
+                    parts.append(
+                        tpl_out.failure_reason or "模板不可用（物化路径为空或临时文件已丢失）",
+                    )
+                    msg = "；".join(parts)
+                    logger.warning("batch_docx 模板物化失败: {}", msg)
                     raise FileNotFoundError(msg)
+
+                logger.debug(
+                    "batch_docx 行开始渲染: row_1based={} data_node_id={} vfs_tpl_node_id={} "
+                    "tpl_display_name={!r} local_path={}",
+                    row_index + 1,
+                    data_node_id,
+                    tpl_out.vfs_template_node_id or "-",
+                    tpl_out.resolved_display_name or tpl_path.name,
+                    tpl_path,
+                )
 
                 sub_paths = _collect_subdoc_paths(
                     ctx,
@@ -477,17 +605,48 @@ class BatchDocxGenerationService:
                 imgs = _image_fields_for_row(ctx, list(df.columns), self._workspace_root)
                 keywords = _parse_table_row_keywords(ctx.get(TABLE_ROW_KEYWORDS_COLUMN, ""))
 
-                local_out = Path(tempfile.gettempdir()) / f"fx-out-{uuid.uuid4().hex}.docx"
+                local_out = self._batch_docx_cache_dir / f"fx-out-{uuid.uuid4().hex}.docx"
                 ephemeral.append(local_out)
-                self._tpl.render_document(
-                    tpl_path,
-                    ctx,
-                    local_out,
-                    imgs or None,
-                    subdoc_fields=subdoc_names or None,
-                    workspace_root=self._workspace_root,
-                    table_row_keywords=keywords or None,
-                )
+                try:
+                    self._tpl.render_document(
+                        tpl_path,
+                        ctx,
+                        local_out,
+                        imgs or None,
+                        subdoc_fields=subdoc_names or None,
+                        workspace_root=self._workspace_root,
+                        table_row_keywords=keywords or None,
+                    )
+                except ValueError:
+                    # 含子文档损坏等已由模板引擎给出的明确信息，不再包一层。
+                    raise
+                except (PackageNotFoundError, BadZipFile) as exc:
+                    ctx_parts = [
+                        f"第 {row_index + 1} 行",
+                        f"主模板磁盘路径={tpl_path}",
+                    ]
+                    if tpl_out.vfs_template_node_id:
+                        ctx_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
+                    if tpl_out.resolved_display_name:
+                        ctx_parts.append(f"主模板文件名「{tpl_out.resolved_display_name}」")
+                    ctx = "；".join(ctx_parts)
+                    msg = (
+                        f"主模板无法作为有效 Word（.docx 须为完整 OPC/ZIP）打开，可能文件损坏或被截断。"
+                        f"{ctx}。底层错误: {type(exc).__name__}: {exc}"
+                    )
+                    logger.warning("batch_docx 主模板解析失败: {}", msg)
+                    raise ValueError(msg) from exc
+                except Exception as exc:  # noqa: BLE001
+                    ctx_parts = [
+                        f"第 {row_index + 1} 行",
+                        f"主模板路径={tpl_path}",
+                    ]
+                    if tpl_out.vfs_template_node_id:
+                        ctx_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
+                    ctx = "；".join(ctx_parts)
+                    msg = f"渲染 Word 时出错（{ctx}）: {type(exc).__name__}: {exc}"
+                    logger.warning("batch_docx 非预期渲染错误: {}", exc)
+                    raise RuntimeError(msg) from exc
                 out_bytes = local_out.read_bytes()
 
                 try:
@@ -522,6 +681,13 @@ class BatchDocxGenerationService:
             except Exception as e:  # noqa: BLE001
                 result.failed += 1
                 err = str(e)
+                logger.warning(
+                    "batch_docx 行失败: row_1based={} data_node_id={} error_type={} detail={}",
+                    row_index + 1,
+                    data_node_id,
+                    type(e).__name__,
+                    err,
+                )
                 result.errors.append((row_index, err))
                 result.row_details.append((row_index, "失败", err))
             finally:
@@ -537,4 +703,5 @@ __all__ = [
     "BatchDocxBatchResult",
     "BatchDocxGenerationService",
     "planned_batch_docx_output_collides_existing_file",
+    "workspace_batch_docx_cache_dir",
 ]

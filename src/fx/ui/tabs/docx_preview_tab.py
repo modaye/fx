@@ -7,7 +7,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QMargins, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QMargins, Qt, QTimer
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
@@ -80,6 +80,8 @@ class DocxPreviewTab(QWidget):
         self._defer_timer = QTimer(self)
         self._defer_timer.setSingleShot(True)
         self._defer_timer.timeout.connect(self._finalize_pdf_shell)
+        # deleteLater 销毁路径通常不会触发 closeEvent；prepare_destroy 依赖此标志做幂等清理。
+        self._prepare_destroy_done: bool = False
         self._setup_ui()
         self._status.setText("正在打开预览…")
         self._set_loading_caption(True)
@@ -170,9 +172,61 @@ class DocxPreviewTab(QWidget):
                 )
             self._caption.setStyleSheet("color: #9E9E9E; font-size: 12px;")
 
+    def event(self, event: QEvent) -> bool:  # type: ignore[override]
+        """在对象因 ``deleteLater`` 真正析构前停止子线程并丢弃已排队的槽调用，避免崩溃。"""
+        if event.type() == QEvent.Type.DeferredDelete:
+            self.prepare_destroy()
+        return super().event(event)
+
+    def prepare_destroy(self) -> None:
+        """
+        在 Tab 从 ``QTabWidget`` 移除并 ``deleteLater`` 之前释放资源。
+
+        ``QWidget`` 经 ``deleteLater`` 销毁时通常**不会**触发 ``closeEvent``；若后台
+        ``Docx2PdfWorker`` 仍在运行，随父对象析构 ``QThread`` 会导致未定义行为或进程崩溃。
+        本方法幂等，可从主窗口关闭 Tab 时显式调用，也可由 ``DeferredDelete`` 事件路径触发。
+        """
+        if self._prepare_destroy_done:
+            return
+        self._prepare_destroy_done = True
+
+        if self._defer_timer.isActive():
+            self._defer_timer.stop()
+
+        self._load_seq += 1
+        self._pending_docx_for_pdf = None
+
+        w = self._docx2pdf_worker
+        self._docx2pdf_worker = None
+        if w is not None:
+            w.blockSignals(True)
+            if w.isRunning():
+                w.wait(300_000)
+            w.setParent(None)
+            w.deleteLater()
+
+        QCoreApplication.removePostedEvents(self)
+
+        if self._temp_pdf is not None:
+            try:
+                self._temp_pdf.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._temp_pdf = None
+        if self._local_docx is not None:
+            unreg = getattr(self.window(), "unregister_external_temp_path", None)
+            if callable(unreg):
+                unreg(self._local_docx)
+            if self._local_docx.exists():
+                try:
+                    self._local_docx.unlink()
+                except OSError:
+                    pass
+            self._local_docx = None
+
     def _finalize_pdf_shell(self) -> None:
         """创建 PDF 视图骨架；具体加载在 ``_load_template``。"""
-        if self._stack is None:
+        if self._prepare_destroy_done or self._stack is None:
             return
         self._pdf_document = QPdfDocument(self)
         self._pdf_view = InteractivePdfView(self._docx_change_zoom_step, self._stack)
@@ -213,6 +267,8 @@ class DocxPreviewTab(QWidget):
             self._signals.status_message.emit(msg, timeout_ms)
 
     def _load_template(self) -> None:
+        if self._prepare_destroy_done:
+            return
         node = self._vfs.get(self._node_id)
         display_name = node.name if node else "文档"
         self._set_loading_caption(True)
@@ -242,6 +298,8 @@ class DocxPreviewTab(QWidget):
 
     def _begin_docx2pdf_worker(self, docx_path: Path) -> None:
         """在子线程中执行 docx2pdf，避免阻塞 UI；若已有任务在跑则将本次请求排队。"""
+        if self._prepare_destroy_done:
+            return
         if self._docx2pdf_worker is not None and self._docx2pdf_worker.isRunning():
             self._pending_docx_for_pdf = docx_path
             self._emit_status("上次 Word 转 PDF 尚未结束，已排队等待…", 3500)
@@ -273,6 +331,13 @@ class DocxPreviewTab(QWidget):
         w.start()
 
     def _on_worker_pdf_ready(self, pdf_path_str: str, seq: int) -> None:
+        if self._prepare_destroy_done:
+            p = Path(pdf_path_str)
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
         p = Path(pdf_path_str)
         if seq != self._load_seq:
             try:
@@ -332,6 +397,8 @@ class DocxPreviewTab(QWidget):
             self._status.setText(f"当前文件: {display_name}")
 
     def _on_worker_pdf_failed(self, err: str, seq: int) -> None:
+        if self._prepare_destroy_done:
+            return
         if seq != self._load_seq:
             return
         _LOG.warning("docx2pdf 转换失败，尝试 HTML 回退: %s", err)
@@ -343,6 +410,8 @@ class DocxPreviewTab(QWidget):
         self._fallback_html_preview(docx_p, disp)
 
     def _on_worker_thread_finished(self) -> None:
+        if self._prepare_destroy_done:
+            return
         self._docx2pdf_worker = None
         pending = self._pending_docx_for_pdf
         self._pending_docx_for_pdf = None
@@ -387,6 +456,8 @@ class DocxPreviewTab(QWidget):
         self._apply_variable_status_line(display_name)
 
     def reload_from_vfs(self, *, source_path: Path | None = None) -> None:
+        if self._prepare_destroy_done:
+            return
         try:
             data = self._vfs.read_file_bytes(self._node_id)
         except Exception as e:  # noqa: BLE001
@@ -439,26 +510,5 @@ class DocxPreviewTab(QWidget):
         return self._variables
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
-        if self._defer_timer.isActive():
-            self._defer_timer.stop()
-        self._load_seq += 1
-        self._pending_docx_for_pdf = None
-        if self._docx2pdf_worker is not None and self._docx2pdf_worker.isRunning():
-            self._docx2pdf_worker.wait(300_000)
-        if self._temp_pdf is not None:
-            try:
-                self._temp_pdf.unlink(missing_ok=True)
-            except OSError:
-                pass
-            self._temp_pdf = None
-        if self._local_docx is not None:
-            unreg = getattr(self.window(), "unregister_external_temp_path", None)
-            if callable(unreg):
-                unreg(self._local_docx)
-            if self._local_docx.exists():
-                try:
-                    self._local_docx.unlink()
-                except OSError:
-                    pass
-            self._local_docx = None
+        self.prepare_destroy()
         super().closeEvent(event)
