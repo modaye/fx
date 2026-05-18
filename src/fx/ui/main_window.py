@@ -65,6 +65,7 @@ from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
 from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
 from fx.ui.dialogs.preferences_dialog import PreferencesDialog
+from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
 from fx.ui.dialogs.validity_period_settings_dialog import ValidityPeriodSettingsDialog
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.signals import AppSignals
@@ -815,6 +816,7 @@ class MainWindow(QMainWindow):
 
         settings_menu = bar.addMenu("设置")
         settings_menu.addAction("文件冲突设置…", self._on_file_conflict_settings)
+        settings_menu.addAction("模板库设置", self._on_template_library_settings)
         settings_menu.addAction("转换为双层 PDF 设置…", self._on_double_pdf_settings)
         settings_menu.addAction("有效期标识字符设置", self._on_validity_period_settings)
         settings_menu.addSeparator()
@@ -832,6 +834,10 @@ class MainWindow(QMainWindow):
         """打开单独的文件冲突策略设置。"""
         if FileConflictSettingsDialog(self).exec():
             self._on_app_status_message("已保存文件冲突设置", 2500)
+
+    def _on_template_library_settings(self) -> None:
+        """打开应用级模板库管理（增删改模板文件）。"""
+        TemplateLibraryDialog(self).exec()
 
     def _on_double_pdf_settings(self) -> None:
         """打开转换为双层 PDF 参数设置。"""

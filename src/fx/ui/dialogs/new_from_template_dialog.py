@@ -65,7 +65,7 @@ class NewFromTemplateDialog(QDialog):
 
     def _accept(self) -> None:
         if self._selected_template() is None:
-            QMessageBox.information(self, "模板库", "请先在设置菜单中添加模板。")
+            QMessageBox.information(self, "模板库", "请先在「设置 → 模板库设置」中添加模板。")
             return
         if not self.output_name().strip():
             QMessageBox.information(self, "新建文件", "请输入新文件名。")
