@@ -45,6 +45,7 @@ from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog
 from fx.ui.dialogs.column_config_dialog import ColumnConfigDialog
 from fx.ui.models.dataframe_table_model import DataFrameTableModel
+from fx.ui.system_open import open_local_default, write_temp_copy
 from fx.ui.user_preferences import read_file_conflict_strategy
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.workers.batch_docx_generation_worker import BatchDocxGenerationWorker
@@ -233,6 +234,15 @@ class SpreadsheetTab(QWidget):
         top.addWidget(self._search)
         top.addStretch()
 
+        self._excel_open_btn = QPushButton("Excel打开")
+        self._excel_open_btn.setToolTip(
+            "将工作区中的工作簿导出为临时副本，使用系统默认程序（如 Microsoft Excel）打开；"
+            "保存后可将更改同步回工作区（与从树「系统打开」行为一致）。",
+        )
+        self._excel_open_btn.clicked.connect(self._on_excel_open_clicked)
+        self._excel_open_btn.setVisible(False)
+        top.addWidget(self._excel_open_btn)
+
         self._config_btn = QPushButton("列配置")
         self._config_btn.setToolTip("配置表格中显示的列（只读预览下不可编辑单元格）")
         self._config_btn.clicked.connect(self._show_column_config)
@@ -306,12 +316,14 @@ class SpreadsheetTab(QWidget):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "打开失败", f"无法读取文件:\n{e}")
             self._stack.setCurrentWidget(self._content)
+            self._update_excel_open_button_visibility()
             return
 
         self._file_format = self._ss.detect_format_from_name(self._file_name)
         if not self._file_format:
             QMessageBox.warning(self, "打开失败", f"不支持的扩展名: {self._file_name}")
             self._stack.setCurrentWidget(self._content)
+            self._update_excel_open_button_visibility()
             return
 
         sheets = self._ss.get_sheet_names_from_bytes(self._raw, name=self._file_name)
@@ -346,6 +358,32 @@ class SpreadsheetTab(QWidget):
             self._load_sheet(self._sheet_combo.currentText())
         else:
             self._stack.setCurrentWidget(self._content)
+        self._update_excel_open_button_visibility()
+
+    def _update_excel_open_button_visibility(self) -> None:
+        """仅 Excel 工作簿（.xlsx / .xlsm）显示「Excel打开」。"""
+        self._excel_open_btn.setVisible(self._file_format in {".xlsx", ".xlsm"})
+
+    def _on_excel_open_clicked(self) -> None:
+        """导出临时副本并用系统默认程序打开，便于在 Excel 中编辑完整工作簿。"""
+        if self._file_format not in {".xlsx", ".xlsm"}:
+            return
+        tmp: Path | None = None
+        try:
+            data = self._raw if self._raw else self._vfs.read_file_bytes(self._node_id)
+            tmp = write_temp_copy(self._file_name, data, prefix="fx_xlsx_open_")
+            open_local_default(tmp)
+            reg = getattr(self.window(), "register_external_temp_open", None)
+            if callable(reg):
+                reg(self._node_id, tmp)
+            self._emit_status(f"已使用系统默认程序打开: {self._file_name}", 2500)
+        except Exception as e:  # noqa: BLE001
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            QMessageBox.warning(self, "打开失败", str(e))
 
     def is_workbook_sheet_pinned(self) -> bool:
         """树中虚拟 sheet 行打开：隐藏工作表下拉框，只能从树切换表。"""
