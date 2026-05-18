@@ -78,6 +78,12 @@ class TemplateEngineService:
     """
 
     def extract_variables(self, template_path: Path) -> set[str]:
+        """
+        返回主模板中 docxtpl 仍「未绑定」的占位符名集合（与 ``get_undeclared_template_variables`` 一致）。
+
+        批量生成服务据此判断哪些数据列可能作为子文档 / 图片等需预处理的字段，避免对未在
+        模板中出现的列做子文档打开等操作。
+        """
         tpl = DocxTemplate(str(template_path))
         return tpl.get_undeclared_template_variables()
 

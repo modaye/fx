@@ -13,6 +13,7 @@ from fx.domain.template_generation import DEFAULT_OUTPUT_NAME_RULE, OUTPUT_FILEN
 from fx.services.batch_docx_generation import (
     BatchDocxGenerationService,
     _build_output_name,
+    _collect_subdoc_paths,
     _row_context,
     planned_batch_docx_output_collides_existing_file,
     workspace_batch_docx_cache_dir,
@@ -24,6 +25,44 @@ def test_workspace_batch_docx_cache_dir_under_workspace(workspace_root: Path) ->
     d = workspace_batch_docx_cache_dir(workspace_root)
     assert d.is_dir()
     assert d.resolve().is_relative_to(workspace_root.resolve())
+
+
+def test_collect_subdoc_paths_respects_allowlist(
+    vfs,
+    workspace_root: Path,
+) -> None:
+    """仅当列名在 allowlist 中时才物化 .docx 路径，避免未使用列参与子文档探测。"""
+    a = workspace_root / "sub_a.docx"
+    b = workspace_root / "sub_b.docx"
+    a.write_bytes(b"x")
+    b.write_bytes(b"y")
+    parent = vfs.create_folder(ROOT_NODE_ID, "proj_sub")
+    ephemeral: list[Path] = []
+    ctx = {
+        "栏A": str(a.resolve()),
+        "栏B": str(b.resolve()),
+    }
+    skip = frozenset({"模板文件"})
+    out_all = _collect_subdoc_paths(
+        ctx,
+        vfs,
+        parent.id,
+        workspace_root,
+        ephemeral,
+        skip,
+        subdoc_column_allowlist=None,
+    )
+    assert set(out_all.keys()) == {"栏A", "栏B"}
+    out_one = _collect_subdoc_paths(
+        ctx,
+        vfs,
+        parent.id,
+        workspace_root,
+        ephemeral,
+        skip,
+        subdoc_column_allowlist=frozenset({"栏A"}),
+    )
+    assert set(out_one.keys()) == {"栏A"}
 
 
 def test_row_context_nan_to_empty_string() -> None:

@@ -252,6 +252,8 @@ def _collect_subdoc_paths(
     workspace_root: Path,
     ephemeral: list[Path],
     skip_keys: frozenset[str],
+    *,
+    subdoc_column_allowlist: frozenset[str] | None = None,
 ) -> dict[str, Path]:
     """
     扫描上下文中可能指向 .doc/.docx 的列，物化到工作空间缓存目录下的本机路径。
@@ -259,11 +261,17 @@ def _collect_subdoc_paths(
     :class:`~fx.services.template_engine_service.TemplateEngineService` 的
     ``_apply_subdocuments`` 仅用 ``workspace_root`` 解析字符串，无法识别纯 VFS 路径；
     故此处返回的 Path 由调用方写回 ``context``（绝对路径字符串）后再渲染。
+
+    ``subdoc_column_allowlist`` 若给定（通常为主模板 ``get_undeclared_template_variables`` 的
+    结果），则**仅**对列名出现在该集合中的项尝试物化子文档路径。这样可避免：数据表中
+    某列虽填写了 .docx 路径但主模板并未引用该占位符时，仍去打开损坏文件而导致整行失败。
     """
     out: dict[str, Path] = {}
     for k, v in context.items():
         key = str(k)
         if key in skip_keys:
+            continue
+        if subdoc_column_allowlist is not None and key not in subdoc_column_allowlist:
             continue
         if not isinstance(v, str) or not v.strip():
             continue
@@ -513,7 +521,12 @@ class BatchDocxGenerationService:
     - ``模板文件`` / ``模版文件``：模板 docx；
     - ``保存文件名``（py-tplx 工具栏要求该列在可见列中；可选列 ``输出文件名`` 仅在同表存在时参与解析）；
     - ``需清空行表格所带字符``（可选）：逗号分隔关键字，用于圈定含该说明的 Word 表格；生成后删除这些表格中**整行均为空白**的单元格行（不误删仍含说明文字的指示行）。若渲染后文档中已无关键字，则对所有表格执行空白行删除；
-    - 子文档：除模板/输出/关键字等元数据列外，值为可解析 .doc/.docx 路径的列会嵌套子文档；VFS 路径会先物化到工作空间 ``.fx-cache/batch-docx`` 再交给模板引擎。
+    - 子文档：除模板/输出/关键字等元数据列外，**仅当列名为当前主模板中 docxtpl 未声明占位符
+      集合所出现**且单元格值为可解析 .doc/.docx 路径时，才物化并嵌套子文档；VFS 路径会先
+      物化到工作空间 ``.fx-cache/batch-docx`` 再交给模板引擎（避免未在模板中使用的列因损坏
+      子文档路径导致整行失败）。
+    - 内嵌图片：表头含「图片」的列中，**仅当列名出现在主模板未声明占位符集合中时**才绑定
+      ``InlineImage``，与子文档过滤策略一致。
     """
 
     def __init__(self, workspace_root: Path) -> None:
@@ -544,6 +557,7 @@ class BatchDocxGenerationService:
         data_parent_id = data_node.parent_id or ROOT_NODE_ID
 
         total = len(row_indices)
+        tpl_var_cache: dict[str, frozenset[str]] = {}
         for i, row_index in enumerate(row_indices):
             if interrupt_check is not None and interrupt_check():
                 result.cancelled = True
@@ -590,6 +604,28 @@ class BatchDocxGenerationService:
                     tpl_path,
                 )
 
+                tpl_cache_key = str(tpl_path.resolve())
+                if tpl_cache_key not in tpl_var_cache:
+                    try:
+                        tpl_var_cache[tpl_cache_key] = frozenset(self._tpl.extract_variables(tpl_path))
+                    except (PackageNotFoundError, BadZipFile, OSError) as exc:
+                        ctx_parts = [
+                            f"第 {row_index + 1} 行",
+                            f"主模板磁盘路径={tpl_path}",
+                        ]
+                        if tpl_out.vfs_template_node_id:
+                            ctx_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
+                        if tpl_out.resolved_display_name:
+                            ctx_parts.append(f"主模板文件名「{tpl_out.resolved_display_name}」")
+                        ctx_msg = "；".join(ctx_parts)
+                        msg = (
+                            f"主模板无法解析其中的占位符变量（.docx 须为完整 OPC/ZIP），可能文件损坏或被截断。"
+                            f"{ctx_msg}。底层错误: {type(exc).__name__}: {exc}"
+                        )
+                        logger.warning("batch_docx 主模板变量解析失败: {}", msg)
+                        raise ValueError(msg) from exc
+                tpl_undeclared = tpl_var_cache[tpl_cache_key]
+
                 sub_paths = _collect_subdoc_paths(
                     ctx,
                     vfs,
@@ -597,12 +633,14 @@ class BatchDocxGenerationService:
                     self._workspace_root,
                     ephemeral,
                     _reserved_subdoc_skip_keys(template_column, output_filename_column),
+                    subdoc_column_allowlist=tpl_undeclared,
                 )
                 for field_name, local_p in sub_paths.items():
                     ctx[field_name] = str(local_p.resolve())
                 subdoc_names = set(sub_paths.keys())
 
                 imgs = _image_fields_for_row(ctx, list(df.columns), self._workspace_root)
+                imgs = {k: v for k, v in imgs.items() if k in tpl_undeclared}
                 keywords = _parse_table_row_keywords(ctx.get(TABLE_ROW_KEYWORDS_COLUMN, ""))
 
                 local_out = self._batch_docx_cache_dir / f"fx-out-{uuid.uuid4().hex}.docx"
