@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QObject
 
+from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.generation_task_center import GenerationTaskCenter
 
 
@@ -48,3 +49,39 @@ def test_generation_task_center_lifecycle() -> None:
 
     c.clear_finished()
     assert not c.records_newest_first()
+
+
+def test_vfs_node_display_path_joins_folder_and_file(vfs: VirtualFsService) -> None:
+    out = vfs.create_folder(ROOT_NODE_ID, "输出")
+    f = vfs.create_file(out.id, "a.docx", b"x")
+    p = GenerationTaskCenter.vfs_node_display_path(vfs, f.id)
+    assert p == "输出 / a.docx"
+
+
+def test_on_task_finished_replaces_success_detail_with_virtual_path(vfs: VirtualFsService) -> None:
+    """主窗口已绑定 VFS 时，逐行「成功」说明由文件名扩展为完整虚拟路径。"""
+
+    class Host(QObject):
+        def __init__(self, vfs_svc: VirtualFsService) -> None:
+            super().__init__()
+            self._binding = SimpleNamespace(vfs=lambda: vfs_svc)
+
+    out = vfs.create_folder(ROOT_NODE_ID, "输出")
+    f = vfs.create_file(out.id, "a.docx", b"x")
+    host = Host(vfs)
+    c = GenerationTaskCenter(host)
+    c.on_task_started("tid-path", "批量", "data.xlsx", 1)
+    result = SimpleNamespace(
+        success=1,
+        skipped=0,
+        failed=0,
+        errors=[],
+        created_node_ids=[f.id],
+        row_details=[(0, "成功", "a.docx")],
+        cancelled=False,
+    )
+    c.on_task_finished("tid-path", result)
+    rec = c.get_record("tid-path")
+    assert rec is not None
+    assert rec.row_details is not None
+    assert rec.row_details[0][2] == "输出 / a.docx"

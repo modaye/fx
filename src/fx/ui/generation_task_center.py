@@ -13,7 +13,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal
 
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 
 
 class GenerationTaskCenter(QObject):
@@ -43,6 +43,28 @@ class GenerationTaskCenter(QObject):
         return self._by_id.get(task_id)
 
     @staticmethod
+    def vfs_node_display_path(vfs: VirtualFsService, node_id: str) -> str | None:
+        """
+        从工作空间根到该节点的展示路径（``文件夹 / … / 文件名``），与主表「输出路径」列风格一致。
+
+        用于任务中心逐行结果中「成功」行的说明列，便于对照虚拟目录树。
+        若节点已不存在则返回 ``None``，由调用方回退为其它展示文本。
+        """
+        parts: list[str] = []
+        cur = vfs.get(node_id)
+        if cur is None:
+            return None
+        while cur is not None:
+            if cur.id != ROOT_NODE_ID:
+                parts.append(cur.name)
+            pid = cur.parent_id
+            if not pid:
+                break
+            cur = vfs.get(pid)
+        parts.reverse()
+        return " / ".join(parts) if parts else None
+
+    @staticmethod
     def _row_detail_output_node_ids(result: Any) -> list[str | None] | None:
         """
         将 ``BatchDocxBatchResult.created_node_ids``（仅成功行）按 ``row_details`` 顺序对齐为逐行列表。
@@ -64,6 +86,21 @@ class GenerationTaskCenter(QObject):
                 out.append(None)
         return out
 
+    def _enrich_row_detail_descriptions_with_paths(self, vfs: VirtualFsService, rec: BatchGenerationTaskRecord) -> None:
+        """将逐行结果中「成功」行的说明替换为输出文件在工作区中的完整虚拟路径。"""
+        rd = rec.row_details
+        ids = rec.row_detail_output_node_ids
+        if not rd or not ids or len(rd) != len(ids):
+            return
+        new_rows: list[tuple[int, str, str]] = []
+        for (row_index0, status, detail), nid in zip(rd, ids, strict=True):
+            if status == "成功" and isinstance(nid, str) and nid:
+                disp = self.vfs_node_display_path(vfs, nid)
+                new_rows.append((row_index0, status, disp if disp else detail))
+            else:
+                new_rows.append((row_index0, status, detail))
+        rec.row_details = new_rows
+
     def _apply_output_path_fields(self, rec: BatchGenerationTaskRecord, result: Any) -> None:
         """根据批量结果中的 ``created_node_ids`` 填充输出路径与可打开节点 id。"""
         rec.output_anchor_node_id = None
@@ -81,18 +118,9 @@ class GenerationTaskCenter(QObject):
             rec.output_display_path = nid
             return
         vfs = binding.vfs()
-        parts: list[str] = []
-        cur = vfs.get(nid)
-        while cur is not None:
-            if cur.id != ROOT_NODE_ID:
-                parts.append(cur.name)
-            pid = cur.parent_id
-            if not pid:
-                break
-            cur = vfs.get(pid)
-        parts.reverse()
         rec.output_anchor_node_id = nid
-        rec.output_display_path = " / ".join(parts) if parts else nid
+        disp = self.vfs_node_display_path(vfs, nid)
+        rec.output_display_path = disp if disp else nid
 
     def on_task_started(
         self,
@@ -154,6 +182,10 @@ class GenerationTaskCenter(QObject):
             rd = getattr(r, "row_details", None)
             rec.row_details = list(rd) if rd else []
             rec.row_detail_output_node_ids = self._row_detail_output_node_ids(r)
+            host = self.parent()
+            binding = getattr(host, "_binding", None)
+            if binding is not None:
+                self._enrich_row_detail_descriptions_with_paths(binding.vfs(), rec)
             if bool(getattr(r, "cancelled", False)):
                 rec.summary = f"已取消 — {rec.summary}"
         else:

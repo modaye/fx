@@ -14,6 +14,8 @@ class BatchGenerationTaskRecord:
     与 :class:`~fx.services.batch_docx_generation.BatchDocxBatchResult` 在完成时关联。
 
     ``row_details``：每项为 ``(数据表行号 0-based, 状态, 说明)``；UI 展示为 1-based 行号。
+    「成功」行的说明在完成时由任务中心解析为**相对工作区根的完整虚拟路径**（``文件夹 / … / 文件名``），
+    与主表「输出路径」风格一致；跳过/失败等行仍为服务层给出的说明文本。
     ``row_detail_output_node_ids``：与 ``row_details`` 等长，仅「成功」项为对应输出文件节点 id。
     旧记录或失败任务可能为 ``None``。
     """
