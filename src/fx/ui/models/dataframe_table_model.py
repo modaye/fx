@@ -9,6 +9,22 @@ from typing import Any
 
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt
+from PySide6.QtGui import QColor
+
+from fx.services.validity_row_highlight import (
+    ValidityHighlightSettings,
+    ValidityRowTier,
+    compute_row_validity_tiers,
+)
+from fx.ui.user_preferences import (
+    read_validity_column_substring,
+    read_validity_expired_bg_color,
+    read_validity_highlight_enabled,
+    read_validity_urgent_bg_color,
+    read_validity_urgent_within_days,
+    read_validity_warn_bg_color,
+    read_validity_warn_within_days,
+)
 
 
 class DataFrameTableModel(QAbstractTableModel):
@@ -37,6 +53,45 @@ class DataFrameTableModel(QAbstractTableModel):
         self._dirty_cells: set[tuple[int, int]] = set()
         self._stale_formula_cells: set[tuple[int, int]] = set()
         self._checked_rows: set[int] = set()
+        self._row_expiry_bg: list[QColor | None] = []
+
+    def refresh_validity_row_backgrounds(self) -> None:
+        """在全局「有效期行底色」设置变更后重新计算并刷新背景。"""
+        self._recompute_validity_row_backgrounds()
+        if self.rowCount() > 0 and self.columnCount() > 0:
+            tl = self.index(0, 0)
+            br = self.index(self.rowCount() - 1, self.columnCount() - 1)
+            self.dataChanged.emit(tl, br, [Qt.ItemDataRole.BackgroundRole])
+
+    def _recompute_validity_row_backgrounds(self) -> None:
+        n = len(self._df)
+        if n == 0:
+            self._row_expiry_bg = []
+            return
+        if not read_validity_highlight_enabled():
+            self._row_expiry_bg = [None] * n
+            return
+        settings = ValidityHighlightSettings(
+            enabled=True,
+            column_substring=read_validity_column_substring(),
+            urgent_within_days=read_validity_urgent_within_days(),
+            warn_within_days=read_validity_warn_within_days(),
+        )
+        tiers = compute_row_validity_tiers(self._df, settings)
+        c_exp = read_validity_expired_bg_color()
+        c_urg = read_validity_urgent_bg_color()
+        c_war = read_validity_warn_bg_color()
+        brushes: list[QColor | None] = []
+        for t in tiers:
+            if t == ValidityRowTier.EXPIRED:
+                brushes.append(c_exp)
+            elif t == ValidityRowTier.URGENT:
+                brushes.append(c_urg)
+            elif t == ValidityRowTier.WARN:
+                brushes.append(c_war)
+            else:
+                brushes.append(None)
+        self._row_expiry_bg = brushes
 
     @property
     def dataframe(self) -> pd.DataFrame:
@@ -77,6 +132,7 @@ class DataFrameTableModel(QAbstractTableModel):
         self._dirty_cells.clear()
         self._stale_formula_cells.clear()
         self._checked_rows = set()
+        self._recompute_validity_row_backgrounds()
         self.endResetModel()
 
     @property
@@ -176,14 +232,16 @@ class DataFrameTableModel(QAbstractTableModel):
             return None
 
         if role == Qt.ItemDataRole.BackgroundRole:
+            exp: QColor | None = None
+            if row < len(self._row_expiry_bg):
+                exp = self._row_expiry_bg[row]
+            if exp is not None:
+                return exp
             if (row, col) in self._stale_formula_cells:
-                from PySide6.QtGui import QColor
-
                 return QColor("#FFF4CC")
             if row % 2 == 1:
-                from PySide6.QtGui import QColor
-
                 return QColor("#FAFAFA")
+            return None
 
         return None
 

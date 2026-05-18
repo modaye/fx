@@ -65,6 +65,7 @@ from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
 from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
 from fx.ui.dialogs.preferences_dialog import PreferencesDialog
+from fx.ui.dialogs.validity_period_settings_dialog import ValidityPeriodSettingsDialog
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.signals import AppSignals
 from fx.ui.generation_task_center import GenerationTaskCenter
@@ -815,6 +816,7 @@ class MainWindow(QMainWindow):
         settings_menu = bar.addMenu("设置")
         settings_menu.addAction("文件冲突设置…", self._on_file_conflict_settings)
         settings_menu.addAction("转换为双层 PDF 设置…", self._on_double_pdf_settings)
+        settings_menu.addAction("有效期标识字符设置", self._on_validity_period_settings)
         settings_menu.addSeparator()
         settings_menu.addAction("导出文件设置…", self._on_preferences)
 
@@ -835,6 +837,18 @@ class MainWindow(QMainWindow):
         """打开转换为双层 PDF 参数设置。"""
         if DoublePdfSettingsDialog(self).exec():
             self._on_app_status_message("已保存转换为双层 PDF 设置", 2500)
+
+    def _on_validity_period_settings(self) -> None:
+        """打开数据表「终止日期」整行底色相关全局设置。"""
+        if ValidityPeriodSettingsDialog(self).exec():
+            self._refresh_all_spreadsheet_validity_highlights()
+            self._on_app_status_message("已保存数据表有效期行底色设置", 2500)
+
+    def _refresh_all_spreadsheet_validity_highlights(self) -> None:
+        for i in range(self._tabs.count()):
+            w = self._tabs.widget(i)
+            if isinstance(w, SpreadsheetTab):
+                w.refresh_validity_row_highlight()
 
     def _build_toolbar(self) -> None:
         """快捷入口：与欢迎页/菜单能力对应的常用操作。"""

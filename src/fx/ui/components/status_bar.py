@@ -280,7 +280,6 @@ class AppStatusBar(QStatusBar):
         tray_lay.setContentsMargins(0, 0, 0, 0)
         tray_lay.setSpacing(10)
         tray_lay.addWidget(self._task_button, 0)
-        tray_lay.addStretch(1)
         tray_lay.addWidget(self._summary_progress, 0, Qt.AlignmentFlag.AlignVCenter)
         tray_lay.addStretch(1)
         self.addPermanentWidget(self._tasks_tray, 0)

@@ -28,6 +28,7 @@ dependencies = [
     "watchfiles>=1.1.1",
     "mammoth>=1.12.0",
     "python-calamine>=0.6.0",
+    "python-dateutil>=2.9.0",
     "pywin32>=308; sys_platform == 'win32'",
 ]
 

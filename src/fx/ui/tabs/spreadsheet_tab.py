@@ -310,6 +310,10 @@ class SpreadsheetTab(QWidget):
         if self._signals is not None:
             self._signals.status_message.emit(message, timeout_ms)
 
+    def refresh_validity_row_highlight(self) -> None:
+        """全局「有效期行底色」设置保存后，由主窗口调用以刷新当前表着色。"""
+        self._model.refresh_validity_row_backgrounds()
+
     def _load_file(self) -> None:
         try:
             self._raw = self._vfs.read_file_bytes(self._node_id)

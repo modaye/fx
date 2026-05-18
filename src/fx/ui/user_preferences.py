@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSettings
+from PySide6.QtGui import QColor
 
 from fx.domain.file_conflict import FileConflictStrategy, normalize_file_conflict_strategy
 
@@ -10,6 +11,21 @@ _SETTINGS_KEY_FILE_CONFLICT = "preferences/file_conflict_strategy"
 _SETTINGS_KEY_SAVE_AS_REVEAL = "preferences/save_as_reveal_in_explorer"
 _SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI = "preferences/layer_double_pdf_dpi"
 _DEFAULT_LAYER_DOUBLE_PDF_DPI = 300
+
+_SETTINGS_KEY_VALIDITY_ENABLED = "preferences/validity_highlight_enabled"
+_SETTINGS_KEY_VALIDITY_SUBSTRING = "preferences/validity_column_substring"
+_SETTINGS_KEY_VALIDITY_URGENT_DAYS = "preferences/validity_urgent_within_days"
+_SETTINGS_KEY_VALIDITY_WARN_DAYS = "preferences/validity_warn_within_days"
+_SETTINGS_KEY_VALIDITY_EXPIRED_BG = "preferences/validity_expired_bg"
+_SETTINGS_KEY_VALIDITY_URGENT_BG = "preferences/validity_urgent_bg"
+_SETTINGS_KEY_VALIDITY_WARN_BG = "preferences/validity_warn_bg"
+
+_DEFAULT_VALIDITY_SUBSTRING = "终止日期"
+_DEFAULT_VALIDITY_URGENT_DAYS = 10
+_DEFAULT_VALIDITY_WARN_DAYS = 30
+_DEFAULT_VALIDITY_EXPIRED_BG = "#FFCDD2"
+_DEFAULT_VALIDITY_URGENT_BG = "#FFE0B2"
+_DEFAULT_VALIDITY_WARN_BG = "#FFF9C4"
 
 
 def read_file_conflict_strategy() -> str:
@@ -62,11 +78,137 @@ def write_layer_double_pdf_dpi(value: int) -> None:
     settings.setValue(_SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI, max(72, min(1200, int(value))))
 
 
+def _bool_from_settings(raw: object, default: bool) -> bool:
+    if raw in (True, "true", "1", 1, "on", "yes"):
+        return True
+    if raw in (False, "false", "0", 0, "off", "no", ""):
+        return False
+    if raw is None:
+        return default
+    return bool(raw)
+
+
+def read_validity_highlight_enabled() -> bool:
+    """是否根据「终止日期」类列对整行着色（默认开启）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_VALIDITY_ENABLED, True)
+    return _bool_from_settings(raw, True)
+
+
+def write_validity_highlight_enabled(value: bool) -> None:
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_VALIDITY_ENABLED, bool(value))
+
+
+def read_validity_column_substring() -> str:
+    """列名包含该子串的列视为终止日期列（如「有效终止日期」）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_VALIDITY_SUBSTRING, _DEFAULT_VALIDITY_SUBSTRING)
+    s = "" if raw is None else str(raw).strip()
+    return s if s else _DEFAULT_VALIDITY_SUBSTRING
+
+
+def write_validity_column_substring(value: str) -> None:
+    settings = QSettings()
+    s = str(value).strip()
+    settings.setValue(_SETTINGS_KEY_VALIDITY_SUBSTRING, s if s else _DEFAULT_VALIDITY_SUBSTRING)
+
+
+def read_validity_urgent_within_days() -> int:
+    """「临近过期」较紧迫档：距终止日剩余整天数 ≤ 该值时着色（默认 10）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_VALIDITY_URGENT_DAYS, _DEFAULT_VALIDITY_URGENT_DAYS)
+    try:
+        return max(0, min(365, int(str(raw).strip())))
+    except (TypeError, ValueError):
+        return _DEFAULT_VALIDITY_URGENT_DAYS
+
+
+def write_validity_urgent_within_days(value: int) -> None:
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_VALIDITY_URGENT_DAYS, max(0, min(365, int(value))))
+
+
+def read_validity_warn_within_days() -> int:
+    """「临近过期」提醒档：须 ≥ 紧迫档；距终止日剩余整天数 ≤ 该值且 > 紧迫档时着色（默认 30）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_VALIDITY_WARN_DAYS, _DEFAULT_VALIDITY_WARN_DAYS)
+    urgent = read_validity_urgent_within_days()
+    try:
+        w = int(str(raw).strip())
+    except (TypeError, ValueError):
+        w = _DEFAULT_VALIDITY_WARN_DAYS
+    return max(urgent, min(3660, w))
+
+
+def write_validity_warn_within_days(value: int) -> None:
+    settings = QSettings()
+    raw_u = settings.value(_SETTINGS_KEY_VALIDITY_URGENT_DAYS, _DEFAULT_VALIDITY_URGENT_DAYS)
+    try:
+        urgent = max(0, min(365, int(str(raw_u).strip())))
+    except (TypeError, ValueError):
+        urgent = _DEFAULT_VALIDITY_URGENT_DAYS
+    settings.setValue(_SETTINGS_KEY_VALIDITY_WARN_DAYS, max(urgent, min(3660, int(value))))
+
+
+def _read_qcolor_setting(key: str, default_hex: str) -> QColor:
+    settings = QSettings()
+    raw = settings.value(key, default_hex)
+    c = QColor("" if raw is None else str(raw).strip())
+    if not c.isValid():
+        return QColor(default_hex)
+    return c
+
+
+def read_validity_expired_bg_color() -> QColor:
+    """已过期行背景色。"""
+    return _read_qcolor_setting(_SETTINGS_KEY_VALIDITY_EXPIRED_BG, _DEFAULT_VALIDITY_EXPIRED_BG)
+
+
+def read_validity_urgent_bg_color() -> QColor:
+    """紧迫档（默认距终止日 ≤10 天）行背景色。"""
+    return _read_qcolor_setting(_SETTINGS_KEY_VALIDITY_URGENT_BG, _DEFAULT_VALIDITY_URGENT_BG)
+
+
+def read_validity_warn_bg_color() -> QColor:
+    """提醒档（默认距终止日 11–30 天）行背景色。"""
+    return _read_qcolor_setting(_SETTINGS_KEY_VALIDITY_WARN_BG, _DEFAULT_VALIDITY_WARN_BG)
+
+
+def write_validity_expired_bg_color(value: QColor) -> None:
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_VALIDITY_EXPIRED_BG, value.name(QColor.NameFormat.HexRgb))
+
+
+def write_validity_urgent_bg_color(value: QColor) -> None:
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_VALIDITY_URGENT_BG, value.name(QColor.NameFormat.HexRgb))
+
+
+def write_validity_warn_bg_color(value: QColor) -> None:
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_VALIDITY_WARN_BG, value.name(QColor.NameFormat.HexRgb))
+
+
 __all__ = [
     "read_file_conflict_strategy",
     "read_layer_double_pdf_dpi",
     "read_save_as_reveal_in_explorer",
+    "read_validity_column_substring",
+    "read_validity_expired_bg_color",
+    "read_validity_highlight_enabled",
+    "read_validity_urgent_bg_color",
+    "read_validity_urgent_within_days",
+    "read_validity_warn_bg_color",
+    "read_validity_warn_within_days",
     "write_file_conflict_strategy",
     "write_layer_double_pdf_dpi",
     "write_save_as_reveal_in_explorer",
+    "write_validity_column_substring",
+    "write_validity_expired_bg_color",
+    "write_validity_highlight_enabled",
+    "write_validity_urgent_bg_color",
+    "write_validity_urgent_within_days",
+    "write_validity_warn_bg_color",
+    "write_validity_warn_within_days",
 ]
