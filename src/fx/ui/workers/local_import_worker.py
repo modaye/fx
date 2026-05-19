@@ -10,6 +10,7 @@ from sqlmodel import Session
 
 from fx.domain.file_conflict import normalize_file_conflict_strategy
 from fx.persistence.session import catalog_engine
+from fx.services.local_import_filters import should_skip_local_import_filename
 from fx.services.virtual_fs import ImportCancelled, VirtualFsService
 from fx.storage.port import StoragePort
 
@@ -22,10 +23,11 @@ def count_import_files(sources: list[Path]) -> int:
         if not p.exists():
             continue
         if p.is_file():
-            n += 1
+            if not should_skip_local_import_filename(p.name):
+                n += 1
         else:
             for c in p.rglob("*"):
-                if c.is_file():
+                if c.is_file() and not should_skip_local_import_filename(c.name):
                     n += 1
     return n
 

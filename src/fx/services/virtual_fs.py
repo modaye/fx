@@ -18,6 +18,7 @@ from fx.domain.types import NodeKind
 from fx.persistence.repository import NodeRepository
 from fx.persistence.tables import VfsNodeRow
 from fx.services.excel_metadata import EXCEL_VISIBLE_SHEETS_KEY, is_workbook_filename
+from fx.services.local_import_filters import should_skip_local_import_filename
 from fx.storage.port import StoragePort
 
 ROOT_NODE_ID = "root"
@@ -568,6 +569,11 @@ class VirtualFsService:
         conflict: str = "auto_rename",
         cancel_check: Callable[[], bool] | None = None,
     ) -> NodeDTO | None:
+        """
+        将单个文件或整个目录树复制到 ``target_parent_id`` 下。
+
+        单文件导入时若以 ``~$`` 开头（Office 临时锁文件），直接返回 ``None`` 且不读盘。
+        """
         source = source.resolve()
         if not source.exists():
             raise VirtualFsError("本地路径不存在")
@@ -576,6 +582,9 @@ class VirtualFsService:
             raise VirtualFsError("目标父节点无效")
         if cancel_check and cancel_check():
             raise ImportCancelled()
+
+        if source.is_file() and should_skip_local_import_filename(source.name):
+            return None
 
         if source.is_file():
             while True:
@@ -663,6 +672,8 @@ class VirtualFsService:
                     cancel_check=cancel_check,
                 )
             elif child.is_file():
+                if should_skip_local_import_filename(child.name):
+                    continue
                 self.import_local_path(
                     child,
                     folder.id,

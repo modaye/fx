@@ -21,5 +21,13 @@ def test_count_import_files_recurses(tmp_path: Path) -> None:
     assert count_import_files([tmp_path / "s"]) == 2
 
 
+def test_count_import_files_ignores_office_lock(tmp_path: Path) -> None:
+    """``~$`` 前缀的 Office 锁文件不计入待导入总数。"""
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "keep.txt").write_text("1", encoding="utf-8")
+    (tmp_path / "s" / "~$lock.docx").write_text("x", encoding="utf-8")
+    assert count_import_files([tmp_path / "s"]) == 1
+
+
 def test_count_import_files_missing_returns_zero() -> None:
     assert count_import_files([Path("/nonexistent/path/xyz")]) == 0

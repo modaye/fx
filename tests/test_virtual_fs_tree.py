@@ -312,6 +312,31 @@ class TestImportLocal:
         assert len(sub_kids) == 1
         assert sub_kids[0].name == "leaf.txt"
 
+    def test_import_skips_office_lock_file(
+        self,
+        vfs: VirtualFsService,
+        tmp_path: Path,
+    ) -> None:
+        """单文件导入时 ``~$`` 锁文件直接忽略，不写入 VFS。"""
+        lock = tmp_path / "~$Report.docx"
+        lock.write_text("x", encoding="utf-8")
+        assert vfs.import_local_path(lock, ROOT_NODE_ID) is None
+        assert vfs.find_child_file_by_name(ROOT_NODE_ID, lock.name) is None
+
+    def test_import_directory_skips_nested_office_lock(
+        self,
+        vfs: VirtualFsService,
+        tmp_path: Path,
+    ) -> None:
+        tree = tmp_path / "tree"
+        tree.mkdir()
+        (tree / "ok.txt").write_text("z", encoding="utf-8")
+        (tree / "~$x.docx").write_text("lock", encoding="utf-8")
+        root_folder = vfs.import_local_path(tree, ROOT_NODE_ID)
+        kids = {n.name: n for n in vfs.list_children(root_folder.id)}
+        assert "ok.txt" in kids
+        assert "~$x.docx" not in kids
+
     def test_import_cancel_check_raises(self, vfs: VirtualFsService, tmp_path: Path) -> None:
         tree = tmp_path / "tree"
         tree.mkdir()

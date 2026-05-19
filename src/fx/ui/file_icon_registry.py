@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from PySide6.QtCore import QFileInfo
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QFileIconProvider
 
+from fx.domain.vfs_node_extra import DOCX_INTEGRITY_CORRUPT, FX_DOCX_INTEGRITY_KEY
 from fx.ui.icons import Icons
 
 
@@ -58,10 +61,25 @@ class FileIconRegistry:
             return ""
         return lower[dot:]
 
-    def icon_for_node(self, *, name: str, kind: str, mime_type: str | None) -> QIcon:
-        """``kind`` 为 ``folder`` / ``file``（与 ``NodeKind`` 值一致）。"""
+    def icon_for_node(
+        self,
+        *,
+        name: str,
+        kind: str,
+        mime_type: str | None,
+        extra: dict[str, Any] | None = None,
+    ) -> QIcon:
+        """``kind`` 为 ``folder`` / ``file``（与 ``NodeKind`` 值一致）；``extra`` 可含损坏标记等。"""
         if kind == "folder":
             return self._folder_icon
+
+        ex = extra or {}
+        low = name.lower()
+        if (
+            ex.get(FX_DOCX_INTEGRITY_KEY) == DOCX_INTEGRITY_CORRUPT
+            and (low.endswith(".docx") or low.endswith(".docm"))
+        ):
+            return Icons.file_docx_damaged()
 
         mime_norm = mime_type.lower().strip() if mime_type else ""
         suffix = self._suffix_from_name(name)

@@ -148,6 +148,7 @@ class _FolderTableModel(QAbstractTableModel):
                 name=node.name,
                 kind=node.kind.value,
                 mime_type=node.mime_type,
+                extra=dict(node.extra),
             )
         if role == Qt.ItemDataRole.UserRole:
             return node.id

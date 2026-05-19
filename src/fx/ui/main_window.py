@@ -48,6 +48,7 @@ from fx.paths import get_app_data_dir
 from fx.persistence.session import catalog_engine, registry_engine
 from fx.persistence.tables import WorkspaceRow
 from fx.services.excel_metadata import is_workbook_filename
+from fx.services.local_import_filters import should_skip_local_import_filename
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.services.workspace_registry import (
     AppPaths,
@@ -325,6 +326,8 @@ class MainWindow(QMainWindow):
             if not p.exists():
                 continue
             if p.is_file():
+                if should_skip_local_import_filename(p.name):
+                    continue
                 excel_sheets: list[str] | None = None
                 if is_workbook_filename(p.name):
                     picked = pick_excel_visible_sheets(self, p)

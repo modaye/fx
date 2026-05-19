@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMenu, QMessag
 
 from fx.domain.dtos import NodeDTO
 from fx.services.excel_metadata import is_workbook_filename
+from fx.services.local_import_filters import should_skip_local_import_filename
 from fx.services.template_library import TemplateLibraryService
 from fx.services.virtual_fs import (
     RECYCLE_BIN_FOLDER_NAME,
@@ -24,6 +25,7 @@ from fx.ui.document_action_providers import (
     ExportDocxPdfProvider,
     MergeDocxProvider,
     MergePdfProvider,
+    MultiFileLocalActionsProvider,
 )
 from fx.ui.icons import Icons
 from fx.ui.save_dialog_filters import build_qfile_save_filters
@@ -72,6 +74,13 @@ def _notify_tree_node_moved(
 def _notify_renamed(host: object, node_id: str) -> None:
     if hasattr(host, "on_tree_node_renamed"):
         host.on_tree_node_renamed(node_id)  # type: ignore[attr-defined]
+
+
+def _notify_tree_decoration_refresh(host: object, node_id: str) -> None:
+    """节点 ``extra`` 等影响图标的数据变更后，刷新树中对应项。"""
+    m = getattr(host, "_model", None)
+    if m is not None and hasattr(m, "notify_file_content_synced"):
+        m.notify_file_content_synced(node_id)  # type: ignore[attr-defined]
 
 
 def _is_under_selected_kept_ancestor(
@@ -363,6 +372,13 @@ class FolderBasicContextMenuProvider(ActionProvider):
             if not path:
                 return
             p = Path(path)
+            if should_skip_local_import_filename(p.name):
+                QMessageBox.information(
+                    ctx.host,
+                    "导入",
+                    "已忽略以 ~$ 开头的 Office 临时锁文件，无需导入。",
+                )
+                return
             excel_sheets: list[str] | None = None
             if is_workbook_filename(p.name):
                 picked = pick_excel_visible_sheets(ctx.host, p)
@@ -456,6 +472,58 @@ class FolderBasicContextMenuProvider(ActionProvider):
         act_ref.setIcon(Icons.refresh())
         act_ref.triggered.connect(_refresh)  # type: ignore[arg-type]
         menu.addAction(act_ref)
+
+        def _word_integrity() -> None:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QProgressDialog
+
+            from fx.domain.vfs_node_extra import (
+                DOCX_INTEGRITY_CORRUPT,
+                DOCX_INTEGRITY_OK,
+                FX_DOCX_INTEGRITY_KEY,
+            )
+            from fx.services.docx_integrity import collect_docx_files_in_subtree, is_docx_bytes_healthy
+
+            nodes = collect_docx_files_in_subtree(ctx.vfs, parent.id)
+            if not nodes:
+                QMessageBox.information(w, "校验 Word 文档", "当前文件夹子树中没有 .docx / .docm 文件。")
+                return
+            dlg = QProgressDialog("正在校验 Word 文档…", "取消", 0, len(nodes), w)
+            dlg.setWindowModality(Qt.WindowModality.WindowModal)
+            dlg.setMinimumDuration(0)
+            ok_n = 0
+            bad_n = 0
+            processed = 0
+            for i, n in enumerate(nodes):
+                dlg.setValue(i)
+                dlg.setLabelText(n.name)
+                if dlg.wasCanceled():
+                    break
+                healthy = False
+                try:
+                    data = ctx.vfs.read_file_bytes(n.id)
+                    healthy = is_docx_bytes_healthy(data)
+                except Exception:  # noqa: BLE001
+                    healthy = False
+                if healthy:
+                    ctx.vfs.merge_node_extra(n.id, {FX_DOCX_INTEGRITY_KEY: DOCX_INTEGRITY_OK})
+                    ok_n += 1
+                else:
+                    ctx.vfs.merge_node_extra(n.id, {FX_DOCX_INTEGRITY_KEY: DOCX_INTEGRITY_CORRUPT})
+                    bad_n += 1
+                _notify_tree_decoration_refresh(ctx.host, n.id)
+                processed += 1
+            dlg.setValue(len(nodes))
+            QMessageBox.information(
+                w,
+                "校验完成",
+                f"已处理 {processed} / {len(nodes)} 个 Word 类文件。\n完好: {ok_n}\n损坏或无法打开: {bad_n}",
+            )
+
+        act_word = QAction("校验 Word 文档…", w)
+        act_word.setToolTip("递归检查本子树内 .docx / .docm；损坏项在目录树中显示为红色损坏图标")
+        act_word.triggered.connect(_word_integrity)  # type: ignore[arg-type]
+        menu.addAction(act_word)
 
         if parent.id != ROOT_NODE_ID:
             is_recycle_root = ctx.vfs.is_recycle_bin_root_folder(parent.id)
@@ -744,5 +812,6 @@ def build_default_action_registry() -> ActionRegistry:
     reg.register(ExportDocxPdfProvider())
     reg.register(MergeDocxProvider())
     reg.register(MergePdfProvider())
+    reg.register(MultiFileLocalActionsProvider())
     reg.register(PythonFileActionProvider())
     return reg

@@ -664,6 +664,7 @@ class VfsTreeModel(QAbstractItemModel):
                 name=node.name,
                 kind=node.kind.value,
                 mime_type=node.mime_type,
+                extra=dict(node.extra),
             )
         if role == Qt.ItemDataRole.ToolTipRole:
             return None
