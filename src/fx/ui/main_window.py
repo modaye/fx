@@ -1211,6 +1211,8 @@ class MainWindow(QMainWindow):
             w = self._tabs.widget(i)
             if w is not None and w.property("fx_tab_key") == key:
                 self._tabs.setCurrentIndex(i)
+                if isinstance(w, FolderBrowseTab):
+                    w.refresh_listing()
                 return
         tab = FolderBrowseTab(
             folder_id,

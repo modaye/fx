@@ -83,9 +83,17 @@ class _FolderTableModel(QAbstractTableModel):
         self._rows: list[NodeDTO] = []
         self._reload()
 
-    def set_folder_id(self, folder_id: str) -> None:
+    def set_folder_id(self, folder_id: str, *, reset_name_filter: bool = False) -> None:
+        """
+        切换当前列出的目录并重载子项。
+
+        ``reset_name_filter``：为 True 时清空名称筛选（在浏览路径变化时应为 True，避免沿用
+        上级目录的筛选子串）；仅 VFS 刷新且目录未变时应为 False。
+        """
         self.beginResetModel()
         self._folder_id = folder_id
+        if reset_name_filter:
+            self._filter_lower = ""
         self._reload()
         self.endResetModel()
 
@@ -171,6 +179,7 @@ class FolderBrowseTab(QWidget):
 
     顶栏为单行：「上一级」、可横向滚动的路径面包屑（``›`` 分隔）、右侧固定宽度名称筛选框，
     布局与视觉参考 py-tplx ``FolderViewTab``，避免搜索框占满整行。
+    切换当前浏览的文件夹时会清空名称筛选，避免沿用上级的关键字导致子目录「似乎缺项」。
 
     ``navigated`` 在目录切换时发出，供主窗口更新 Tab 标题与 ``fx_tab_key``。
 
@@ -349,7 +358,12 @@ class FolderBrowseTab(QWidget):
         self._up_btn.setEnabled(not at_root)
 
     def _navigate_to(self, folder_id: str) -> None:
-        self._model.set_folder_id(folder_id)
+        changed = folder_id != self._model.folder_id
+        if changed:
+            self._filter_edit.blockSignals(True)
+            self._filter_edit.clear()
+            self._filter_edit.blockSignals(False)
+        self._model.set_folder_id(folder_id, reset_name_filter=changed)
         self._rebuild_crumbs_after_model_change()
 
     def _rebuild_crumbs_after_model_change(self) -> None:
@@ -361,7 +375,10 @@ class FolderBrowseTab(QWidget):
         if n is None or n.parent_id is None:
             return
         pid = n.parent_id
-        self._model.set_folder_id(pid)
+        self._filter_edit.blockSignals(True)
+        self._filter_edit.clear()
+        self._filter_edit.blockSignals(False)
+        self._model.set_folder_id(pid, reset_name_filter=True)
         self._rebuild_crumbs_after_model_change()
 
     def _on_row_clicked(self, index: QModelIndex) -> None:
@@ -382,7 +399,10 @@ class FolderBrowseTab(QWidget):
         if node.is_folder:
             if extended_select:
                 return
-            self._model.set_folder_id(node.id)
+            self._filter_edit.blockSignals(True)
+            self._filter_edit.clear()
+            self._filter_edit.blockSignals(False)
+            self._model.set_folder_id(node.id, reset_name_filter=True)
             self._rebuild_crumbs_after_model_change()
             return
         if extended_select:
