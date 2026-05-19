@@ -3,7 +3,8 @@
 
 对**已登记**的少量临时路径采用固定间隔的 mtime 轮询（Windows 下对整个 %TEMP% 做
 watchfiles 递归监视易丢事件或路径大小写不一致导致过滤失败）。轮询间隔约 0.45s，
-仅统计登记集合，开销可忽略。
+仅统计登记集合，开销可忽略。临时文件名须以 ``fx_open_``、``fx_docx_``、``fx_xlsx_open_``
+等约定前缀开头才会被登记（见 ``_REGISTERED_TEMP_PREFIXES``）。
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ _REGISTERED_TEMP_PREFIXES: tuple[str, ...] = (
     "fx_docact_",
     "fx_layer_double_",
     "fx_docx2pdf_",
+    "fx_xlsx_open_",
 )
 
 

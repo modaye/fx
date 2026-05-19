@@ -722,8 +722,8 @@ class SpreadsheetTab(QWidget):
             QMessageBox.information(self, "批量生成", text)
         elif result.errors:
             detail = "\n".join(f"数据行 {i + 1}: {err}" for i, err in result.errors[:12])
-            more = "\n…" if len(result.errors) > 12 else ""
-            QMessageBox.warning(self, "批量生成", f"{text}\n\n{detail}{more}")
+            # more = "\n…" if len(result.errors) > 12 else ""
+            QMessageBox.warning(self, "批量生成", f"{text}\n\n{detail}")
         elif result.success == 0 and result.skipped == 0:
             QMessageBox.warning(self, "批量生成", "未生成任何文件，请检查模板列与勾选行。")
         else:
