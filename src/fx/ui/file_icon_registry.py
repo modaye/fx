@@ -68,8 +68,14 @@ class FileIconRegistry:
         kind: str,
         mime_type: str | None,
         extra: dict[str, Any] | None = None,
+        allow_system_icon: bool = True,
     ) -> QIcon:
-        """``kind`` 为 ``folder`` / ``file``（与 ``NodeKind`` 值一致）；``extra`` 可含损坏标记等。"""
+        """
+        ``kind`` 为 ``folder`` / ``file``（与 ``NodeKind`` 值一致）；``extra`` 可含损坏标记等。
+
+        ``allow_system_icon=False`` 时跳过 ``QFileIconProvider``（Windows 上对未注册扩展名极慢），
+        目录树应使用内置/注册 SVG + 通用文件图标。
+        """
         if kind == "folder":
             return self._folder_icon
 
@@ -99,11 +105,12 @@ class FileIconRegistry:
             self._resolved_icons[cache_key] = registered
             return registered
 
-        # 与 OS 关联的类型图标（Windows / macOS 对虚拟名仍常能解析）
-        sys_icon = self._provider.icon(QFileInfo(name))
-        if not sys_icon.isNull():
-            self._resolved_icons[cache_key] = sys_icon
-            return sys_icon
+        if allow_system_icon:
+            # 与 OS 关联的类型图标（Windows 上对未注册扩展名可能极慢，树视图应关闭）
+            sys_icon = self._provider.icon(QFileInfo(name))
+            if not sys_icon.isNull():
+                self._resolved_icons[cache_key] = sys_icon
+                return sys_icon
 
         fallback = self.generic_file_icon()
         self._resolved_icons[cache_key] = fallback

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from PySide6.QtCore import QAbstractItemModel, QByteArray, QMimeData, QModelIndex, QObject, Qt, QTimer
 
 from fx.domain.dtos import NodeDTO
-from fx.services.excel_metadata import is_workbook_node, visible_sheet_names
+from fx.domain.types import NodeKind
+from fx.services.excel_metadata import is_workbook_filename, is_workbook_node, visible_sheet_names
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.builtin_actions import normalize_delete_targets
 from fx.ui.sidebar_tree_debug import sidebar_tree_debug_enabled
@@ -33,6 +35,17 @@ class _NodeIndexPayload(QObject):
     def __init__(self, node_id: str, model: QAbstractItemModel) -> None:
         super().__init__(model)
         self.node_id = node_id
+
+
+@dataclass(frozen=True, slots=True)
+class _TreeNodeMeta:
+    """目录树行展示用元数据；在加载父级子列表时一次性写入，避免 ``data``/``hasChildren`` 逐行 ``vfs.get``。"""
+
+    name: str
+    kind: str
+    mime_type: str | None
+    extra: dict[str, Any]
+    parent_id: str | None
 
 
 class _ExcelSheetPayload(QObject):
@@ -66,6 +79,9 @@ class VfsTreeModel(QAbstractItemModel):
         self._vfs = vfs
         self._root_id = vfs.root_id()
         self._cache: dict[str, list[str]] = {}
+        self._row_index: dict[str, dict[str, int]] = {}
+        self._meta: dict[str, _TreeNodeMeta] = {}
+        self._child_count_hint: dict[str, int] = {}
         self._payloads: dict[str, _NodeIndexPayload] = {}
         self._excel_sheet_cache: dict[str, list[str]] = {}
         self._sheet_payloads: dict[tuple[str, str], _ExcelSheetPayload] = {}
@@ -142,8 +158,14 @@ class VfsTreeModel(QAbstractItemModel):
         self._excel_sheet_cache.clear()
         self._vfs = vfs
         self._root_id = vfs.root_id()
-        self._cache.clear()
+        self._clear_tree_structure_caches()
         self.endResetModel()
+
+    def _clear_tree_structure_caches(self) -> None:
+        self._cache.clear()
+        self._row_index.clear()
+        self._meta.clear()
+        self._child_count_hint.clear()
 
     def set_workspace_header_caption(self, caption: str) -> None:
         """
@@ -164,7 +186,7 @@ class VfsTreeModel(QAbstractItemModel):
         self._clear_index_payloads()
         self._clear_sheet_payloads()
         self._excel_sheet_cache.clear()
-        self._cache.clear()
+        self._clear_tree_structure_caches()
         self.endResetModel()
 
     # -- 路径与父索引 --
@@ -192,10 +214,8 @@ class VfsTreeModel(QAbstractItemModel):
         idx = QModelIndex()
         for nid in path:
             pid = self._root_id if not idx.isValid() else self._ptr_to_id(idx.internalPointer())
-            kids = self._folder_child_vfs_ids(pid)
-            try:
-                row = kids.index(nid)
-            except ValueError:
+            row = self._child_row_in_parent(pid, nid)
+            if row is None:
                 return QModelIndex()
             idx = self.index(row, 0, idx)
         return idx
@@ -209,10 +229,8 @@ class VfsTreeModel(QAbstractItemModel):
         idx = QModelIndex()
         for nid in path:
             pid = self._root_id if not idx.isValid() else self._ptr_to_id(idx.internalPointer())
-            kids = self._folder_child_vfs_ids(pid)
-            try:
-                row = kids.index(nid)
-            except ValueError:
+            row = self._child_row_in_parent(pid, nid)
+            if row is None:
                 return QModelIndex()
             idx = self.index(row, 0, idx)
         return idx
@@ -223,20 +241,83 @@ class VfsTreeModel(QAbstractItemModel):
 
     # -- 缓存 --
 
-    def _vfs_ordered_children(self, parent_id: str) -> list[str]:
-        """与 ``VirtualFsService.ordered_child_ids`` 一致；不读写 ``_cache``。"""
-        return self._vfs.ordered_child_ids(parent_id)
+    @staticmethod
+    def _meta_from_dto(node: NodeDTO) -> _TreeNodeMeta:
+        return _TreeNodeMeta(
+            name=node.name,
+            kind=node.kind.value,
+            mime_type=node.mime_type,
+            extra=dict(node.extra),
+            parent_id=node.parent_id,
+        )
+
+    def _meta_for(self, node_id: str) -> _TreeNodeMeta | None:
+        hit = self._meta.get(node_id)
+        if hit is not None:
+            return hit
+        node = self._vfs.get(node_id)
+        if node is None:
+            return None
+        hit = self._meta_from_dto(node)
+        self._meta[node_id] = hit
+        return hit
+
+    def _child_row_in_parent(self, parent_id: str, child_id: str) -> int | None:
+        by_id = self._row_index.get(parent_id)
+        if by_id is not None:
+            row = by_id.get(child_id)
+            if row is not None:
+                return row
+        kids = self._folder_child_vfs_ids(parent_id)
+        by_id = self._row_index.get(parent_id)
+        if by_id is None:
+            return None
+        return by_id.get(child_id)
+
+    def _assign_parent_children_ids(self, parent_id: str, kids: list[str]) -> None:
+        self._cache[parent_id] = kids
+        self._row_index[parent_id] = {nid: i for i, nid in enumerate(kids)}
+
+    def _apply_loaded_children(
+        self,
+        parent_id: str,
+        nodes: list[NodeDTO],
+    ) -> list[str]:
+        kids = [n.id for n in nodes]
+        self._assign_parent_children_ids(parent_id, kids)
+        folder_ids: list[str] = []
+        for n in nodes:
+            self._meta[n.id] = self._meta_from_dto(n)
+            if n.is_folder:
+                folder_ids.append(n.id)
+        if folder_ids:
+            counts = self._vfs.child_counts_for_parents(folder_ids)
+            for fid in folder_ids:
+                self._child_count_hint[fid] = counts.get(fid, 0)
+        return kids
 
     def _folder_child_vfs_ids(self, parent_id: str) -> list[str]:
         """某父节点在 VFS 中的真实子节点 id 列表（不含 Excel 虚拟 sheet）。"""
-        if parent_id not in self._cache:
-            self._cache[parent_id] = self._vfs_ordered_children(parent_id)
-        return self._cache[parent_id]
+        cached = self._cache.get(parent_id)
+        if cached is not None:
+            return cached
+        nodes = self._vfs.list_children_ordered(parent_id)
+        return self._apply_loaded_children(parent_id, nodes)
 
     def _sync_cache_for_parent(self, parent_id: str) -> list[str]:
-        kids = self._vfs_ordered_children(parent_id)
-        self._cache[parent_id] = kids
-        return kids
+        nodes = self._vfs.list_children_ordered(parent_id)
+        return self._apply_loaded_children(parent_id, nodes)
+
+    def _folder_has_child_rows(self, folder_id: str) -> bool:
+        cached = self._cache.get(folder_id)
+        if cached is not None:
+            return len(cached) > 0
+        hint = self._child_count_hint.get(folder_id)
+        if hint is not None:
+            return hint > 0
+        has = self._vfs.folder_has_children(folder_id)
+        self._child_count_hint[folder_id] = 1 if has else 0
+        return has
 
     def _excel_visible_sheet_rows(self, workbook_id: str) -> list[str]:
         if workbook_id in self._excel_sheet_cache:
@@ -257,6 +338,9 @@ class VfsTreeModel(QAbstractItemModel):
         """从子列表缓存中移除子树各节点，避免已删父 id 仍命中旧缓存。"""
         for nid in subtree_ids:
             self._cache.pop(nid, None)
+            self._row_index.pop(nid, None)
+            self._meta.pop(nid, None)
+            self._child_count_hint.pop(nid, None)
             self._excel_sheet_cache.pop(nid, None)
 
     def _cached_subtree_ids(self, root_id: str) -> frozenset[str]:
@@ -315,6 +399,9 @@ class VfsTreeModel(QAbstractItemModel):
             QTimer.singleShot(0, lambda m=self, s=st: m._detach_subtree_payloads_after_structure_change(s))
         else:
             self._cache.pop(node_id, None)
+            self._row_index.pop(node_id, None)
+            self._meta.pop(node_id, None)
+            self._child_count_hint.pop(node_id, None)
             self._excel_sheet_cache.pop(node_id, None)
 
     def notify_folder_children_resync(self, parent_id: str) -> None:
@@ -329,7 +416,7 @@ class VfsTreeModel(QAbstractItemModel):
             self.invalidate_and_reset()
             return
 
-        new_kids = self._vfs_ordered_children(parent_id)
+        new_kids = [n.id for n in self._vfs.list_children_ordered(parent_id)]
 
         old_kids = self._cache.get(parent_id)
         if old_kids == new_kids:
@@ -339,7 +426,8 @@ class VfsTreeModel(QAbstractItemModel):
         new_n = len(new_kids)
 
         if old_kids is None:
-            self._cache[parent_id] = new_kids
+            nodes = self._vfs.list_children_ordered(parent_id)
+            self._apply_loaded_children(parent_id, nodes)
             for nid in new_kids:
                 self._payload_for(nid)
             if new_n > 0:
@@ -355,14 +443,16 @@ class VfsTreeModel(QAbstractItemModel):
 
         if old_n > 0:
             self.beginRemoveRows(pq, 0, old_n - 1)
-            self._cache[parent_id] = []
+            self._cache.pop(parent_id, None)
+            self._row_index.pop(parent_id, None)
             self.endRemoveRows()
 
         for st in removed_subtrees:
             self._purge_subtree_cache_keys_only(st)
             QTimer.singleShot(0, lambda m=self, s=st: m._detach_subtree_payloads_after_structure_change(s))
 
-        self._cache[parent_id] = new_kids
+        nodes = self._vfs.list_children_ordered(parent_id)
+        self._apply_loaded_children(parent_id, nodes)
         for nid in new_kids:
             self._payload_for(nid)
         if new_n > 0:
@@ -379,14 +469,20 @@ class VfsTreeModel(QAbstractItemModel):
         old = self._cache.get(parent_id)
         expected_before = kids_after[:row] + kids_after[row + 1 :]
         if old is None:
-            self._cache[parent_id] = kids_after
+            nodes = self._vfs.list_children_ordered(parent_id)
+            self._apply_loaded_children(parent_id, nodes)
             self._payload_for(child_id)
             return
         if old != expected_before:
             self.notify_folder_children_resync(parent_id)
             return
         self.beginInsertRows(pq, row, row)
-        self._cache[parent_id] = kids_after
+        self._assign_parent_children_ids(parent_id, kids_after)
+        node = self._vfs.get(child_id)
+        if node is not None:
+            self._meta[child_id] = self._meta_from_dto(node)
+            if node.is_folder:
+                self._child_count_hint.pop(child_id, None)
         self._payload_for(child_id)
         self.endInsertRows()
 
@@ -453,7 +549,7 @@ class VfsTreeModel(QAbstractItemModel):
             return
 
         expected_after = kids_before[:row] + kids_before[row + 1 :]
-        vfs_after = self._vfs_ordered_children(parent_id)
+        vfs_after = [n.id for n in self._vfs.list_children_ordered(parent_id)]
         if expected_after != vfs_after:
             logger.warning(
                 "notify_node_removed: 切片子列表与 VFS 不一致 parent_id={} expected={} vfs={}，执行 invalidate_and_reset",
@@ -472,12 +568,13 @@ class VfsTreeModel(QAbstractItemModel):
             len(subtree_ids),
         )
         self.beginRemoveRows(pq, row, row)
-        self._cache[parent_id] = expected_after
+        self._assign_parent_children_ids(parent_id, expected_after)
         self._purge_subtree_cache_keys_only(subtree_ids)
         self.endRemoveRows()
 
     def notify_node_renamed(self, node_id: str) -> None:
         """节点重命名后刷新显示与图标（扩展名/MIME 可能变）。"""
+        self._meta.pop(node_id, None)
         self._excel_sheet_cache.pop(node_id, None)
         rm_keys = [k for k in self._sheet_payloads if k[0] == node_id]
         for k in rm_keys:
@@ -553,12 +650,12 @@ class VfsTreeModel(QAbstractItemModel):
         if not isinstance(ptr, _NodeIndexPayload):
             return QModelIndex()
         nid = ptr.node_id
-        node = self._vfs.get(nid)
-        if node is None:
+        meta = self._meta_for(nid)
+        if meta is None:
             return QModelIndex()
-        if node.is_folder:
+        if meta.kind == NodeKind.FOLDER.value:
             return self._index_under_folder(nid, row)
-        if is_workbook_node(node):
+        if meta.kind == NodeKind.FILE.value and is_workbook_filename(meta.name):
             return self._index_under_workbook(nid, row)
         return QModelIndex()
 
@@ -571,20 +668,18 @@ class VfsTreeModel(QAbstractItemModel):
         if not isinstance(ptr, _NodeIndexPayload):
             return QModelIndex()
         nid = ptr.node_id
-        node = self._vfs.get(nid)
-        if node is None or node.parent_id is None:
+        meta = self._meta_for(nid)
+        if meta is None or meta.parent_id is None:
             return QModelIndex()
-        if node.parent_id == self._root_id:
+        if meta.parent_id == self._root_id:
             return QModelIndex()
-        parent_id = node.parent_id
-        pnode = self._vfs.get(parent_id)
-        if pnode is None or pnode.parent_id is None:
+        parent_id = meta.parent_id
+        pmeta = self._meta_for(parent_id)
+        if pmeta is None or pmeta.parent_id is None:
             return QModelIndex()
-        grand_id = pnode.parent_id
-        kids = self._folder_child_vfs_ids(grand_id)
-        try:
-            row = kids.index(parent_id)
-        except ValueError:
+        grand_id = pmeta.parent_id
+        row = self._child_row_in_parent(grand_id, parent_id)
+        if row is None:
             return QModelIndex()
         return self.createIndex(row, 0, self._payload_for(parent_id))
 
@@ -599,12 +694,12 @@ class VfsTreeModel(QAbstractItemModel):
         if not isinstance(ptr, _NodeIndexPayload):
             return 0
         nid = ptr.node_id
-        node = self._vfs.get(nid)
-        if node is None:
+        meta = self._meta_for(nid)
+        if meta is None:
             return 0
-        if node.is_folder:
+        if meta.kind == NodeKind.FOLDER.value:
             return len(self._folder_child_vfs_ids(nid))
-        if is_workbook_node(node):
+        if meta.kind == NodeKind.FILE.value and is_workbook_filename(meta.name):
             return len(self._excel_visible_sheet_rows(nid))
         return 0
 
@@ -612,7 +707,8 @@ class VfsTreeModel(QAbstractItemModel):
         """
         自定义子节点判断，避免 Qt 在「是否显示展开箭头」时对 Excel 工作簿反复 ``rowCount → openpyxl``。
 
-        文件夹仍走子 id 缓存；工作簿在**未展开**前不读 xlsx 字节，展开后再由 ``rowCount`` 懒解析并缓存。
+        文件夹用子节点计数缓存/批量预取，**不**为每个子文件夹单独 ``list_children``；
+        工作簿在**未展开**前不读 xlsx 字节，展开后再由 ``rowCount`` 懒解析并缓存。
         """
         if parent.column() > 0:
             return False
@@ -624,12 +720,12 @@ class VfsTreeModel(QAbstractItemModel):
         if not isinstance(ptr, _NodeIndexPayload):
             return False
         nid = ptr.node_id
-        node = self._vfs.get(nid)
-        if node is None:
+        meta = self._meta_for(nid)
+        if meta is None:
             return False
-        if node.is_folder:
-            return len(self._folder_child_vfs_ids(nid)) > 0
-        if is_workbook_node(node):
+        if meta.kind == NodeKind.FOLDER.value:
+            return self._folder_has_child_rows(nid)
+        if meta.kind == NodeKind.FILE.value and is_workbook_filename(meta.name):
             return True
         return False
 
@@ -654,17 +750,18 @@ class VfsTreeModel(QAbstractItemModel):
             return None
         if not isinstance(ptr, _NodeIndexPayload):
             return None
-        node = self._vfs.get(ptr.node_id)
-        if node is None:
+        meta = self._meta_for(ptr.node_id)
+        if meta is None:
             return None
         if role == Qt.ItemDataRole.DisplayRole:
-            return node.name
+            return meta.name
         if role == Qt.ItemDataRole.DecorationRole:
             return self._icons.icon_for_node(
-                name=node.name,
-                kind=node.kind.value,
-                mime_type=node.mime_type,
-                extra=dict(node.extra),
+                name=meta.name,
+                kind=meta.kind,
+                mime_type=meta.mime_type,
+                extra=meta.extra,
+                allow_system_icon=False,
             )
         if role == Qt.ItemDataRole.ToolTipRole:
             return None
@@ -997,9 +1094,9 @@ class VfsTreeModel(QAbstractItemModel):
         用 ``beginRemoveRows`` + ``beginInsertRows`` 通知变更，避免 ``beginMoveRows``/``endMoveRows``
         与 Qt 坐标系不一致导致的 ``Invalid index``。
         """
-        self._cache[old_parent_id] = list(snapshot_old_parent_kids)
+        self._assign_parent_children_ids(old_parent_id, list(snapshot_old_parent_kids))
         if new_parent_id != old_parent_id:
-            self._cache[new_parent_id] = list(snapshot_new_parent_kids_before)
+            self._assign_parent_children_ids(new_parent_id, list(snapshot_new_parent_kids_before))
 
         old_pq = self._parent_qmodel_index(old_parent_id)
         new_pq = self._parent_qmodel_index(new_parent_id)
@@ -1013,7 +1110,7 @@ class VfsTreeModel(QAbstractItemModel):
                 snapshot_old_parent_kids[:old_row]
                 + snapshot_old_parent_kids[old_row + 1 :]
             )
-            self._cache[old_parent_id] = mid
+            self._assign_parent_children_ids(old_parent_id, mid)
             self.endRemoveRows()
 
             insert_pos = new_row
@@ -1028,11 +1125,11 @@ class VfsTreeModel(QAbstractItemModel):
             snapshot_old_parent_kids[:old_row]
             + snapshot_old_parent_kids[old_row + 1 :]
         )
-        self._cache[old_parent_id] = mid_old
+        self._assign_parent_children_ids(old_parent_id, mid_old)
         self.endRemoveRows()
 
         before_new = [x for x in snapshot_new_parent_kids_before if x != src_id]
-        self._cache[new_parent_id] = before_new
+        self._assign_parent_children_ids(new_parent_id, before_new)
         self.beginInsertRows(new_pq, new_row, new_row)
         self._sync_cache_for_parent(new_parent_id)
         self._payload_for(src_id)

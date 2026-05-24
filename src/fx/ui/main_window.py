@@ -197,7 +197,7 @@ class MainWindow(QMainWindow):
         self._tree.setIconSize(QSize(20, 20))
         self._tree.setAlternatingRowColors(True)
         self._tree.setUniformRowHeights(True)
-        self._tree.setAnimated(True)
+        self._tree.setAnimated(False)
         self._tree.setIndentation(16)
         self._tree.setExpandsOnDoubleClick(False)
         self._tree.setMinimumWidth(260)

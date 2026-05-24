@@ -54,6 +54,25 @@ class VirtualFsService:
     def list_children(self, parent_id: str | None) -> list[NodeDTO]:
         return self._repo.list_children(parent_id)
 
+    def list_children_ordered(self, parent_id: str) -> list[NodeDTO]:
+        """
+        与目录树展示一致的直接子节点列表（含根下回收站置末规则）。
+
+        单次查询；树模型加载子行时应优先调用本方法，避免 ``list_children`` + ``ordered_child_ids`` 重复查库。
+        """
+        kids = self.list_children(parent_id)
+        if parent_id != ROOT_NODE_ID:
+            return kids
+        b = self.find_recycle_bin_folder()
+        if b is None:
+            return kids
+        ids = [n.id for n in kids]
+        if b.id not in ids or ids[-1] == b.id:
+            return kids
+        rest = [n for n in kids if n.id != b.id]
+        bin_node = next(n for n in kids if n.id == b.id)
+        return rest + [bin_node]
+
     def ordered_child_ids(self, parent_id: str) -> list[str]:
         """
         与目录树模型一致的直接子节点 id 顺序。
@@ -61,12 +80,15 @@ class VirtualFsService:
         根目录下若存在系统「回收站」文件夹且尚未排在末尾，则移至末尾；
         与 :meth:`fx.ui.tree_model.VfsTreeModel` 内缓存规则一致，供删除/移动等计算行号使用。
         """
-        kids = [n.id for n in self.list_children(parent_id)]
-        if parent_id == ROOT_NODE_ID:
-            b = self.find_recycle_bin_folder()
-            if b is not None and b.id in kids and kids[-1] != b.id:
-                kids = [x for x in kids if x != b.id] + [b.id]
-        return kids
+        return [n.id for n in self.list_children_ordered(parent_id)]
+
+    def folder_has_children(self, parent_id: str) -> bool:
+        """父文件夹是否含直接子节点（轻量查询）。"""
+        return self._repo.folder_has_children(parent_id)
+
+    def child_counts_for_parents(self, parent_ids: list[str]) -> dict[str, int]:
+        """各父 id 的直接子节点个数（树展开时批量预取子文件夹是否有箭头）。"""
+        return self._repo.child_counts_for_parents(parent_ids)
 
     def root_id(self) -> str:
         return ROOT_NODE_ID

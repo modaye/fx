@@ -301,3 +301,41 @@ class TestVfsTreeModelWorkbookLazy:
         finally:
             session.close()
             engine.dispose()
+
+
+class TestVfsTreeModelExpandPerformance:
+    """展开含多个子文件夹的目录时，``hasChildren`` 不应对每个子文件夹单独 ``list_children``。"""
+
+    def test_has_children_on_subfolders_uses_batch_counts(self, qapp, tmp_path: Path) -> None:  # noqa: ARG001
+        root = tmp_path / "ws_batch"
+        root.mkdir()
+        (root / "data").mkdir()
+        init_catalog_db(root)
+        engine = catalog_engine(root)
+        session = Session(engine)
+        try:
+            vfs = VirtualFsService(session, StoragePort(root))
+            parent = vfs.create_folder(ROOT_NODE_ID, "parent")
+            for i in range(12):
+                sub = vfs.create_folder(parent.id, f"sub{i}")
+                vfs.create_file(sub.id, f"f{i}.txt", b"x")
+            model = VfsTreeModel(vfs, FileIconRegistry(), None)
+            parent_idx = model.index(0, 0, QModelIndex())
+            assert model.node_id_from_index(parent_idx) == parent.id
+            _ = model.rowCount(parent_idx)
+            list_calls = 0
+            orig = vfs.list_children
+
+            def counting_list_children(pid: str | None) -> list:
+                nonlocal list_calls
+                list_calls += 1
+                return orig(pid)
+
+            vfs.list_children = counting_list_children  # type: ignore[method-assign]
+            for r in range(model.rowCount(parent_idx)):
+                child_idx = model.index(r, 0, parent_idx)
+                assert model.hasChildren(child_idx) is True
+            assert list_calls == 0
+        finally:
+            session.close()
+            engine.dispose()
