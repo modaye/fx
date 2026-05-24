@@ -58,9 +58,11 @@ _SPREADSHEET_COLUMN_KEY = "spreadsheet_column_config"
 _SPREADSHEET_COLUMN_SHEETS_KEY = "sheets"
 
 _MAX_COLUMNS_FOR_AUTO_RESIZE = 64
-# 列数不超过上面常量时，才考虑加载后自动按内容估列宽（仍受下面单元格上限约束）。
+# 列数不超过上面常量时，才考虑按内容估列宽（仍受下面单元格上限约束）。
 _MAX_CELLS_FOR_COLUMN_AUTOSIZE = 4096
-# 列×行上限：短时启用表头 ResizeToContents 仍可能触发布局测量，大表跳过仅用 Interactive。
+# 列×行上限：对单列短时 ``ResizeToContents`` 仍可能触发布局测量，大表跳过。
+_DEFAULT_AUTOFIT_COLUMN_COUNT = 5
+_SPREADSHEET_AUTOFIT_COLUMNS_KEY = "autofit_columns"
 
 
 def _auto_column_width_heuristic_ok(col_count: int, row_count: int) -> bool:
@@ -178,6 +180,7 @@ class SpreadsheetTab(QWidget):
         self._raw: bytes = b""
         self._file_format = ""
         self._visible_columns: set[str] = set()
+        self._autofit_columns: set[str] = set()
         self._template_column: str | None = None
         self._output_column: str | None = None
         self._batch_worker: BatchDocxGenerationWorker | None = None
@@ -485,24 +488,38 @@ class SpreadsheetTab(QWidget):
             return
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
 
+    def _default_autofit_column_names(self, columns: list[str], visible: list[str] | None = None) -> list[str]:
+        """无保存配置时：默认前若干列（在可见列范围内）按内容自适应。"""
+        vis = [str(c) for c in (visible if visible is not None else columns)]
+        return vis[:_DEFAULT_AUTOFIT_COLUMN_COUNT]
+
     def _apply_horizontal_header_resize_policy(self) -> None:
         """
-        小表：表头一次性 ``ResizeToContents`` 做初调列宽，再延迟切回 ``Interactive``（可拖拽）。
+        仅对「列宽自适应」勾选的列短时 ``ResizeToContents``，再切回 ``Interactive``（可拖拽）。
 
-        不使用 ``resizeColumnsToContents()``（对大量单元格性能很差）。大表直接 ``Interactive``。
+        不对整表统一自适应，避免大表加载卡顿；未勾选列保持可手动拖拽列宽。
         """
         hdr = self._table.horizontalHeader()
         hdr.setStretchLastSection(False)
-        n_col = self._model.columnCount()
+        all_columns = [str(c) for c in self._model.dataframe.columns]
         n_row = self._proxy.rowCount()
-        if n_col <= 0:
+        if not all_columns:
             hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
             return
-        if _auto_column_width_heuristic_ok(n_col, n_row):
-            hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+
+        any_autofit = False
+        for index, col_name in enumerate(all_columns):
+            if self._table.isColumnHidden(index):
+                hdr.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
+                continue
+            if col_name in self._autofit_columns and _auto_column_width_heuristic_ok(1, n_row):
+                hdr.setSectionResizeMode(index, QHeaderView.ResizeMode.ResizeToContents)
+                any_autofit = True
+            else:
+                hdr.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
+
+        if any_autofit:
             self._schedule_horizontal_header_switch_to_interactive()
-        else:
-            hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
 
     def _refresh_table_view_after_load(self) -> None:
         self._header_interactive_switch_seq += 1
@@ -555,11 +572,19 @@ class SpreadsheetTab(QWidget):
         cols = [str(c) for c in self._model.dataframe.columns]
         cfg = self._column_config_for_current_sheet(raw_cfg, cols)
         if cfg is None:
-            self._apply_column_config(cols)
+            visible = cols
+            autofit = self._default_autofit_column_names(cols, visible)
+            self._apply_column_config(visible, autofit)
             return
         v = cfg.get("visible_columns")
         visible = [str(x) for x in v] if isinstance(v, list) else cols
-        self._apply_column_config(visible)
+        raw_af = cfg.get(_SPREADSHEET_AUTOFIT_COLUMNS_KEY)
+        if isinstance(raw_af, list):
+            col_set = set(cols)
+            autofit = [str(x) for x in raw_af if str(x) in col_set and str(x) in visible]
+        else:
+            autofit = self._default_autofit_column_names(cols, visible)
+        self._apply_column_config(visible, autofit)
 
     def _column_config_for_current_sheet(self, raw_cfg: object, cols: list[str]) -> dict | None:
         if not isinstance(raw_cfg, dict):
@@ -582,10 +607,18 @@ class SpreadsheetTab(QWidget):
         if isinstance(values, list) and any(str(v) in col_set for v in values):
             return True
         values = cfg.get("editable_columns")
+        if isinstance(values, list) and any(str(v) in col_set for v in values):
+            return True
+        values = cfg.get(_SPREADSHEET_AUTOFIT_COLUMNS_KEY)
         return isinstance(values, list) and any(str(v) in col_set for v in values)
 
-    def _save_column_config_patch(self, visible_columns: list[str]) -> None:
-        cfg = {"visible_columns": list(visible_columns)}
+    def _save_column_config_patch(self, visible_columns: list[str], autofit_columns: list[str]) -> None:
+        vis_set = set(visible_columns)
+        af = [str(c) for c in autofit_columns if str(c) in vis_set]
+        cfg = {
+            "visible_columns": list(visible_columns),
+            _SPREADSHEET_AUTOFIT_COLUMNS_KEY: af,
+        }
         if self._file_format in {".xlsx", ".xlsm"}:
             node = self._vfs.get(self._node_id)
             raw = node.extra.get(_SPREADSHEET_COLUMN_KEY) if node is not None else None
@@ -669,12 +702,22 @@ class SpreadsheetTab(QWidget):
             return
         columns = list(self._model.dataframe.columns)
         visible = self._current_dialog_visible_columns(columns)
+        autofit = self._current_dialog_autofit_columns(columns, visible)
 
-        dialog = ColumnConfigDialog(columns, list(visible), None, self, visible_only=True)
+        dialog = ColumnConfigDialog(
+            columns,
+            list(visible),
+            None,
+            self,
+            visible_only=True,
+            enable_autofit=True,
+            autofit_columns=autofit,
+        )
         if dialog.exec():
             vis = dialog.visible_columns
-            self._save_column_config_patch(vis)
-            self._apply_column_config(vis)
+            af = dialog.autofit_columns
+            self._save_column_config_patch(vis, af)
+            self._apply_column_config(vis, af)
             self._emit_status("列配置已保存", 2000)
 
     def _workspace_root_from_host(self) -> Path | None:
@@ -896,13 +939,23 @@ class SpreadsheetTab(QWidget):
         self._update_corner_toggle_geometry()
         self._update_status()
 
-    def _apply_column_config(self, visible_columns: list[str]) -> None:
+    def _apply_column_config(
+        self,
+        visible_columns: list[str],
+        autofit_columns: list[str] | None = None,
+    ) -> None:
         all_columns = [str(c) for c in self._model.dataframe.columns]
         all_set = set(all_columns)
         visible_set = {str(c) for c in visible_columns if str(c) in all_set}
         if not visible_set and all_columns:
             visible_set = set(all_columns)
         self._visible_columns = visible_set
+        if autofit_columns is not None:
+            self._autofit_columns = {
+                str(c) for c in autofit_columns if str(c) in visible_set
+            }
+        elif not self._autofit_columns:
+            self._autofit_columns = set(self._default_autofit_column_names(all_columns, list(visible_set)))
         hidden_columns: list[str] = []
         self._table.setUpdatesEnabled(False)
         try:
@@ -921,6 +974,11 @@ class SpreadsheetTab(QWidget):
         if not self._visible_columns:
             return [str(c) for c in columns]
         return [str(c) for c in columns if str(c) in self._visible_columns]
+
+    def _current_dialog_autofit_columns(self, columns: list[str], visible: list[str]) -> list[str]:
+        if self._autofit_columns:
+            return [str(c) for c in columns if str(c) in self._autofit_columns]
+        return self._default_autofit_column_names(columns, visible)
 
     def prepare_destroy(self) -> None:
         """在 ``removeTab``/``deleteLater`` 前释放加载线程（``closeEvent`` 在 deleteLater 路径可能不调）。"""

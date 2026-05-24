@@ -1,4 +1,4 @@
-"""列显示与可编辑权限配置对话框。"""
+"""列显示、列宽自适应与可编辑权限配置对话框。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QLineEdit,
     QPushButton,
     QTableWidget,
@@ -19,12 +20,12 @@ from PySide6.QtWidgets import (
 
 class ColumnConfigDialog(QDialog):
     """
-    勾选「可显示」「可编辑」列；支持按关键字过滤列名。
+    勾选「可显示」「可编辑」「列宽自适应」列；支持按关键字过滤列名。
 
-    确定后通过 ``visible_columns`` / ``editable_columns`` 读取结果。
+    确定后通过 ``visible_columns`` / ``editable_columns`` / ``autofit_columns`` 读取结果。
 
-    若 ``visible_only=True``（表格只读预览场景），仅配置「可显示」列，不再提供「可编辑」列；
-    此时 ``editable_columns`` 与 ``visible_columns`` 相同，便于兼容旧调用方。
+    ``visible_only=True`` 时仅配置「可显示」与（可选）「列宽自适应」；
+    ``editable_columns`` 与 ``visible_columns`` 相同。
     """
 
     def __init__(
@@ -35,16 +36,28 @@ class ColumnConfigDialog(QDialog):
         parent: QWidget | None = None,
         *,
         visible_only: bool = False,
+        enable_autofit: bool = False,
+        autofit_columns: list[str] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("列配置")
-        self.setMinimumSize(520, 420)
+        self.setMinimumSize(560, 460)
         self._columns = columns
         self._visible_only = visible_only
+        self._enable_autofit = enable_autofit and visible_only
         self._visible = set(visible_columns) if visible_columns else set(columns)
         self._editable = set(editable_columns) if editable_columns else None
+        if self._enable_autofit:
+            if autofit_columns is not None:
+                self._autofit = set(autofit_columns)
+            else:
+                vis_list = [c for c in columns if c in self._visible]
+                self._autofit = set(vis_list[:5])
+        else:
+            self._autofit = set()
         self._result_visible: list[str] = []
         self._result_editable: list[str] = []
+        self._result_autofit: list[str] = []
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -56,14 +69,40 @@ class ColumnConfigDialog(QDialog):
         self._search.textChanged.connect(self._filter_rows)
         layout.addWidget(self._search)
 
-        ncols = 2 if self._visible_only else 3
-        labels = ["列名", "可显示"] if self._visible_only else ["列名", "可显示", "可编辑"]
+        bulk = QHBoxLayout()
+        bulk.addWidget(self._bulk_group_widget("可显示", self._select_all_visible, self._deselect_all_visible))
+        if self._enable_autofit:
+            bulk.addSpacing(16)
+            bulk.addWidget(
+                self._bulk_group_widget(
+                    "列宽自适应",
+                    self._select_all_autofit,
+                    self._deselect_all_autofit,
+                ),
+            )
+        if not self._visible_only:
+            bulk.addSpacing(16)
+            bulk.addWidget(
+                self._bulk_group_widget("可编辑", self._select_all_editable, self._deselect_all_editable),
+            )
+        bulk.addStretch()
+        layout.addLayout(bulk)
+
+        ncols = 2
+        labels = ["列名", "可显示"]
+        if self._enable_autofit:
+            ncols = 3
+            labels = ["列名", "可显示", "列宽自适应"]
+        elif not self._visible_only:
+            ncols = 3
+            labels = ["列名", "可显示", "可编辑"]
+
         self._table = QTableWidget(len(self._columns), ncols)
         self._table.setHorizontalHeaderLabels(labels)
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, ncols):
             self._table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-            self._table.setColumnWidth(column, 84)
+            self._table.setColumnWidth(column, 96)
 
         for i, col_name in enumerate(self._columns):
             name_item = QTableWidgetItem(col_name)
@@ -71,7 +110,12 @@ class ColumnConfigDialog(QDialog):
             self._table.setItem(i, 0, name_item)
 
             self._table.setCellWidget(i, 1, self._create_checkbox_widget(col_name in self._visible))
-            if not self._visible_only:
+            if self._enable_autofit:
+                can_autofit = col_name in self._visible and col_name in self._autofit
+                w = self._create_checkbox_widget(can_autofit)
+                self._table.setCellWidget(i, 2, w)
+                self._sync_autofit_row_enabled(i)
+            elif not self._visible_only:
                 self._table.setCellWidget(
                     i,
                     2,
@@ -91,14 +135,100 @@ class ColumnConfigDialog(QDialog):
         btns.addWidget(ok)
         layout.addLayout(btns)
 
+        self._connect_visible_autofit_sync()
+
+    @staticmethod
+    def _bulk_group_widget(label: str, on_all, on_none) -> QWidget:
+        wrap = QWidget()
+        row = QHBoxLayout(wrap)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(QLabel(f"{label}："))
+        btn_all = QPushButton("全选")
+        btn_all.clicked.connect(on_all)
+        row.addWidget(btn_all)
+        btn_none = QPushButton("取消全选")
+        btn_none.clicked.connect(on_none)
+        row.addWidget(btn_none)
+        return wrap
+
+    def _connect_visible_autofit_sync(self) -> None:
+        if not self._enable_autofit:
+            return
+        for i in range(len(self._columns)):
+            vis = self._checkbox_at(i, 1)
+            if vis is not None:
+                vis.toggled.connect(lambda _checked, row=i: self._sync_autofit_row_enabled(row))
+
+    def _sync_autofit_row_enabled(self, row: int) -> None:
+        if not self._enable_autofit:
+            return
+        vis = self._checkbox_at(row, 1)
+        af = self._checkbox_at(row, 2)
+        if vis is None or af is None:
+            return
+        enabled = vis.isChecked()
+        af.setEnabled(enabled)
+        if not enabled:
+            af.setChecked(False)
+
+    def _iter_filtered_rows(self) -> list[int]:
+        keyword = self._search.text().strip().lower()
+        out: list[int] = []
+        for row, col_name in enumerate(self._columns):
+            if keyword and keyword not in col_name.lower():
+                continue
+            out.append(row)
+        return out
+
+    def _set_column_checkboxes(self, table_col: int, checked: bool, *, only_filtered: bool = True) -> None:
+        rows = self._iter_filtered_rows() if only_filtered else list(range(len(self._columns)))
+        for row in rows:
+            cb = self._checkbox_at(row, table_col)
+            if cb is not None and cb.isEnabled():
+                cb.setChecked(checked)
+
+    def _select_all_visible(self) -> None:
+        self._set_column_checkboxes(1, True)
+
+    def _deselect_all_visible(self) -> None:
+        self._set_column_checkboxes(1, False)
+        if self._enable_autofit:
+            self._set_column_checkboxes(2, False)
+
+    def _select_all_autofit(self) -> None:
+        for row in self._iter_filtered_rows():
+            vis = self._checkbox_at(row, 1)
+            af = self._checkbox_at(row, 2)
+            if vis is not None and af is not None and vis.isChecked():
+                af.setChecked(True)
+
+    def _deselect_all_autofit(self) -> None:
+        self._set_column_checkboxes(2, False)
+
+    def _select_all_editable(self) -> None:
+        self._set_column_checkboxes(2, True)
+
+    def _deselect_all_editable(self) -> None:
+        self._set_column_checkboxes(2, False)
+
     def _accept(self) -> None:
         self._result_visible = []
         self._result_editable = []
+        self._result_autofit = []
         for i, col_name in enumerate(self._columns):
             visible_check = self._checkbox_at(i, 1)
             if visible_check and visible_check.isChecked():
                 self._result_visible.append(col_name)
-            if not self._visible_only:
+            if self._enable_autofit:
+                autofit_check = self._checkbox_at(i, 2)
+                if (
+                    visible_check
+                    and visible_check.isChecked()
+                    and autofit_check
+                    and autofit_check.isChecked()
+                ):
+                    self._result_autofit.append(col_name)
+            elif not self._visible_only:
                 editable_check = self._checkbox_at(i, 2)
                 if editable_check and editable_check.isChecked():
                     self._result_editable.append(col_name)
@@ -110,10 +240,10 @@ class ColumnConfigDialog(QDialog):
         check = QCheckBox()
         check.setChecked(checked)
         widget = QWidget()
-        layout = QHBoxLayout(widget)
-        layout.addWidget(check)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout(widget)
+        row.addWidget(check)
+        row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.setContentsMargins(0, 0, 0, 0)
         return widget
 
     def _checkbox_at(self, row: int, column: int) -> QCheckBox | None:
@@ -134,6 +264,10 @@ class ColumnConfigDialog(QDialog):
     @property
     def editable_columns(self) -> list[str]:
         return self._result_editable
+
+    @property
+    def autofit_columns(self) -> list[str]:
+        return self._result_autofit
 
 
 __all__ = ["ColumnConfigDialog"]
