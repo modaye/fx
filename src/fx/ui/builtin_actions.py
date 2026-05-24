@@ -23,6 +23,7 @@ from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.document_action_providers import (
     ExportDocxDoubleLayerPdfProvider,
     ExportDocxPdfProvider,
+    FolderExportProvider,
     MergeDocxProvider,
     MergePdfProvider,
     MultiFileLocalActionsProvider,
@@ -873,6 +874,7 @@ class PythonFileActionProvider(ActionProvider):
 
 def build_default_action_registry() -> ActionRegistry:
     reg = ActionRegistry()
+    reg.register(FolderExportProvider())
     reg.register(FolderBasicContextMenuProvider())
     reg.register(FileBasicContextMenuProvider())
     reg.register(NewFileProvider())

@@ -551,6 +551,182 @@ def _unique_disk_path(out_dir: Path, filename: str) -> Path:
     return out_dir / f"{stem}_{uuid.uuid4().hex[:8]}{suf}"
 
 
+def _is_under_selected_folder_ancestor(
+    vfs: Any,
+    node: NodeDTO,
+    selected_ids: set[str],
+    kept_folder_ids: set[str],
+) -> bool:
+    cur_id = node.parent_id
+    while cur_id:
+        if cur_id in kept_folder_ids:
+            return True
+        if cur_id in selected_ids and cur_id != node.id:
+            return True
+        parent = vfs.get(cur_id)
+        if parent is None:
+            break
+        cur_id = parent.parent_id
+    return False
+
+
+def normalize_folder_export_roots(vfs: Any, nodes: Sequence[NodeDTO]) -> list[NodeDTO]:
+    """
+    多选文件夹时去掉已被上级所选文件夹覆盖的子文件夹，避免重复导出同一文件。
+
+    含虚拟根 ``root``（导出整个工作空间子树）；排除系统回收站根目录。
+    """
+    filtered = [
+        n
+        for n in nodes
+        if n.is_folder and not vfs.is_recycle_bin_root_folder(n.id)
+    ]
+    if not filtered:
+        return []
+    selected_ids = {n.id for n in filtered}
+    shallow_first = sorted(filtered, key=lambda x: vfs.node_depth(x.id))
+    kept: list[NodeDTO] = []
+    kept_ids: set[str] = set()
+    for n in shallow_first:
+        if n.id != ROOT_NODE_ID and _is_under_selected_folder_ancestor(vfs, n, selected_ids, kept_ids):
+            continue
+        kept.append(n)
+        kept_ids.add(n.id)
+    return kept
+
+
+def vfs_relative_path_within_folder(vfs: Any, file_node_id: str, folder_root_id: str) -> Path:
+    """文件节点相对于导出根文件夹的相对路径（用于在本机重建目录结构）。"""
+    parts: list[str] = []
+    cur = vfs.get(file_node_id)
+    while cur is not None and cur.id != folder_root_id:
+        parts.append(cur.name)
+        pid = cur.parent_id
+        if pid is None:
+            break
+        cur = vfs.get(pid)
+    parts.reverse()
+    if not parts:
+        n = vfs.get(file_node_id)
+        return Path(n.name if n is not None else file_node_id)
+    return Path(*parts)
+
+
+def collect_files_for_folder_export(vfs: Any, folder_root: NodeDTO) -> list[tuple[NodeDTO, Path]]:
+    """收集文件夹子树内全部文件及相对路径。"""
+    out: list[tuple[NodeDTO, Path]] = []
+    for nid in vfs.subtree_node_ids(folder_root.id):
+        if nid == folder_root.id:
+            continue
+        node = vfs.get(nid)
+        if node is None or not node.is_file:
+            continue
+        rel = vfs_relative_path_within_folder(vfs, node.id, folder_root.id)
+        out.append((node, rel))
+    out.sort(key=lambda t: str(t[1]).lower())
+    return out
+
+
+def export_folders_to_local_disk(vfs: Any, folder_roots: Sequence[NodeDTO], host: Any) -> None:
+    """将若干文件夹子树导出到用户选择的本机目录（保留相对目录结构）。"""
+    roots = normalize_folder_export_roots(vfs, list(folder_roots))
+    if not roots:
+        QMessageBox.information(host, "导出", "没有可导出的文件夹。")
+        return
+
+    dest_parent = QFileDialog.getExistingDirectory(host, "导出到本机文件夹", str(Path.home()))
+    if not dest_parent:
+        return
+    out_dir = Path(dest_parent)
+
+    tasks: list[tuple[NodeDTO, Path]] = []
+    for root in roots:
+        if len(roots) == 1:
+            base = out_dir
+        else:
+            base = _unique_disk_path(out_dir, root.name)
+            base.mkdir(parents=True, exist_ok=True)
+        for node, rel in collect_files_for_folder_export(vfs, root):
+            dest = base / rel
+            tasks.append((node, dest))
+
+    if not tasks:
+        QMessageBox.information(host, "导出", "所选文件夹下没有可导出的文件。")
+        return
+
+    dlg = QProgressDialog("正在导出…", "取消", 0, len(tasks), host)
+    dlg.setWindowTitle("导出到本机")
+    dlg.setWindowModality(Qt.WindowModality.WindowModal)
+    dlg.setMinimumDuration(0)
+
+    n_ok = 0
+    for i, (node, dest) in enumerate(tasks):
+        dlg.setValue(i)
+        try:
+            rel_label = str(dest.relative_to(out_dir))
+        except ValueError:
+            rel_label = dest.name
+        dlg.setLabelText(rel_label)
+        if dlg.wasCanceled():
+            break
+        try:
+            data = vfs.read_file_bytes(node.id)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(host, "读取失败", f"{node.name}\n{e}")
+            continue
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        except OSError as e:
+            QMessageBox.warning(host, "写入失败", f"{dest}\n{e}")
+            continue
+        n_ok += 1
+
+    dlg.setValue(len(tasks))
+    if len(roots) == 1:
+        summary = f"已导出 {n_ok} / {len(tasks)} 个文件到：\n{out_dir}"
+    else:
+        summary = (
+            f"已从 {len(roots)} 个文件夹导出 {n_ok} / {len(tasks)} 个文件到：\n{out_dir}"
+        )
+    QMessageBox.information(host, "导出完成", summary)
+    _emit_status(host, f"已导出 {n_ok} 个文件到本机")
+
+
+class FolderExportProvider(ActionProvider):
+    """单选或多选文件夹：将子树内全部文件导出到本机（保留目录结构）。"""
+
+    @property
+    def priority(self) -> int:
+        return 201
+
+    def applies_to(self, ctx: ActionContext) -> bool:
+        nodes = list(ctx.selected_nodes)
+        if not nodes:
+            return False
+        if not all(n.is_folder for n in nodes):
+            return False
+        return not any(ctx.vfs.is_recycle_bin_root_folder(n.id) for n in nodes)
+
+    def add_actions(self, menu: QMenu, ctx: ActionContext) -> None:
+        w = ctx.host
+        roots = normalize_folder_export_roots(ctx.vfs, ctx.selected_nodes)
+        n_roots = len(roots)
+        label = "导出到本机…" if n_roots <= 1 else f"导出到本机… ({n_roots} 个文件夹)"
+
+        def _run() -> None:
+            export_folders_to_local_disk(ctx.vfs, ctx.selected_nodes, w)
+
+        act = QAction(label, w)
+        act.setIcon(Icons.save())
+        act.setToolTip(
+            "将文件夹内全部文件（含子文件夹）按目录结构复制到所选本机路径；"
+            "多选时各文件夹导出为独立子目录，已自动排除嵌套重复。"
+        )
+        act.triggered.connect(_run)  # type: ignore[arg-type]
+        menu.addAction(act)
+
+
 def _multi_files_valid(ctx: ActionContext) -> bool:
     nodes = list(ctx.selected_nodes)
     if len(nodes) < 2:
@@ -606,12 +782,131 @@ def _blocking_docx_to_double_pdf(host: Any, docx: Path, pdf: Path, dpi: int) -> 
         raise RuntimeError(err[0])
 
 
+def default_pdf_output_name(source_filename: str) -> str:
+    """由 Word 源文件名推导默认可选 PDF 名称（与单选对话框默认值一致）。"""
+    return Path(source_filename).stem + ".pdf"
+
+
+def _notify_vfs_file_created(host: Any, parent_id: str, file_id: str) -> None:
+    notify = getattr(host, "on_tree_node_created", None)
+    if callable(notify):
+        notify(parent_id, file_id)
+
+
+def batch_convert_docx_to_pdf_in_vfs(
+    ctx: ActionContext,
+    nodes: Sequence[NodeDTO],
+    *,
+    double_layer: bool = False,
+) -> None:
+    """
+    多选 Word：依次转换并在**各源文件所在虚拟目录**写入 PDF。
+
+    输出名固定为 ``源文件名去扩展名 + .pdf``，不重名对话框；冲突按全局「文件名冲突」策略处理。
+    """
+    host = ctx.host
+    ordered = sorted(nodes, key=lambda x: x.name.lower())
+    if not ordered:
+        return
+
+    if double_layer:
+        busy = getattr(host, "_layer_double_pdf_worker", None)
+        if busy is not None and busy.isRunning():
+            QMessageBox.information(
+                host,
+                "提示",
+                "已有双层 PDF 转换任务进行中，请等待完成后再试。",
+            )
+            return
+
+    title = "转换为双层 PDF" if double_layer else "转换为 PDF"
+    dlg = QProgressDialog(f"正在{title}…", "取消", 0, len(ordered), host)
+    dlg.setWindowTitle(title)
+    dlg.setWindowModality(Qt.WindowModality.WindowModal)
+    dlg.setMinimumDuration(0)
+
+    work_dir = Path(tempfile.mkdtemp(prefix="fx_batchpdf_"))
+    docx_temps: list[Path] = []
+    conflict = read_file_conflict_strategy()
+    n_ok = 0
+    n_skip = 0
+    created: list[tuple[str, str]] = []
+
+    try:
+        dpi = read_layer_double_pdf_dpi()
+        for i, n in enumerate(ordered):
+            dlg.setValue(i)
+            dlg.setLabelText(n.name)
+            if dlg.wasCanceled():
+                break
+            parent_id = n.parent_id if n.parent_id is not None else ROOT_NODE_ID
+            out_name = default_pdf_output_name(n.name)
+            try:
+                data = ctx.vfs.read_file_bytes(n.id)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(host, "读取失败", f"{n.name}\n{e}")
+                continue
+            docx_t = write_temp_copy(n.name, data, prefix="fx_batch_docx_")
+            docx_temps.append(docx_t)
+            pdf_temp = work_dir / f"{uuid.uuid4().hex}.pdf"
+            if double_layer:
+                _blocking_docx_to_double_pdf(host, docx_t, pdf_temp, dpi)
+            else:
+                _blocking_docx_to_pdf(host, docx_t, pdf_temp)
+            pdf_bytes = pdf_temp.read_bytes()
+            dto = ctx.vfs.write_file_resolving_name_conflict(
+                parent_id,
+                out_name,
+                pdf_bytes,
+                conflict=conflict,
+            )
+            if dto is None:
+                n_skip += 1
+                continue
+            n_ok += 1
+            created.append((parent_id, dto.id))
+        dlg.setValue(len(ordered))
+    except Exception as e:  # noqa: BLE001
+        QMessageBox.warning(host, "转换失败", str(e))
+        return
+    finally:
+        for p in docx_temps:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+    for parent_id, file_id in created:
+        _notify_vfs_file_created(host, parent_id, file_id)
+    if not created:
+        refresh = getattr(host, "refresh_tree", None)
+        if callable(refresh):
+            refresh()
+
+    parts: list[str] = []
+    if n_ok:
+        parts.append(f"已生成 {n_ok} 个 PDF")
+    if n_skip:
+        parts.append(f"跳过 {n_skip} 个（同名且策略为「跳过」）")
+    if dlg.wasCanceled() and (n_ok or n_skip):
+        parts.append("（用户已取消后续项）")
+    if not parts:
+        if dlg.wasCanceled():
+            return
+        QMessageBox.information(host, title, "没有可写入的 PDF。")
+        return
+    summary = "；".join(parts) + "，已写入各文件所在虚拟目录。"
+    QMessageBox.information(host, "完成", summary)
+    _emit_status(host, summary)
+
+
 class MultiFileLocalActionsProvider(ActionProvider):
     """
     多选普通文件：导出到本机目录。
 
     多选且全部为 Word（.docx/.docm）时，另提供「转换为 PDF」「转换为双层 PDF」，
-    输出文件写入用户所选的本机目录（与单选写入虚拟目录不同）。
+    与单选相同写入各源文件所在虚拟目录，并按全局文件名冲突策略处理输出名（不弹输出名对话框）。
     """
 
     @property
@@ -656,106 +951,41 @@ class MultiFileLocalActionsProvider(ActionProvider):
         if not all_docx:
             return
 
-        def _to_pdf_local() -> None:
-            d = QFileDialog.getExistingDirectory(w, "选择保存 PDF 的本机文件夹", str(Path.home()))
-            if not d:
-                return
-            out_dir = Path(d)
-            work = Path(tempfile.mkdtemp(prefix="fx_multipdf_"))
-            temps: list[Path] = []
-            try:
-                ordered = sorted(nodes, key=lambda x: x.name.lower())
-                dlg = QProgressDialog("正在转换为 PDF…", "取消", 0, len(ordered), w)
-                dlg.setWindowModality(Qt.WindowModality.WindowModal)
-                dlg.setMinimumDuration(0)
-                n_ok = 0
-                for i, n in enumerate(ordered):
-                    dlg.setValue(i)
-                    dlg.setLabelText(n.name)
-                    if dlg.wasCanceled():
-                        break
-                    data = ctx.vfs.read_file_bytes(n.id)
-                    docx_t = write_temp_copy(n.name, data, prefix="fx_docx2pdf_")
-                    temps.append(docx_t)
-                    stem = Path(n.name).stem
-                    pdf_path = _unique_disk_path(out_dir, f"{stem}.pdf")
-                    _blocking_docx_to_pdf(w, docx_t, pdf_path)
-                    n_ok += 1
-                dlg.setValue(len(ordered))
-                QMessageBox.information(w, "完成", f"已生成 {n_ok} 个 PDF 到：\n{out_dir}")
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(w, "转换失败", str(e))
-            finally:
-                for p in temps:
-                    try:
-                        p.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                shutil.rmtree(work, ignore_errors=True)
+        def _to_pdf_vfs() -> None:
+            batch_convert_docx_to_pdf_in_vfs(ctx, nodes, double_layer=False)
 
-        act_pdf = QAction(f"转换为 PDF… ({len(nodes)})", w)
+        act_pdf = QAction(f"转换为 PDF ({len(nodes)})", w)
         act_pdf.setIcon(Icons.file_pdf())
-        act_pdf.setToolTip("将所选 Word 依次转为 PDF，保存到所选本机目录")
-        act_pdf.triggered.connect(_to_pdf_local)  # type: ignore[arg-type]
+        act_pdf.setToolTip(
+            "将所选 Word 依次转为 PDF，写入各文件所在虚拟目录；"
+            "输出名为「源文件名.pdf」，冲突按「设置 → 文件名冲突」处理。"
+        )
+        act_pdf.triggered.connect(_to_pdf_vfs)  # type: ignore[arg-type]
         menu.addAction(act_pdf)
 
-        def _to_double_local() -> None:
-            busy = getattr(w, "_layer_double_pdf_worker", None)
-            if busy is not None and busy.isRunning():
-                QMessageBox.information(
-                    w,
-                    "提示",
-                    "已有双层 PDF 转换任务进行中，请等待完成后再试。",
-                )
-                return
-            d = QFileDialog.getExistingDirectory(w, "选择保存双层 PDF 的本机文件夹", str(Path.home()))
-            if not d:
-                return
-            out_dir = Path(d)
-            work = Path(tempfile.mkdtemp(prefix="fx_multilayer_"))
-            temps: list[Path] = []
-            try:
-                ordered = sorted(nodes, key=lambda x: x.name.lower())
-                dlg = QProgressDialog("正在转换为双层 PDF…", "取消", 0, len(ordered), w)
-                dlg.setWindowModality(Qt.WindowModality.WindowModal)
-                dlg.setMinimumDuration(0)
-                dpi = read_layer_double_pdf_dpi()
-                n_ok = 0
-                for i, n in enumerate(ordered):
-                    dlg.setValue(i)
-                    dlg.setLabelText(n.name)
-                    if dlg.wasCanceled():
-                        break
-                    data = ctx.vfs.read_file_bytes(n.id)
-                    docx_t = write_temp_copy(n.name, data, prefix="fx_layer_double_")
-                    temps.append(docx_t)
-                    stem = Path(n.name).stem
-                    pdf_path = _unique_disk_path(out_dir, f"{stem}.pdf")
-                    _blocking_docx_to_double_pdf(w, docx_t, pdf_path, dpi)
-                    n_ok += 1
-                dlg.setValue(len(ordered))
-                QMessageBox.information(w, "完成", f"已生成 {n_ok} 个双层 PDF 到：\n{out_dir}")
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(w, "转换失败", str(e))
-            finally:
-                for p in temps:
-                    try:
-                        p.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                shutil.rmtree(work, ignore_errors=True)
+        def _to_double_vfs() -> None:
+            batch_convert_docx_to_pdf_in_vfs(ctx, nodes, double_layer=True)
 
-        act_dbl = QAction(f"转换为双层 PDF… ({len(nodes)})", w)
+        act_dbl = QAction(f"转换为双层 PDF ({len(nodes)})", w)
         act_dbl.setIcon(Icons.file_pdf())
-        act_dbl.setToolTip("将所选 Word 依次转为双层 PDF，保存到所选本机目录")
-        act_dbl.triggered.connect(_to_double_local)  # type: ignore[arg-type]
+        act_dbl.setToolTip(
+            "将所选 Word 依次转为双层 PDF，写入各文件所在虚拟目录；"
+            "输出名与冲突策略同「转换为 PDF」。"
+        )
+        act_dbl.triggered.connect(_to_double_vfs)  # type: ignore[arg-type]
         menu.addAction(act_dbl)
 
 
 __all__ = [
     "ExportDocxDoubleLayerPdfProvider",
     "ExportDocxPdfProvider",
+    "FolderExportProvider",
     "MergeDocxProvider",
     "MergePdfProvider",
     "MultiFileLocalActionsProvider",
+    "batch_convert_docx_to_pdf_in_vfs",
+    "collect_files_for_folder_export",
+    "default_pdf_output_name",
+    "export_folders_to_local_disk",
+    "normalize_folder_export_roots",
 ]
