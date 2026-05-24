@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -41,13 +42,13 @@ class GenerationTaskCenterTab(QWidget):
         layout.setSpacing(8)
 
         hint = QLabel(
-            "此处列出从数据表触发的「批量生成 Word」任务。"
+            "此处列出「批量生成 Word」与「Word 文件校验」等后台任务。"
             "进行中的任务亦会出现在右侧状态栏「任务」中；"
-            "选中主表一行后，下方展示该次任务的逐行结果；"
+            "选中主表一行后，下方展示逐文件/逐行结果；"
+            "Word 校验任务下方仅列出损坏或无法读取的文件（显示工作区内完整路径）；"
             "筛选框可按时间、数据源、标题、任务 ID、输出路径、说明、状态等子串过滤；"
-            "双击主表一行可查看汇总错误文本（若有）；"
-            "逐行结果「说明」列：成功行为输出文件在工作区中的完整虚拟路径，其它状态为原始说明；"
-            "在下方逐行结果表中单击「成功」所在行，可在目录树中打开该行对应的输出文件（与树单击相同）。",
+            "双击主表一行可查看异常文件汇总（校验任务）或错误文本（批量生成）；"
+            "在下方逐行结果表中单击某行，可在目录树中定位对应文件。",
             self,
         )
         hint.setWordWrap(True)
@@ -92,7 +93,13 @@ class GenerationTaskCenterTab(QWidget):
         dv = QVBoxLayout(detail_wrap)
         dv.setContentsMargins(0, 4, 0, 0)
         dv.setSpacing(4)
-        dv.addWidget(QLabel("逐行结果（与数据表行号一致，从 1 起计）：", detail_wrap))
+        self._detail_caption = QLabel("逐行结果：", detail_wrap)
+        dv.addWidget(self._detail_caption)
+        self._detail_empty_hint = QLabel("", detail_wrap)
+        self._detail_empty_hint.setWordWrap(True)
+        self._detail_empty_hint.setProperty("secondary", True)
+        self._detail_empty_hint.setVisible(False)
+        dv.addWidget(self._detail_empty_hint)
         self._detail_table = QTableWidget(detail_wrap)
         self._detail_table.setColumnCount(3)
         self._detail_table.setHorizontalHeaderLabels(["数据行", "状态", "说明"])
@@ -197,21 +204,40 @@ class GenerationTaskCenterTab(QWidget):
         return needle in "\n".join(parts).lower()
 
     def _on_detail_cell_clicked(self, row: int, _col: int) -> None:
-        """逐行表中单击某行时，若该行批量结果为「成功」则打开对应输出文件节点。"""
+        """逐行表中单击某行时，在目录树中定位对应 VFS 节点。"""
         main_row = self._table.currentRow()
         if main_row < 0 or main_row >= len(self._visible_recs):
             return
         rec = self._visible_recs[main_row]
-        ids = rec.row_detail_output_node_ids
-        if ids is None or row < 0 or row >= len(ids):
-            return
-        nid = ids[row]
-        if not isinstance(nid, str) or not nid:
+        nid = self._detail_node_id_at_visible_row(rec, row)
+        if not nid:
             return
         win = self.window()
         fn = getattr(win, "open_tree_node", None)
         if callable(fn):
             fn(nid)
+
+    def _detail_node_id_at_visible_row(self, rec: BatchGenerationTaskRecord, visible_row: int) -> str | None:
+        rows = self._filtered_row_details(rec)
+        ids = self._filtered_row_node_ids(rec)
+        if visible_row < 0 or visible_row >= len(rows) or visible_row >= len(ids):
+            return None
+        nid = ids[visible_row]
+        if rec.task_kind == "docx_integrity":
+            return nid if isinstance(nid, str) and nid else None
+        if rows[visible_row][1] != "成功":
+            return None
+        return nid if isinstance(nid, str) and nid else None
+
+    def _filtered_row_details(self, rec: BatchGenerationTaskRecord) -> list[tuple[int, str, str]]:
+        return list(rec.row_details or [])
+
+    def _filtered_row_node_ids(self, rec: BatchGenerationTaskRecord) -> list[str | None]:
+        rd = rec.row_details or []
+        ids = rec.row_detail_output_node_ids or []
+        if len(ids) != len(rd):
+            return [None] * len(rd)
+        return list(ids)
 
     def _set_main_row(self, row: int, rec: BatchGenerationTaskRecord) -> None:
         t0 = rec.started_at.strftime("%Y-%m-%d %H:%M:%S")
@@ -258,23 +284,41 @@ class GenerationTaskCenterTab(QWidget):
         row = self._table.currentRow()
         if row < 0 or row >= len(self._visible_recs):
             self._detail_table.setRowCount(0)
+            self._detail_empty_hint.setVisible(False)
             return
         rec = self._visible_recs[row]
-        rd = rec.row_details
+        is_integrity = rec.task_kind == "docx_integrity"
+        if is_integrity:
+            self._detail_caption.setText("异常 Word 文件：")
+            self._detail_table.setHorizontalHeaderLabels(["序号", "状态", "完整路径"])
+        else:
+            self._detail_caption.setText("逐行结果（与数据表行号一致，从 1 起计）：")
+            self._detail_table.setHorizontalHeaderLabels(["数据行", "状态", "说明"])
+
+        rd = self._filtered_row_details(rec)
+        if is_integrity and not rd:
+            self._detail_table.setRowCount(0)
+            self._detail_empty_hint.setText("本次校验未发现损坏或无法读取的文件。")
+            self._detail_empty_hint.setVisible(True)
+            return
+        self._detail_empty_hint.setVisible(False)
         if not rd:
             self._detail_table.setRowCount(0)
             return
 
-        def ditem(text: str) -> QTableWidgetItem:
+        def ditem(text: str, *, bad: bool = False) -> QTableWidgetItem:
             it = QTableWidgetItem(text)
             it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            if bad:
+                it.setForeground(QColor("#c62828"))
             return it
 
         self._detail_table.setRowCount(len(rd))
         for i, (row_index0, status, detail) in enumerate(rd):
-            self._detail_table.setItem(i, 0, ditem(str(row_index0 + 1)))
-            self._detail_table.setItem(i, 1, ditem(status))
-            self._detail_table.setItem(i, 2, ditem(detail))
+            bad = is_integrity
+            self._detail_table.setItem(i, 0, ditem(str(row_index0 + 1), bad=bad))
+            self._detail_table.setItem(i, 1, ditem(status, bad=bad))
+            self._detail_table.setItem(i, 2, ditem(detail, bad=bad))
 
     def _on_double_click(self) -> None:
         row = self._table.currentRow()
@@ -286,7 +330,8 @@ class GenerationTaskCenterTab(QWidget):
     def _show_detail_dialog(self, rec: BatchGenerationTaskRecord) -> None:
         if rec.error_detail:
             dlg = QDialog(self)
-            dlg.setWindowTitle(f"任务详情 — {rec.data_source_name}")
+            title_suffix = "异常文件" if rec.task_kind == "docx_integrity" else rec.data_source_name
+            dlg.setWindowTitle(f"任务详情 — {title_suffix}")
             dlg.resize(560, 360)
             v = QVBoxLayout(dlg)
             body = QPlainTextEdit(rec.error_detail, dlg)
@@ -297,7 +342,7 @@ class GenerationTaskCenterTab(QWidget):
             v.addWidget(bb)
             dlg.exec()
             return
-        tip = f"{rec.title}\n{rec.summary}\n\n无错误汇总文本；逐行结果见下方表格。"
+        tip = f"{rec.title}\n{rec.summary}\n\n无异常汇总；逐行/逐文件结果见下方表格。"
         QMessageBox.information(self, "任务详情", tip)
 
     def _on_clear_finished(self) -> None:

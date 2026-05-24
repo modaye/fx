@@ -38,6 +38,8 @@ class BatchGenerationTaskRecord:
     """首个成功生成文件的 VFS 节点 id；供摘要等场景使用。"""
     output_display_path: str = ""
     """相对工作区的展示路径（``名称 / 子文件夹 / 文件``）；无输出时为 ``—``。"""
+    task_kind: str = "batch_generate"
+    """``batch_generate``：数据表批量生成 Word；``docx_integrity``：文件夹 Word 校验。"""
 
 
 __all__ = ["BatchGenerationTaskRecord"]

@@ -71,6 +71,7 @@ from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
 from fx.ui.dialogs.validity_period_settings_dialog import ValidityPeriodSettingsDialog
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.signals import AppSignals
+from fx.services.docx_integrity import DocxIntegrityTaskResult
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
 from fx.ui.welcome_tab import WelcomeTab
@@ -509,6 +510,51 @@ class MainWindow(QMainWindow):
         self._status_bar.set_workspace_path(str(root.resolve()))
         self._status_bar.show_info(f"已加载工作空间「{display}」", 4000)
 
+    def start_docx_integrity_task(self, *, folder_label: str, total: int) -> str:
+        """登记 Word 文件校验任务（状态栏 + 任务中心）。"""
+        task_id = str(uuid.uuid4())
+        self._status_bar.start_task(
+            task_id,
+            "Word 文件校验",
+            total=total,
+            current=0,
+            status_text="准备…",
+        )
+        self._signals.generation_task_started.emit(task_id, "Word 文件校验", folder_label, total)
+        rec = self._generation_task_center.get_record(task_id)
+        if rec is not None:
+            rec.task_kind = "docx_integrity"
+        return task_id
+
+    def report_docx_integrity_progress(
+        self,
+        task_id: str,
+        current: int,
+        total: int,
+        message: str,
+    ) -> None:
+        """更新校验进度（当前文件路径显示在状态栏与任务记录中）。"""
+        self._status_bar.update_task(
+            task_id,
+            current=current,
+            total=total,
+            status_text=message,
+        )
+        self._signals.generation_task_progress.emit(task_id, current, total, message)
+
+    def complete_docx_integrity_task(self, task_id: str, result: DocxIntegrityTaskResult) -> None:
+        """校验结束：写入任务中心逐文件结果并触发打开任务中心 Tab。"""
+        summary = f"完好 {result.ok_count}，损坏或无法打开 {result.bad_count}"
+        if result.cancelled:
+            summary = f"已取消 — {summary}"
+        self._status_bar.finish_task(
+            task_id,
+            status_text=summary,
+            current=result.processed,
+            total=result.total,
+        )
+        self._signals.generation_task_finished.emit(task_id, result)
+
     def refresh_tree(self) -> None:
         """显式全量重建树（F5 / 菜单「刷新树」）；日常增删改请用 ``on_tree_node_*`` / ``resync_tree_*``。"""
         if self._model is not None:
@@ -917,7 +963,7 @@ class MainWindow(QMainWindow):
 
         tb.addSeparator()
         a_tasks = QAction(Icons.batch_generation_tasks(), "任务中心", self)
-        a_tasks.setToolTip("打开任务中心（Word 批量生成历史、逐行结果与错误详情）")
+        a_tasks.setToolTip("打开任务中心（批量生成、Word 文件校验等任务的逐行/逐文件结果）")
         a_tasks.triggered.connect(self._open_generation_task_center_tab)
         tb.addAction(a_tasks)
 

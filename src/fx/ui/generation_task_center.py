@@ -13,6 +13,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal
 
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
+from fx.services.docx_integrity import DocxIntegrityTaskResult
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 
 
@@ -160,7 +161,13 @@ class GenerationTaskCenter(QObject):
         self.changed.emit()
 
     def on_task_finished(self, task_id: str, result: Any) -> None:
-        """``result`` 须为 :class:`~fx.services.batch_docx_generation.BatchDocxBatchResult`。"""
+        """
+        ``result`` 为 :class:`~fx.services.batch_docx_generation.BatchDocxBatchResult`
+        或 :class:`~fx.services.docx_integrity.DocxIntegrityTaskResult`。
+        """
+        if isinstance(result, DocxIntegrityTaskResult):
+            self._finish_docx_integrity_task(task_id, result)
+            return
         rec = self._by_id.get(task_id)
         if rec is None:
             return
@@ -193,6 +200,27 @@ class GenerationTaskCenter(QObject):
             rec.row_details = []
             rec.row_detail_output_node_ids = None
         self._apply_output_path_fields(rec, result)
+        self.changed.emit()
+
+    def _finish_docx_integrity_task(self, task_id: str, result: DocxIntegrityTaskResult) -> None:
+        rec = self._by_id.get(task_id)
+        if rec is None:
+            return
+        rec.task_kind = "docx_integrity"
+        rec.state = "completed"
+        rec.finished_at = datetime.now()
+        rec.data_source_name = result.folder_display_path or rec.data_source_name
+        rec.summary = f"完好 {result.ok_count}，损坏或无法打开 {result.bad_count}"
+        if result.cancelled:
+            rec.summary = f"已取消 — {rec.summary}"
+        rec.row_details = list(result.row_details)
+        rec.row_detail_output_node_ids = list(result.row_detail_node_ids)
+        rec.output_display_path = result.folder_display_path or "—"
+        bad_lines = [f"{name} — {status}" for _idx, status, name in result.row_details]
+        rec.error_detail = "\n".join(bad_lines[:200]) if bad_lines else None
+        if len(bad_lines) > 200:
+            rec.error_detail = (rec.error_detail or "") + "\n…"
+        rec.output_anchor_node_id = None
         self.changed.emit()
 
     def on_task_failed(self, task_id: str, message: str) -> None:

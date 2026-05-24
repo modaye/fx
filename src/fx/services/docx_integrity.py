@@ -2,10 +2,30 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from io import BytesIO
 
 from fx.domain.dtos import NodeDTO
 from fx.services.virtual_fs import VirtualFsService
+
+
+@dataclass(slots=True)
+class DocxIntegrityTaskResult:
+    """
+    文件夹 Word 校验任务结果，供任务中心展示逐文件状态。
+
+    ``row_details``：仅含异常文件；每项为 ``(序号 0-based, 状态, 工作区内完整虚拟路径)``。
+    ``row_detail_node_ids``：与 ``row_details`` 等长的 VFS 节点 id（供在树中定位）。
+    """
+
+    folder_display_path: str
+    total: int
+    processed: int
+    ok_count: int
+    bad_count: int
+    cancelled: bool = False
+    row_details: list[tuple[int, str, str]] = field(default_factory=list)
+    row_detail_node_ids: list[str | None] = field(default_factory=list)
 
 
 def is_docx_bytes_healthy(data: bytes) -> bool:
@@ -51,4 +71,8 @@ def collect_docx_files_in_subtree(vfs: VirtualFsService, folder_id: str) -> list
     return out
 
 
-__all__ = ["collect_docx_files_in_subtree", "is_docx_bytes_healthy"]
+__all__ = [
+    "DocxIntegrityTaskResult",
+    "collect_docx_files_in_subtree",
+    "is_docx_bytes_healthy",
+]
