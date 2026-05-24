@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from fx.ui.signals import AppSignals
+from fx.ui.user_preferences import read_system_title
 
 
 class _ActionCard(QFrame):
@@ -54,10 +55,12 @@ class WelcomeTab(QWidget):
         outer = QVBoxLayout(self)
         outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        title = QLabel("FX 虚拟文件管理", self)
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet("font-size: 24px; font-weight: bold; color: #0d6efd; margin-bottom: 4px;")
-        outer.addWidget(title)
+        self._title_label = QLabel(read_system_title(), self)
+        self._title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._title_label.setStyleSheet(
+            "font-size: 24px; font-weight: bold; color: #0d6efd; margin-bottom: 4px;"
+        )
+        outer.addWidget(self._title_label)
 
         subtitle = QLabel("工作空间 · 虚拟树 · 预览与导入", self)
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -97,6 +100,10 @@ class WelcomeTab(QWidget):
             }
             """
         )
+
+    def set_system_title(self, title: str) -> None:
+        """主窗口在「系统名称配置」保存后刷新欢迎页标题。"""
+        self._title_label.setText((title or "").strip() or read_system_title())
 
 
 __all__ = ["WelcomeTab"]

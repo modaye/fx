@@ -66,6 +66,7 @@ from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
 from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
 from fx.ui.dialogs.preferences_dialog import PreferencesDialog
+from fx.ui.dialogs.system_name_settings_dialog import SystemNameSettingsDialog
 from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
 from fx.ui.dialogs.validity_period_settings_dialog import ValidityPeriodSettingsDialog
 from fx.ui.components.status_bar import AppStatusBar
@@ -86,7 +87,7 @@ from fx.ui.tabs import (
 )
 from fx.ui.theme import apply_light_stylesheet, tree_branch_expander_stylesheet
 from fx.ui.tree_model import VfsTreeModel
-from fx.ui.user_preferences import read_file_conflict_strategy
+from fx.ui.user_preferences import format_main_window_title, read_file_conflict_strategy, read_system_title
 from fx.ui.vfs_drop_tree_view import VfsDropTreeView
 from fx.ui.workers.local_import_worker import LocalImportWorker
 from fx.ui.workers.workspace_archive_worker import (
@@ -168,7 +169,6 @@ class MainWindow(QMainWindow):
 
     def __init__(self, app_paths: AppPaths, initial_workspace_id: str) -> None:
         super().__init__()
-        self.setWindowTitle("FX 虚拟文件资源管理")
         self.resize(1200, 700)
         self._app_paths = app_paths
         self._registry = WorkspaceRegistryService(app_paths)
@@ -503,7 +503,7 @@ class MainWindow(QMainWindow):
         self._tabs.clear()
         self._add_welcome_tab()
         display = self._workspace_display_name()
-        self.setWindowTitle(f"FX 虚拟文件资源管理 — {display}")
+        self._apply_main_window_title(workspace_display=display)
         if self._model is not None:
             self._model.set_workspace_header_caption(display)
         self._status_bar.set_workspace_path(str(root.resolve()))
@@ -818,6 +818,8 @@ class MainWindow(QMainWindow):
         ws_menu.addAction("导入工作空间备份…", self._on_import_workspace_backup)
 
         settings_menu = bar.addMenu("设置")
+        settings_menu.addAction("系统名称配置", self._on_system_name_settings)
+        settings_menu.addSeparator()
         settings_menu.addAction("文件冲突设置…", self._on_file_conflict_settings)
         settings_menu.addAction("模板库设置", self._on_template_library_settings)
         settings_menu.addAction("转换为双层 PDF 设置…", self._on_double_pdf_settings)
@@ -827,6 +829,27 @@ class MainWindow(QMainWindow):
 
         help_menu = bar.addMenu("帮助")
         help_menu.addAction("关于 FX…", self._on_about)
+
+    def _apply_main_window_title(self, *, workspace_display: str | None = None) -> None:
+        """按当前系统名称与工作空间名刷新主窗口标题与欢迎页。"""
+        binding = getattr(self, "_binding", None)
+        if workspace_display is None and binding is not None:
+            workspace_display = self._workspace_display_name()
+        title = read_system_title()
+        self.setWindowTitle(format_main_window_title(system_title=title, workspace_display=workspace_display))
+        tabs = getattr(self, "_tabs", None)
+        if tabs is None:
+            return
+        for i in range(tabs.count()):
+            w = tabs.widget(i)
+            if isinstance(w, WelcomeTab):
+                w.set_system_title(title)
+
+    def _on_system_name_settings(self) -> None:
+        """打开系统显示名称配置。"""
+        if SystemNameSettingsDialog(self).exec():
+            self._apply_main_window_title()
+            self._on_app_status_message("已保存系统名称", 2500)
 
     def _on_preferences(self) -> None:
         """打开导出文件设置（本机另存为行为等）。"""
@@ -942,10 +965,11 @@ class MainWindow(QMainWindow):
             ver = version("fx")
         except Exception:
             ver = "0.1.0"
+        system_title = read_system_title()
         QMessageBox.about(
             self,
-            "关于 FX",
-            f"<h3>FX 虚拟文件资源管理</h3>"
+            f"关于 {system_title}",
+            f"<h3>{system_title}</h3>"
             f"<p>版本 <b>{ver}</b> · PySide6 · SQLModel</p>"
             "<p>虚拟目录树、多工作空间、文档预览、Excel 工作表树、文档合并与导出等。</p>",
         )

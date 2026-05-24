@@ -1,0 +1,53 @@
+"""配置应用/项目显示名称（主窗口标题、欢迎页、关于等）。"""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from fx.ui.user_preferences import (
+    DEFAULT_SYSTEM_TITLE,
+    read_system_title,
+    write_system_title,
+)
+
+
+class SystemNameSettingsDialog(QDialog):
+    """系统名称配置：持久化到 QSettings，保存后由主窗口刷新标题与欢迎页。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("系统名称配置")
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+        hint = QLabel(
+            "设置本项目的显示名称，将用于主窗口标题、欢迎页标题与「关于」对话框。"
+            "留空并确定将恢复为默认名称。"
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        form = QFormLayout()
+        self._name = QLineEdit()
+        self._name.setPlaceholderText(DEFAULT_SYSTEM_TITLE)
+        self._name.setText(read_system_title())
+        self._name.setClearButtonEnabled(True)
+        form.addRow("系统名称", self._name)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _accept(self) -> None:
+        write_system_title(self._name.text())
+        self.accept()
+
+
+__all__ = ["SystemNameSettingsDialog"]
