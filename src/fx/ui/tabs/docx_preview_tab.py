@@ -1,4 +1,4 @@
-"""Word 预览 Tab：默认 ``docx2pdf`` 转 PDF 后由 QtPdf 显示；失败时可回退 Mammoth HTML。"""
+"""Word 预览 Tab：``docx2pdf`` 转 PDF 后复用 :class:`~fx.ui.widgets.pdf_viewer_panel.PdfViewerPanel`；失败时回退 HTML。"""
 
 from __future__ import annotations
 
@@ -7,16 +7,14 @@ import os
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEvent, QMargins, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtPdf import QPdfDocument
-from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QTextBrowser,
     QVBoxLayout,
@@ -30,7 +28,7 @@ from fx.ui.signals import AppSignals
 from fx.ui.system_open import open_local_default, write_temp_copy
 from fx.ui.tabs.preview_toolbar_styles import PRIMARY_OPEN_BUTTON_STYLE
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
-from fx.ui.widgets.interactive_pdf_view import InteractivePdfView
+from fx.ui.widgets.pdf_viewer_panel import PdfViewerPanel
 from fx.ui.workers.docx2pdf_worker import Docx2PdfWorker
 
 _LOG = logging.getLogger(__name__)
@@ -38,9 +36,8 @@ _LOG = logging.getLogger(__name__)
 
 class DocxPreviewTab(QWidget):
     """
-    预览 ``.docx``：优先 ``docx2pdf`` 生成临时 PDF，用 ``QPdfView`` 渲染（版式与 Word 打印接近）。
-
-    转换失败时回退 Mammoth → HTML（WebEngine 或 ``QTextBrowser``）。
+    预览 ``.docx``：``docx2pdf`` 生成临时 PDF 后由与 PDF 预览相同的 :class:`~fx.ui.widgets.pdf_viewer_panel.PdfViewerPanel`
+    展示（翻页、缩放、适合宽度等）。转换失败时回退 Mammoth → HTML。
     （模板变量解析曾由 python-docx 承担，已暂时关闭以降低主线程负载，见 ``_load_template``。）
     """
 
@@ -59,14 +56,12 @@ class DocxPreviewTab(QWidget):
         self._signals: AppSignals | None = getattr(parent, "signals", None) if parent else None
         self._variables: list[str] = []
 
-        self._pdf_document: QPdfDocument | None = None
-        self._pdf_view: QPdfView | None = None
+        self._pdf_panel: PdfViewerPanel | None = None
         self._fallback_browser: QWidget | None = None
         self._preview_mode: str = "pdf"
 
         self._stack: QStackedWidget | None = None
         self._loading_panel: BusyLoadingPanel | None = None
-        self._mode_label: QLabel | None = None
         self._caption: QLabel | None = None
         self._status: QLabel | None = None
 
@@ -75,7 +70,6 @@ class DocxPreviewTab(QWidget):
         self._fallback_docx_path: Path | None = None
         self._fallback_display_name: str = ""
         self._pending_docx_for_pdf: Path | None = None
-        self._zoom_percent: int = 100
 
         self._defer_timer = QTimer(self)
         self._defer_timer.setSingleShot(True)
@@ -94,10 +88,6 @@ class DocxPreviewTab(QWidget):
 
         toolbar = QHBoxLayout()
         toolbar.setContentsMargins(0, 0, 0, 0)
-
-        self._mode_label = QLabel("Word → PDF 预览", self)
-        self._mode_label.setStyleSheet("color: #757575; font-size: 12px;")
-        toolbar.addWidget(self._mode_label)
         toolbar.addStretch()
 
         self._open_btn = QPushButton("在 Word/WPS 中打开", self)
@@ -164,7 +154,8 @@ class DocxPreviewTab(QWidget):
         else:
             if self._preview_mode == "pdf":
                 self._caption.setText(
-                    "下方为转换得到的 PDF 预览。可在 Word 中打开源文件编辑。",
+                    "下方为转换得到的 PDF，可使用与 PDF 预览相同的翻页、缩放与适配工具条；"
+                    "也可在 Word/WPS 中打开源文件编辑。",
                 )
             else:
                 self._caption.setText(
@@ -225,23 +216,15 @@ class DocxPreviewTab(QWidget):
             self._local_docx = None
 
     def _finalize_pdf_shell(self) -> None:
-        """创建 PDF 视图骨架；具体加载在 ``_load_template``。"""
+        """创建与 PDF 预览共用的工具条面板；具体加载在 ``_load_template``。"""
         if self._prepare_destroy_done or self._stack is None:
             return
-        self._pdf_document = QPdfDocument(self)
-        self._pdf_view = InteractivePdfView(self._docx_change_zoom_step, self._stack)
-        self._pdf_view.setDocument(self._pdf_document)
-        self._pdf_view.setPageMode(QPdfView.PageMode.MultiPage)
-        self._pdf_view.setZoomMode(QPdfView.ZoomMode.FitInView)
-        self._pdf_view.setPageSpacing(12)
-        self._pdf_view.setDocumentMargins(QMargins(12, 12, 12, 12))
-        self._pdf_view.setStyleSheet(
-            "background-color: #FFFFFF; border: none;",
+        self._pdf_panel = PdfViewerPanel(
+            self._stack,
+            mode_label="Word → PDF 预览",
+            show_open_external=False,
         )
-        self._pdf_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._pdf_view.setMinimumSize(1, 1)
-        self._stack.addWidget(self._pdf_view)
-        self._stack.setCurrentIndex(0)
+        self._stack.addWidget(self._pdf_panel)
         QTimer.singleShot(0, self._load_template)
 
     def _materialize_docx(self) -> Path:
@@ -252,15 +235,6 @@ class DocxPreviewTab(QWidget):
         data = self._vfs.read_file_bytes(self._node_id)
         self._local_docx = write_temp_copy(name, data, prefix="fx_docx_")
         return self._local_docx
-
-    def _docx_change_zoom_step(self, step: int) -> None:
-        """Ctrl+滚轮：按当前缩放比例附近步进调整。"""
-        if self._pdf_view is None:
-            return
-        cur = int(round(self._pdf_view.zoomFactor() * 100))
-        self._zoom_percent = max(25, min(400, cur + step))
-        self._pdf_view.setZoomMode(QPdfView.ZoomMode.Custom)
-        self._pdf_view.setZoomFactor(self._zoom_percent / 100.0)
 
     def _emit_status(self, msg: str, timeout_ms: int = 4000) -> None:
         if self._signals is not None:
@@ -346,14 +320,14 @@ class DocxPreviewTab(QWidget):
                 pass
             return
 
-        if self._pdf_document is None or self._pdf_view is None or self._stack is None:
+        if self._pdf_panel is None or self._stack is None:
             try:
                 p.unlink(missing_ok=True)
             except OSError:
                 pass
             return
 
-        err = self._pdf_document.load(str(p))
+        err = self._pdf_panel.load_pdf(p)
         if err != QPdfDocument.Error.None_:
             _LOG.warning("QPdfDocument.load 失败: %s", err)
             try:
@@ -376,14 +350,14 @@ class DocxPreviewTab(QWidget):
         self._temp_pdf = p
 
         self._preview_mode = "pdf"
-        self._mode_label.setText("Word → PDF 预览")
-        self._stack.setCurrentWidget(self._pdf_view)
+        self._pdf_panel.set_mode_label("Word → PDF 预览")
+        self._stack.setCurrentWidget(self._pdf_panel)
         self._set_loading_caption(False)
-        self._emit_status("模板信息已加载")
-        if self._pdf_view is not None:
-            self._zoom_percent = max(25, min(400, int(round(self._pdf_view.zoomFactor() * 100))))
+        self._emit_status("Word 文档已转为 PDF 预览")
 
         disp = self._fallback_display_name or "文档"
+        total = self._pdf_panel.document().pageCount()
+        self._pdf_panel.set_status_text(f"当前文件: {disp}，共 {total} 页（由 Word 转换）")
         self._apply_variable_status_line(disp)
 
     def _apply_variable_status_line(self, display_name: str) -> None:
@@ -428,7 +402,6 @@ class DocxPreviewTab(QWidget):
             return
 
         self._preview_mode = "html"
-        self._mode_label.setText("HTML 近似预览（回退）")
 
         if self._fallback_browser is None and self._stack is not None:
             try:
