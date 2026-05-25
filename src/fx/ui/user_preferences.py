@@ -32,7 +32,7 @@ _DEFAULT_VALIDITY_WARN_BG = "#FFF9C4"
 
 
 def read_system_title() -> str:
-    """应用/项目显示名称（主窗口标题、欢迎页、关于对话框等）。"""
+    """应用/项目显示名称（主窗口标题、导航面板、关于对话框等）。"""
     settings = QSettings()
     raw = settings.value(_SETTINGS_KEY_SYSTEM_TITLE, DEFAULT_SYSTEM_TITLE)
     s = "" if raw is None else str(raw).strip()

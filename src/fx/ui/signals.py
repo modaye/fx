@@ -25,6 +25,18 @@ class AppSignals(QObject):
     import_folder_requested = Signal()
     """导入文件夹到当前目标目录。"""
 
+    import_data_requested = Signal()
+    """导入数据源（Excel / CSV 等）到当前目标目录。"""
+
+    import_workspace_backup_requested = Signal()
+    """从备份包导入并注册工作空间。"""
+
+    export_workspace_backup_requested = Signal()
+    """将当前工作空间导出为备份包。"""
+
+    word_integrity_requested = Signal()
+    """对当前树选中文件夹（或根）子树执行 Word 文档完整性校验。"""
+
     # —— 批量 Word 生成任务中心（与状态栏任务进度并行）——
     generation_task_started = Signal(str, str, str, int)
     """``task_id, title, data_source_file_name, total_rows``"""

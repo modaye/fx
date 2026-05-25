@@ -1,0 +1,183 @@
+"""导航面板快捷入口：可配置项定义与 QSettings 持久化。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from PySide6.QtCore import QSettings
+
+# 动作 id（持久化键，勿随意改名）
+NAV_IMPORT_FILES = "import_files"
+NAV_IMPORT_FOLDER = "import_folder"
+NAV_REFRESH_TREE = "refresh_tree"
+NAV_IMPORT_DATA = "import_data"
+NAV_IMPORT_WORKSPACE = "import_workspace"
+NAV_EXPORT_WORKSPACE = "export_workspace"
+NAV_WORD_INTEGRITY = "word_integrity"
+
+_SETTINGS_KEY_NAV_ACTIONS = "preferences/navigation_panel_actions"
+
+NAVIGATION_PANEL_COLUMNS_PER_ROW = 4
+"""导航面板快捷卡片每行最多显示数量；超出自动换到下一行。"""
+
+DEFAULT_NAVIGATION_ACTION_IDS: tuple[str, ...] = (
+    NAV_IMPORT_FILES,
+    NAV_IMPORT_FOLDER,
+    NAV_REFRESH_TREE,
+)
+
+ALL_NAVIGATION_ACTION_IDS: tuple[str, ...] = (
+    NAV_IMPORT_FILES,
+    NAV_IMPORT_FOLDER,
+    NAV_REFRESH_TREE,
+    NAV_IMPORT_DATA,
+    NAV_IMPORT_WORKSPACE,
+    NAV_EXPORT_WORKSPACE,
+    NAV_WORD_INTEGRITY,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class NavigationActionSpec:
+    """单个导航面板快捷入口的展示与信号绑定。"""
+
+    action_id: str
+    settings_label: str
+    emoji: str
+    title: str
+    description: str
+    signal_name: str
+
+
+NAVIGATION_ACTION_SPECS: dict[str, NavigationActionSpec] = {
+    NAV_IMPORT_FILES: NavigationActionSpec(
+        NAV_IMPORT_FILES,
+        "导入文件",
+        "📄",
+        "导入文件",
+        "将本地文件复制到当前目录（树选中文件夹或根）",
+        "import_files_requested",
+    ),
+    NAV_IMPORT_FOLDER: NavigationActionSpec(
+        NAV_IMPORT_FOLDER,
+        "导入文件夹",
+        "📁",
+        "导入文件夹",
+        "递归复制本地目录结构",
+        "import_folder_requested",
+    ),
+    NAV_REFRESH_TREE: NavigationActionSpec(
+        NAV_REFRESH_TREE,
+        "刷新树",
+        "🔄",
+        "刷新树",
+        "重建左侧目录树缓存（F5）",
+        "refresh_tree_requested",
+    ),
+    NAV_IMPORT_DATA: NavigationActionSpec(
+        NAV_IMPORT_DATA,
+        "导入数据源",
+        "📊",
+        "导入数据源",
+        "预览并导入 Excel / CSV 等数据文件到虚拟目录",
+        "import_data_requested",
+    ),
+    NAV_IMPORT_WORKSPACE: NavigationActionSpec(
+        NAV_IMPORT_WORKSPACE,
+        "导入工作空间",
+        "📥",
+        "导入工作空间",
+        "从备份包解压并注册新的工作空间",
+        "import_workspace_backup_requested",
+    ),
+    NAV_EXPORT_WORKSPACE: NavigationActionSpec(
+        NAV_EXPORT_WORKSPACE,
+        "导出工作空间",
+        "📤",
+        "导出工作空间",
+        "将当前工作空间打包为备份文件",
+        "export_workspace_backup_requested",
+    ),
+    NAV_WORD_INTEGRITY: NavigationActionSpec(
+        NAV_WORD_INTEGRITY,
+        "Word 文件校验",
+        "✅",
+        "Word 文件校验",
+        "校验当前目标文件夹子树内 Word 文档完整性",
+        "word_integrity_requested",
+    ),
+}
+
+
+def _normalize_action_ids(raw_ids: object) -> list[str]:
+    if raw_ids is None:
+        return []
+    if isinstance(raw_ids, str):
+        items = [p for p in raw_ids.split(",") if p.strip()]
+    else:
+        try:
+            items = list(raw_ids)
+        except TypeError:
+            return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        aid = str(item).strip()
+        if not aid or aid not in NAVIGATION_ACTION_SPECS or aid in seen:
+            continue
+        seen.add(aid)
+        out.append(aid)
+    return out
+
+
+def _ids_from_settings_raw(raw: object) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = raw.split(",")
+    else:
+        try:
+            parts = list(raw)
+        except TypeError:
+            return []
+        parts = [str(p) for p in parts]
+    return _normalize_action_ids(parts)
+
+
+def read_navigation_panel_action_ids() -> list[str]:
+    """读取导航面板显示的快捷功能 id 列表（保持用户配置顺序）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_NAV_ACTIONS)
+    ids = _ids_from_settings_raw(raw)
+    if ids:
+        return ids
+    return list(DEFAULT_NAVIGATION_ACTION_IDS)
+
+
+def write_navigation_panel_action_ids(action_ids: Sequence[str]) -> None:
+    """持久化导航面板可见快捷项；至少保留一项。"""
+    ids = _normalize_action_ids(list(action_ids))
+    if not ids:
+        ids = list(DEFAULT_NAVIGATION_ACTION_IDS)
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_NAV_ACTIONS, ",".join(ids))
+    settings.sync()
+
+
+__all__ = [
+    "ALL_NAVIGATION_ACTION_IDS",
+    "NAVIGATION_PANEL_COLUMNS_PER_ROW",
+    "DEFAULT_NAVIGATION_ACTION_IDS",
+    "NAVIGATION_ACTION_SPECS",
+    "NavigationActionSpec",
+    "NAV_EXPORT_WORKSPACE",
+    "NAV_IMPORT_DATA",
+    "NAV_IMPORT_FILES",
+    "NAV_IMPORT_FOLDER",
+    "NAV_IMPORT_WORKSPACE",
+    "NAV_REFRESH_TREE",
+    "NAV_WORD_INTEGRITY",
+    "read_navigation_panel_action_ids",
+    "write_navigation_panel_action_ids",
+]

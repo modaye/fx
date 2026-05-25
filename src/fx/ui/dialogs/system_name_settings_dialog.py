@@ -1,4 +1,4 @@
-"""配置应用/项目显示名称（主窗口标题、欢迎页、关于等）。"""
+"""配置应用/项目显示名称（主窗口标题、导航面板、关于等）。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from fx.ui.user_preferences import (
 
 
 class SystemNameSettingsDialog(QDialog):
-    """系统名称配置：持久化到 QSettings，保存后由主窗口刷新标题与欢迎页。"""
+    """系统名称配置：持久化到 QSettings，保存后由主窗口刷新标题与导航面板。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -28,7 +28,7 @@ class SystemNameSettingsDialog(QDialog):
         self.setMinimumWidth(440)
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "设置本项目的显示名称，将用于主窗口标题、欢迎页标题与「关于」对话框。"
+            "设置本项目的显示名称，将用于主窗口标题、导航面板标题与「关于」对话框。"
             "留空并确定将恢复为默认名称。"
         )
         hint.setWordWrap(True)

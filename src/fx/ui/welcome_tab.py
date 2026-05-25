@@ -1,4 +1,4 @@
-"""欢迎页：快捷入口卡片，经 :class:`~fx.ui.signals.AppSignals` 与主窗口解耦。"""
+"""导航面板：可配置快捷入口卡片，经 :class:`~fx.ui.signals.AppSignals` 与主窗口解耦。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.ui.navigation_panel_prefs import (
+    NAVIGATION_ACTION_SPECS,
+    NAVIGATION_PANEL_COLUMNS_PER_ROW,
+    read_navigation_panel_action_ids,
+)
 from fx.ui.signals import AppSignals
 from fx.ui.user_preferences import read_system_title
 
@@ -23,7 +28,7 @@ class _ActionCard(QFrame):
     def __init__(self, emoji: str, title: str, desc: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setObjectName("welcomeActionCard")
+        self.setObjectName("navigationActionCard")
         layout = QVBoxLayout(self)
         layout.setSpacing(6)
         icon_label = QLabel(emoji, self)
@@ -46,8 +51,8 @@ class _ActionCard(QFrame):
         super().mousePressEvent(event)
 
 
-class WelcomeTab(QWidget):
-    """首屏欢迎：导入、刷新、后续可接任务中心等入口。"""
+class NavigationPanelTab(QWidget):
+    """首屏导航：按设置显示导入、刷新、数据源、工作空间、Word 校验等快捷入口。"""
 
     def __init__(self, signals: AppSignals, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -67,43 +72,64 @@ class WelcomeTab(QWidget):
         subtitle.setStyleSheet("font-size: 14px; color: #6c757d; margin-bottom: 24px;")
         outer.addWidget(subtitle)
 
-        grid = QHBoxLayout()
-        grid.setSpacing(16)
-        grid.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        c1 = _ActionCard("📄", "导入文件", "将本地文件复制到当前目录（树选中文件夹或根）", self)
-        c1.clicked.connect(self._signals.import_files_requested.emit)
-        grid.addWidget(c1)
-
-        c2 = _ActionCard("📁", "导入文件夹", "递归复制本地目录结构", self)
-        c2.clicked.connect(self._signals.import_folder_requested.emit)
-        grid.addWidget(c2)
-
-        c3 = _ActionCard("🔄", "刷新树", "重建左侧目录树缓存（F5）", self)
-        c3.clicked.connect(self._signals.refresh_tree_requested.emit)
-        grid.addWidget(c3)
-
-        outer.addLayout(grid)
+        self._cards_host = QWidget(self)
+        self._cards_layout = QVBoxLayout(self._cards_host)
+        self._cards_layout.setSpacing(16)
+        self._cards_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        outer.addWidget(self._cards_host, alignment=Qt.AlignmentFlag.AlignHCenter)
         outer.addStretch()
 
         self.setStyleSheet(
             """
-            QFrame#welcomeActionCard {
+            QFrame#navigationActionCard {
                 background: #ffffff;
                 border: 1px solid #dee2e6;
                 border-radius: 8px;
                 padding: 16px;
             }
-            QFrame#welcomeActionCard:hover {
+            QFrame#navigationActionCard:hover {
                 border-color: #6ea8fe;
                 background: #f8f9ff;
             }
             """
         )
+        self.rebuild_actions()
+
+    def rebuild_actions(self) -> None:
+        """按「导航面板设置」重建快捷卡片（每行最多 4 个，超出换行）。"""
+        while self._cards_layout.count():
+            item = self._cards_layout.takeAt(0)
+            row_w = item.widget()
+            if row_w is not None:
+                row_w.deleteLater()
+
+        action_ids = [
+            aid
+            for aid in read_navigation_panel_action_ids()
+            if aid in NAVIGATION_ACTION_SPECS
+        ]
+        cols = NAVIGATION_PANEL_COLUMNS_PER_ROW
+        for row_start in range(0, len(action_ids), cols):
+            row_widget = QWidget(self._cards_host)
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(16)
+            row_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            for aid in action_ids[row_start : row_start + cols]:
+                spec = NAVIGATION_ACTION_SPECS[aid]
+                card = _ActionCard(spec.emoji, spec.title, spec.description, row_widget)
+                sig = getattr(self._signals, spec.signal_name, None)
+                if sig is not None:
+                    card.clicked.connect(sig.emit)
+                row_layout.addWidget(card)
+            self._cards_layout.addWidget(row_widget)
 
     def set_system_title(self, title: str) -> None:
-        """主窗口在「系统名称配置」保存后刷新欢迎页标题。"""
+        """主窗口在「系统名称配置」保存后刷新导航面板标题。"""
         self._title_label.setText((title or "").strip() or read_system_title())
 
 
-__all__ = ["WelcomeTab"]
+# 兼容旧名称
+WelcomeTab = NavigationPanelTab
+
+__all__ = ["NavigationPanelTab", "WelcomeTab"]

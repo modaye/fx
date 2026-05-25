@@ -66,7 +66,9 @@ from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
 from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
 from fx.ui.dialogs.preferences_dialog import PreferencesDialog
+from fx.ui.dialogs.navigation_panel_settings_dialog import NavigationPanelSettingsDialog
 from fx.ui.dialogs.system_name_settings_dialog import SystemNameSettingsDialog
+from fx.ui.docx_integrity_ui import run_word_integrity_for_folder
 from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
 from fx.ui.dialogs.validity_period_settings_dialog import ValidityPeriodSettingsDialog
 from fx.ui.components.status_bar import AppStatusBar
@@ -74,7 +76,7 @@ from fx.ui.signals import AppSignals
 from fx.services.docx_integrity import DocxIntegrityTaskResult
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
-from fx.ui.welcome_tab import WelcomeTab
+from fx.ui.welcome_tab import NavigationPanelTab, WelcomeTab
 from fx.ui.file_icon_registry import FileIconRegistry, build_default_file_icon_registry
 from fx.ui.system_open import open_local_default, write_temp_copy
 from fx.ui.tabs import (
@@ -256,7 +258,7 @@ class MainWindow(QMainWindow):
 
     @property
     def signals(self) -> AppSignals:
-        """应用级信号总线（欢迎页、上下文菜单等与主窗口解耦）。"""
+        """应用级信号总线（导航面板、上下文菜单等与主窗口解耦）。"""
         return self._signals
 
     def _connect_app_signals(self) -> None:
@@ -264,6 +266,10 @@ class MainWindow(QMainWindow):
         self._signals.refresh_tree_requested.connect(self.refresh_tree)
         self._signals.import_files_requested.connect(self._welcome_import_files)
         self._signals.import_folder_requested.connect(self._welcome_import_folder)
+        self._signals.import_data_requested.connect(self._on_import_data)
+        self._signals.import_workspace_backup_requested.connect(self._on_import_workspace_backup)
+        self._signals.export_workspace_backup_requested.connect(self._on_export_workspace_backup)
+        self._signals.word_integrity_requested.connect(self._on_word_integrity_from_navigation)
         c = self._generation_task_center
         self._signals.generation_task_started.connect(c.on_task_started)
         self._signals.generation_task_progress.connect(c.on_task_progress)
@@ -281,7 +287,7 @@ class MainWindow(QMainWindow):
 
     def _import_target_folder_id(self) -> str:
         """
-        工具栏 / 菜单 / 欢迎页触发的导入落点。
+        工具栏 / 菜单 / 导航面板触发的导入落点。
 
         仅当用户在左侧树中**明确多选行里包含至少一个文件夹**时，落在**第一个选中的文件夹**；
         若仅有文件、虚拟工作表行、或树中无选中行，则落到工作空间**根目录**（与 py-tplx「未选文件夹则顶层」一致）。
@@ -362,6 +368,14 @@ class MainWindow(QMainWindow):
         if not d:
             return
         self.run_local_import_jobs([(Path(d), None)], parent_id)
+
+    def _on_word_integrity_from_navigation(self) -> None:
+        """导航面板：对当前导入目标文件夹（或根）子树执行 Word 校验。"""
+        if self._binding is None:
+            self._on_app_status_message("请先打开工作空间", 3500)
+            return
+        folder_id = self._import_target_folder_id()
+        run_word_integrity_for_folder(self, self._binding.vfs(), folder_id)
 
     def _on_import_data(self) -> None:
         """导入数据：Excel 整本入库并可选树中可见 sheet；其它格式按原文件复制。"""
@@ -466,9 +480,9 @@ class MainWindow(QMainWindow):
         self._import_worker = None
         self._import_task_id = None
 
-    def _add_welcome_tab(self) -> None:
-        welcome = WelcomeTab(self._signals, self._tabs)
-        self._tabs.addTab(welcome, "欢迎")
+    def _add_navigation_panel_tab(self) -> None:
+        panel = NavigationPanelTab(self._signals, self._tabs)
+        self._tabs.addTab(panel, "导航")
         bar = self._tabs.tabBar()
         bar.setTabButton(0, bar.ButtonPosition.RightSide, None)
 
@@ -502,7 +516,7 @@ class MainWindow(QMainWindow):
         else:
             self._model.set_vfs(vfs)
         self._tabs.clear()
-        self._add_welcome_tab()
+        self._add_navigation_panel_tab()
         display = self._workspace_display_name()
         self._apply_main_window_title(workspace_display=display)
         if self._model is not None:
@@ -865,6 +879,7 @@ class MainWindow(QMainWindow):
 
         settings_menu = bar.addMenu("设置")
         settings_menu.addAction("系统名称配置", self._on_system_name_settings)
+        settings_menu.addAction("导航面板设置…", self._on_navigation_panel_settings)
         settings_menu.addSeparator()
         settings_menu.addAction("文件冲突设置…", self._on_file_conflict_settings)
         settings_menu.addAction("模板库设置", self._on_template_library_settings)
@@ -877,7 +892,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction("关于 FX…", self._on_about)
 
     def _apply_main_window_title(self, *, workspace_display: str | None = None) -> None:
-        """按当前系统名称与工作空间名刷新主窗口标题与欢迎页。"""
+        """按当前系统名称与工作空间名刷新主窗口标题与导航面板。"""
         binding = getattr(self, "_binding", None)
         if workspace_display is None and binding is not None:
             workspace_display = self._workspace_display_name()
@@ -888,8 +903,23 @@ class MainWindow(QMainWindow):
             return
         for i in range(tabs.count()):
             w = tabs.widget(i)
-            if isinstance(w, WelcomeTab):
+            if isinstance(w, (NavigationPanelTab, WelcomeTab)):
                 w.set_system_title(title)
+
+    def _refresh_navigation_panel_actions(self) -> None:
+        """导航面板设置保存后重建快捷卡片。"""
+        tabs = getattr(self, "_tabs", None)
+        if tabs is None:
+            return
+        for i in range(tabs.count()):
+            w = tabs.widget(i)
+            if isinstance(w, (NavigationPanelTab, WelcomeTab)):
+                w.rebuild_actions()
+
+    def _on_navigation_panel_settings(self) -> None:
+        if NavigationPanelSettingsDialog(self).exec():
+            self._refresh_navigation_panel_actions()
+            self._on_app_status_message("已保存导航面板设置", 2500)
 
     def _on_system_name_settings(self) -> None:
         """打开系统显示名称配置。"""
@@ -929,7 +959,7 @@ class MainWindow(QMainWindow):
                 w.refresh_validity_row_highlight()
 
     def _build_toolbar(self) -> None:
-        """快捷入口：与欢迎页/菜单能力对应的常用操作。"""
+        """快捷入口：与导航面板/菜单能力对应的常用操作。"""
         from fx.ui.icons import Icons
 
         tb = QToolBar("主工具栏", self)
