@@ -605,10 +605,12 @@ class VfsTreeModel(QAbstractItemModel):
 
     def notify_file_content_synced(self, node_id: str) -> None:
         """
-        虚拟文件仅内容/大小变更（无增删、无重命名）时更新视图；不重建整棵树。
+        虚拟文件内容或 ``extra`` 元数据变更后更新视图；不重建整棵树。
 
-        Excel 工作簿与普通文件分别处理：工作簿需清 sheet 懒加载缓存并刷新虚拟子行。
+        须先丢弃 ``_meta`` 中该节点的缓存，否则 ``DecorationRole``（如 Word 校验红标）
+        仍会使用旧的 ``extra``。Excel 工作簿另清 sheet 懒加载缓存。
         """
+        self._meta.pop(node_id, None)
         node = self._vfs.get(node_id)
         if node is None:
             return

@@ -14,6 +14,7 @@ from PySide6.QtCore import QMimeData, QModelIndex, Qt
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
+from fx.domain.vfs_node_extra import DOCX_INTEGRITY_CORRUPT, FX_DOCX_INTEGRITY_KEY
 from fx.persistence.session import catalog_engine, init_catalog_db
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.storage.port import StoragePort
@@ -301,6 +302,36 @@ class TestVfsTreeModelWorkbookLazy:
         finally:
             session.close()
             engine.dispose()
+
+
+class TestVfsTreeModelMetadataRefresh:
+    def test_notify_file_content_synced_refreshes_extra_for_icon(
+        self, qapp, tree_model_env
+    ) -> None:
+        """Word 校验写入 ``extra`` 后应立刻刷新图标，无需整树重建。"""
+        model, vfs, _session, _engine, _root = tree_model_env
+        kids = vfs.list_children(ROOT_NODE_ID)
+        folder = next(n for n in kids if n.is_folder)
+        docx = vfs.create_file(folder.id, "report.docx", b"PK\x03\x04")
+        model.notify_folder_children_resync(folder.id)
+        docx_idx = model.index_for_node_id(docx.id)
+        assert docx_idx.isValid()
+
+        icon_before = model.data(docx_idx, Qt.ItemDataRole.DecorationRole)
+
+        vfs.merge_node_extra(docx.id, {FX_DOCX_INTEGRITY_KEY: DOCX_INTEGRITY_CORRUPT})
+        model.notify_file_content_synced(docx.id)
+        docx_idx = model.index_for_node_id(docx.id)
+        assert docx_idx.isValid()
+        assert model.node_id_from_index(docx_idx) == docx.id
+        refreshed = model._meta_for(docx.id)  # noqa: SLF001
+        assert refreshed is not None
+        assert refreshed.extra.get(FX_DOCX_INTEGRITY_KEY) == DOCX_INTEGRITY_CORRUPT
+        ptr_meta = model._meta_for(model.node_id_from_index(docx_idx))  # noqa: SLF001
+        assert ptr_meta is not None
+        assert ptr_meta.extra.get(FX_DOCX_INTEGRITY_KEY) == DOCX_INTEGRITY_CORRUPT
+        icon_after = model.data(docx_idx, Qt.ItemDataRole.DecorationRole)
+        assert icon_after.cacheKey() != icon_before.cacheKey()
 
 
 class TestVfsTreeModelExpandPerformance:
