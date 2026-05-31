@@ -174,7 +174,7 @@ class DataImportDialog(QDialog):
         splitter.setSizes([220, 600])
         layout.addWidget(splitter)
 
-        target_label = QLabel("保存到当前虚拟目录（与「导入文件」相同落点规则）")
+        target_label = QLabel("保存到当前目录（与「导入文件」相同落点规则）")
         target_label.setProperty("secondary", True)
         layout.addWidget(target_label)
 

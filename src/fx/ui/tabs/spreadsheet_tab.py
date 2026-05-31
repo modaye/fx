@@ -924,7 +924,7 @@ class SpreadsheetTab(QWidget):
             self._gen_btn.setToolTip(
                 f"{stem_doc}\n\n"
                 f"需含「{tc}」与「{OUTPUT_FILENAME_COLUMN}」列；"
-                f"生成结果默认落在数据文件所在虚拟目录。"
+                f"生成结果默认落在数据文件所在目录。"
             )
         else:
             if not df.empty:

@@ -7,8 +7,8 @@ from PySide6.QtGui import QColor
 
 from fx.domain.file_conflict import FileConflictStrategy, normalize_file_conflict_strategy
 
-DEFAULT_SYSTEM_TITLE = "FX 虚拟文件资源管理"
-DEFAULT_NAVIGATION_SUBTITLE = "工作空间 · 虚拟树 · 预览与导入"
+DEFAULT_SYSTEM_TITLE = "FX 文件资源管理"
+DEFAULT_NAVIGATION_SUBTITLE = "工作空间 · 目录树 · 预览与导入"
 _SETTINGS_KEY_SYSTEM_TITLE = "preferences/system_title"
 _SETTINGS_KEY_NAVIGATION_SUBTITLE = "preferences/navigation_subtitle"
 

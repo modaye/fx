@@ -582,7 +582,7 @@ class FileBasicContextMenuProvider(ActionProvider):
         act_open = QAction("打开", w)
         act_open.setStatusTip("导出临时文件后使用系统默认程序打开（Windows 下为 os.startfile）")
         act_open.setToolTip(
-            "先将虚拟文件写入临时路径，再按系统已关联的默认应用程序打开，"
+            "先将工作区文件写入临时路径，再按系统已关联的默认应用程序打开，"
             "等同于在资源管理器中双击该临时文件；在 Windows 上对应 os.startfile。"
         )
         act_open.setIcon(Icons.open_default())

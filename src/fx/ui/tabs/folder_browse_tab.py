@@ -79,6 +79,8 @@ class _FolderTableModel(QAbstractTableModel):
         self._icons = icons
         self._folder_id = folder_id
         self._filter_lower: str = ""
+        self._sort_column: int | None = None
+        self._sort_order = Qt.SortOrder.AscendingOrder
         self._all_rows: list[NodeDTO] = []
         self._rows: list[NodeDTO] = []
         self._reload()
@@ -90,10 +92,14 @@ class _FolderTableModel(QAbstractTableModel):
         ``reset_name_filter``：为 True 时清空名称筛选（在浏览路径变化时应为 True，避免沿用
         上级目录的筛选子串）；仅 VFS 刷新且目录未变时应为 False。
         """
+        folder_changed = folder_id != self._folder_id
         self.beginResetModel()
         self._folder_id = folder_id
         if reset_name_filter:
             self._filter_lower = ""
+        if folder_changed:
+            self._sort_column = None
+            self._sort_order = Qt.SortOrder.AscendingOrder
         self._reload()
         self.endResetModel()
 
@@ -104,20 +110,57 @@ class _FolderTableModel(QAbstractTableModel):
         self._apply_filter()
         self.endResetModel()
 
-    def _reload(self) -> None:
-        kids = self._vfs.list_children(self._folder_id)
-        folders = [c for c in kids if c.is_folder]
-        files = [c for c in kids if c.is_file]
-        folders.sort(key=lambda x: x.name.lower())
-        files.sort(key=lambda x: x.name.lower())
-        self._all_rows = folders + files
+    def clear_column_sort(self) -> None:
+        """恢复为未按列排序（与目录树一致的 VFS 子项顺序）。"""
+        if self._sort_column is None:
+            return
+        self.layoutAboutToBeChanged.emit()
+        self._sort_column = None
+        self._sort_order = Qt.SortOrder.AscendingOrder
         self._apply_filter()
+        self.layoutChanged.emit()
+
+    def sort(self, column: int, order: Qt.SortOrder = Qt.SortOrder.AscendingOrder) -> None:
+        """表头点击排序；``column < 0`` 时清除列排序。"""
+        if column < 0:
+            self.clear_column_sort()
+            return
+        self.layoutAboutToBeChanged.emit()
+        self._sort_column = column
+        self._sort_order = order
+        self._apply_filter()
+        self.layoutChanged.emit()
+
+    def _reload(self) -> None:
+        self._all_rows = list(self._vfs.list_children_ordered(self._folder_id))
+        self._apply_filter()
+
+    @staticmethod
+    def _row_sort_key(node: NodeDTO, column: int) -> tuple:
+        """列排序键；同值时以名称稳定次序。"""
+        name_key = node.name.lower()
+        if column == 0:
+            return (name_key,)
+        if column == 1:
+            return (_type_label(node).lower(), name_key)
+        if column == 2:
+            size = node.size_bytes if node.is_file and node.size_bytes is not None else -1
+            return (size, name_key)
+        if column == 3:
+            return (node.updated_at, name_key)
+        return (name_key,)
 
     def _apply_filter(self) -> None:
         if not self._filter_lower:
-            self._rows = list(self._all_rows)
+            base = list(self._all_rows)
         else:
-            self._rows = [n for n in self._all_rows if self._filter_lower in n.name.lower()]
+            base = [n for n in self._all_rows if self._filter_lower in n.name.lower()]
+        if self._sort_column is None:
+            self._rows = base
+            return
+        reverse = self._sort_order == Qt.SortOrder.DescendingOrder
+        col = self._sort_column
+        self._rows = sorted(base, key=lambda n: self._row_sort_key(n, col), reverse=reverse)
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[assignment]
         if parent.isValid():
@@ -180,7 +223,8 @@ class FolderBrowseTab(QWidget):
 
     顶栏为单行：「上一级」、可横向滚动的路径面包屑（``›`` 分隔）、右侧固定宽度名称筛选框，
     布局与视觉参考 py-tplx ``FolderViewTab``，避免搜索框占满整行。
-    切换当前浏览的文件夹时会清空名称筛选，避免沿用上级的关键字导致子目录「似乎缺项」。
+    表格支持点击列头排序；默认不启用列排序，子项顺序与目录树一致（``order_index``）。
+    切换当前浏览的文件夹时会清空名称筛选与列排序，避免沿用上级的关键字导致子目录「似乎缺项」。
 
     ``navigated`` 在目录切换时发出，供主窗口更新 Tab 标题与 ``fx_tab_key``。
 
@@ -272,6 +316,10 @@ class FolderBrowseTab(QWidget):
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for c in (1, 2, 3):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionsClickable(True)
+        hdr.setSortIndicatorShown(True)
+        self._table.setSortingEnabled(True)
+        hdr.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         self._table.clicked.connect(self._on_row_clicked)
         layout.addWidget(self._table)
 
@@ -358,12 +406,17 @@ class FolderBrowseTab(QWidget):
         at_root = self._model.folder_id == ROOT_NODE_ID
         self._up_btn.setEnabled(not at_root)
 
+    def _clear_table_sort_indicator(self) -> None:
+        hdr = self._table.horizontalHeader()
+        hdr.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+
     def _navigate_to(self, folder_id: str) -> None:
         changed = folder_id != self._model.folder_id
         if changed:
             self._filter_edit.blockSignals(True)
             self._filter_edit.clear()
             self._filter_edit.blockSignals(False)
+            self._clear_table_sort_indicator()
         self._model.set_folder_id(folder_id, reset_name_filter=changed)
         self._rebuild_crumbs_after_model_change()
 
@@ -379,6 +432,7 @@ class FolderBrowseTab(QWidget):
         self._filter_edit.blockSignals(True)
         self._filter_edit.clear()
         self._filter_edit.blockSignals(False)
+        self._clear_table_sort_indicator()
         self._model.set_folder_id(pid, reset_name_filter=True)
         self._rebuild_crumbs_after_model_change()
 
@@ -403,6 +457,7 @@ class FolderBrowseTab(QWidget):
             self._filter_edit.blockSignals(True)
             self._filter_edit.clear()
             self._filter_edit.blockSignals(False)
+            self._clear_table_sort_indicator()
             self._model.set_folder_id(node.id, reset_name_filter=True)
             self._rebuild_crumbs_after_model_change()
             return

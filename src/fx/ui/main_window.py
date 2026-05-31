@@ -941,7 +941,7 @@ class MainWindow(QMainWindow):
 
         act_save_tab = QAction("保存当前编辑页到工作区", self)
         act_save_tab.setShortcut(QKeySequence("Ctrl+S"))
-        act_save_tab.setStatusTip("保存当前打开的文本或表格编辑页到虚拟工作区")
+        act_save_tab.setStatusTip("保存当前打开的文本或表格编辑页到工作区")
         act_save_tab.triggered.connect(self._on_save_active_tab)
         file_menu.addAction(act_save_tab)
 
@@ -1147,7 +1147,7 @@ class MainWindow(QMainWindow):
             f"关于 {system_title}",
             f"<h3>{system_title}</h3>"
             f"<p>版本 <b>{ver}</b> · PySide6 · SQLModel</p>"
-            "<p>虚拟目录树、多工作空间、文档预览、Excel 工作表树、文档合并与导出等。</p>",
+            "<p>目录树、多工作空间、文档预览、Excel 工作表树、文档合并与导出等。</p>",
         )
 
     def _attach_tree_context_menu(self) -> None:

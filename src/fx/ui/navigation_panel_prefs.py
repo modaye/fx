@@ -80,7 +80,7 @@ NAVIGATION_ACTION_SPECS: dict[str, NavigationActionSpec] = {
         "导入数据源",
         "📊",
         "导入数据源",
-        "预览并导入 Excel / CSV 等数据文件到虚拟目录",
+        "预览并导入 Excel / CSV 等数据文件到工作空间目录",
         "import_data_requested",
     ),
     NAV_IMPORT_WORKSPACE: NavigationActionSpec(

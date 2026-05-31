@@ -896,7 +896,7 @@ def batch_convert_docx_to_pdf_in_vfs(
             return
         QMessageBox.information(host, title, "没有可写入的 PDF。")
         return
-    summary = "；".join(parts) + "，已写入各文件所在虚拟目录。"
+    summary = "；".join(parts) + "，已写入各文件所在目录。"
     QMessageBox.information(host, "完成", summary)
     _emit_status(host, summary)
 
@@ -944,7 +944,7 @@ class MultiFileLocalActionsProvider(ActionProvider):
 
         act_export = QAction(f"另存为… ({len(nodes)})", w)
         act_export.setIcon(Icons.save())
-        act_export.setToolTip("将所选虚拟文件按原名（重名自动加序号）另存到所选的本机文件夹")
+        act_export.setToolTip("将所选文件按原名（重名自动加序号）另存到所选的本机文件夹")
         act_export.triggered.connect(_export_local)  # type: ignore[arg-type]
         menu.addAction(act_export)
 
@@ -957,7 +957,7 @@ class MultiFileLocalActionsProvider(ActionProvider):
         act_pdf = QAction(f"转换为 PDF ({len(nodes)})", w)
         act_pdf.setIcon(Icons.file_pdf())
         act_pdf.setToolTip(
-            "将所选 Word 依次转为 PDF，写入各文件所在虚拟目录；"
+            "将所选 Word 依次转为 PDF，写入各文件所在目录；"
             "输出名为「源文件名.pdf」，冲突按「设置 → 文件名冲突」处理。"
         )
         act_pdf.triggered.connect(_to_pdf_vfs)  # type: ignore[arg-type]
@@ -969,7 +969,7 @@ class MultiFileLocalActionsProvider(ActionProvider):
         act_dbl = QAction(f"转换为双层 PDF ({len(nodes)})", w)
         act_dbl.setIcon(Icons.file_pdf())
         act_dbl.setToolTip(
-            "将所选 Word 依次转为双层 PDF，写入各文件所在虚拟目录；"
+            "将所选 Word 依次转为双层 PDF，写入各文件所在目录；"
             "输出名与冲突策略同「转换为 PDF」。"
         )
         act_dbl.triggered.connect(_to_double_vfs)  # type: ignore[arg-type]
