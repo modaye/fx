@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor
 
 from fx.domain.file_conflict import FileConflictStrategy, normalize_file_conflict_strategy
+from fx.domain.goal_seek import GoalSeekPreset, new_preset_id, preset_from_dict, preset_to_dict
 
 DEFAULT_SYSTEM_TITLE = "FX 文件资源管理"
 DEFAULT_NAVIGATION_SUBTITLE = "工作空间 · 目录树 · 预览与导入"
@@ -31,6 +34,25 @@ _DEFAULT_VALIDITY_WARN_DAYS = 30
 _DEFAULT_VALIDITY_EXPIRED_BG = "#FFCDD2"
 _DEFAULT_VALIDITY_URGENT_BG = "#FFE0B2"
 _DEFAULT_VALIDITY_WARN_BG = "#FFF9C4"
+
+_SETTINGS_KEY_GOAL_SEEK_PRESETS = "preferences/excel_goal_seek_presets"
+
+_DEFAULT_GOAL_SEEK_PRESETS: tuple[GoalSeekPreset, ...] = (
+    GoalSeekPreset(
+        id="default-fengwang",
+        label="封网后",
+        goal_header_pattern=r"封网后-状态方程",
+        var_header_pattern=r"封网后δn",
+        goal_value=0.0,
+    ),
+    GoalSeekPreset(
+        id="default-luoxian",
+        label="落线",
+        goal_header_pattern=r"落线-状态方程",
+        var_header_pattern=r"落线δn",
+        goal_value=0.0,
+    ),
+)
 
 
 def read_system_title() -> str:
@@ -242,11 +264,69 @@ def write_validity_warn_bg_color(value: QColor) -> None:
     settings.setValue(_SETTINGS_KEY_VALIDITY_WARN_BG, value.name(QColor.NameFormat.HexRgb))
 
 
+def read_goal_seek_presets() -> list[GoalSeekPreset]:
+    """读取全局 Excel 单变量求解规则列表（正则匹配表头）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_GOAL_SEEK_PRESETS)
+    if raw is None or raw == "":
+        return list(_DEFAULT_GOAL_SEEK_PRESETS)
+    try:
+        if isinstance(raw, str):
+            data = json.loads(raw)
+        elif isinstance(raw, (list, tuple)):
+            data = list(raw)
+        else:
+            return list(_DEFAULT_GOAL_SEEK_PRESETS)
+    except (json.JSONDecodeError, TypeError):
+        return list(_DEFAULT_GOAL_SEEK_PRESETS)
+    if not isinstance(data, list):
+        return list(_DEFAULT_GOAL_SEEK_PRESETS)
+    out: list[GoalSeekPreset] = []
+    seen: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        p = preset_from_dict(item)
+        if p is None or p.id in seen:
+            continue
+        seen.add(p.id)
+        out.append(p)
+    return out if out else list(_DEFAULT_GOAL_SEEK_PRESETS)
+
+
+def write_goal_seek_presets(presets: list[GoalSeekPreset]) -> None:
+    """持久化求解规则；空列表时恢复为内置默认两条。"""
+    settings = QSettings()
+    cleaned: list[GoalSeekPreset] = []
+    seen: set[str] = set()
+    for p in presets:
+        if not p.goal_header_pattern.strip() or not p.var_header_pattern.strip():
+            continue
+        pid = p.id.strip() or new_preset_id()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        cleaned.append(
+            GoalSeekPreset(
+                id=pid,
+                label=p.label.strip(),
+                goal_header_pattern=p.goal_header_pattern.strip(),
+                var_header_pattern=p.var_header_pattern.strip(),
+                goal_value=float(p.goal_value),
+            ),
+        )
+    if not cleaned:
+        cleaned = list(_DEFAULT_GOAL_SEEK_PRESETS)
+    payload = json.dumps([preset_to_dict(p) for p in cleaned], ensure_ascii=False)
+    settings.setValue(_SETTINGS_KEY_GOAL_SEEK_PRESETS, payload)
+
+
 __all__ = [
     "DEFAULT_NAVIGATION_SUBTITLE",
     "DEFAULT_SYSTEM_TITLE",
     "format_main_window_title",
     "read_file_conflict_strategy",
+    "read_goal_seek_presets",
     "read_navigation_subtitle",
     "read_system_title",
     "read_layer_double_pdf_dpi",
@@ -259,6 +339,7 @@ __all__ = [
     "read_validity_warn_bg_color",
     "read_validity_warn_within_days",
     "write_file_conflict_strategy",
+    "write_goal_seek_presets",
     "write_navigation_subtitle",
     "write_system_title",
     "write_layer_double_pdf_dpi",

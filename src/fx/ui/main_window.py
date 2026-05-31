@@ -73,6 +73,7 @@ from fx.ui.dialogs.navigation_panel_settings_dialog import NavigationPanelSettin
 from fx.ui.dialogs.system_name_settings_dialog import SystemNameSettingsDialog
 from fx.ui.docx_integrity_ui import run_word_integrity_for_folder
 from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
+from fx.ui.dialogs.excel_goal_seek_settings_dialog import ExcelGoalSeekSettingsDialog
 from fx.ui.dialogs.validity_period_settings_dialog import ValidityPeriodSettingsDialog
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.signals import AppSignals
@@ -967,6 +968,7 @@ class MainWindow(QMainWindow):
         settings_menu.addAction("模板库设置", self._on_template_library_settings)
         settings_menu.addAction("转换为双层 PDF 设置…", self._on_double_pdf_settings)
         settings_menu.addAction("有效期标识字符设置", self._on_validity_period_settings)
+        settings_menu.addAction("Excel 变量求解规则…", self._on_excel_goal_seek_settings)
         settings_menu.addSeparator()
         settings_menu.addAction("导出文件设置…", self._on_preferences)
 
@@ -1041,6 +1043,18 @@ class MainWindow(QMainWindow):
             w = self._tabs.widget(i)
             if isinstance(w, SpreadsheetTab):
                 w.refresh_validity_row_highlight()
+
+    def _on_excel_goal_seek_settings(self) -> None:
+        """打开 Excel 单变量求解（Goal Seek）全局正则规则设置。"""
+        if ExcelGoalSeekSettingsDialog(self).exec():
+            self._refresh_all_spreadsheet_goal_seek_ui()
+            self._on_app_status_message("已保存 Excel 变量求解规则", 2500)
+
+    def _refresh_all_spreadsheet_goal_seek_ui(self) -> None:
+        for i in range(self._tabs.count()):
+            w = self._tabs.widget(i)
+            if isinstance(w, SpreadsheetTab):
+                w.refresh_goal_seek_ui()
 
     def _build_toolbar(self) -> None:
         """快捷入口：与导航面板/菜单能力对应的常用操作。"""

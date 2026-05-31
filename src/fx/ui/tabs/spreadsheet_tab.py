@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 from loguru import logger
 
+from fx.domain.goal_seek import MatchedGoalSeek
 from fx.domain.template_generation import (
     OUTPUT_FILENAME_COLUMN,
     TEMPLATE_FILE_COLUMNS,
@@ -41,15 +43,17 @@ from fx.services.batch_docx_generation import (
     BatchDocxBatchResult,
     planned_batch_docx_output_collides_existing_file,
 )
+from fx.services.excel_goal_seek_service import match_presets_on_sheet
 from fx.services.spreadsheet_service import SpreadsheetService
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog
 from fx.ui.dialogs.column_config_dialog import ColumnConfigDialog
 from fx.ui.models.dataframe_table_model import DataFrameTableModel
 from fx.ui.system_open import open_local_default, write_temp_copy
-from fx.ui.user_preferences import read_file_conflict_strategy
+from fx.ui.user_preferences import read_file_conflict_strategy, read_goal_seek_presets
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.workers.batch_docx_generation_worker import BatchDocxGenerationWorker
+from fx.ui.workers.excel_goal_seek_worker import ExcelGoalSeekWorker
 from fx.ui.workers.spreadsheet_preview_load_worker import SpreadsheetPreviewLoadWorker
 
 if TYPE_CHECKING:
@@ -193,6 +197,10 @@ class SpreadsheetTab(QWidget):
         self._prepare_spreadsheet_destroy_done: bool = False
         # 最近一次成功加载的工作表名；批量生成进行中阻止切换表时用于恢复下拉框。
         self._fx_last_committed_sheet: str | None = None
+        self._goal_seek_worker: ExcelGoalSeekWorker | None = None
+        self._goal_seek_task_id: str | None = None
+        self._goal_seek_matches: list[MatchedGoalSeek] = []
+        self._goal_seek_buttons: dict[str, QPushButton] = {}
 
         self._setup_ui()
         if self._signals is not None:
@@ -237,6 +245,13 @@ class SpreadsheetTab(QWidget):
         self._search.textChanged.connect(self._on_search)
         top.addWidget(self._search)
         top.addStretch()
+
+        self._goal_seek_actions = QWidget(self._content)
+        self._goal_seek_actions_layout = QHBoxLayout(self._goal_seek_actions)
+        self._goal_seek_actions_layout.setContentsMargins(0, 0, 0, 0)
+        self._goal_seek_actions_layout.setSpacing(6)
+        self._goal_seek_actions.setVisible(False)
+        top.addWidget(self._goal_seek_actions)
 
         self._excel_open_btn = QPushButton("Excel打开")
         self._excel_open_btn.setToolTip(
@@ -318,6 +333,12 @@ class SpreadsheetTab(QWidget):
         """全局「有效期行底色」设置保存后，由主窗口调用以刷新当前表着色。"""
         self._model.refresh_validity_row_backgrounds()
 
+    def refresh_goal_seek_ui(self) -> None:
+        """全局变量求解规则保存后，由主窗口调用以刷新工具栏求解按钮。"""
+        sheet = self._sheet_combo.currentText() or self.property("fx_sheet_name")
+        if sheet and self._file_format in {".xlsx", ".xlsm"}:
+            self._refresh_goal_seek_buttons(str(sheet))
+
     def _load_file(self) -> None:
         try:
             self._raw = self._vfs.read_file_bytes(self._node_id)
@@ -370,7 +391,155 @@ class SpreadsheetTab(QWidget):
 
     def _update_excel_open_button_visibility(self) -> None:
         """仅 Excel 工作簿（.xlsx / .xlsm）显示「Excel打开」。"""
-        self._excel_open_btn.setVisible(self._file_format in {".xlsx", ".xlsm"})
+        is_excel = self._file_format in {".xlsx", ".xlsm"}
+        self._excel_open_btn.setVisible(is_excel)
+        if not is_excel:
+            self._clear_goal_seek_buttons()
+
+    @staticmethod
+    def _goal_seek_button_label(matched: MatchedGoalSeek) -> str:
+        label = matched.preset.label.strip()
+        if label:
+            return f"{label}(变量)求解"
+        return "(变量)求解"
+
+    def _clear_goal_seek_buttons(self) -> None:
+        self._goal_seek_matches = []
+        self._goal_seek_buttons.clear()
+        while self._goal_seek_actions_layout.count():
+            item = self._goal_seek_actions_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._goal_seek_actions.setVisible(False)
+
+    def _refresh_goal_seek_buttons(self, sheet_name: str) -> None:
+        """根据完整表头与全局正则规则显示/隐藏求解按钮。"""
+        self._clear_goal_seek_buttons()
+        if self._file_format not in {".xlsx", ".xlsm"} or not self._raw:
+            return
+        if sys.platform != "win32":
+            return
+        try:
+            matches = match_presets_on_sheet(self._raw, sheet_name, read_goal_seek_presets())
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[goal_seek] 表头匹配失败: {}", e)
+            return
+        if not matches:
+            return
+        self._goal_seek_matches = matches
+        busy = self._goal_seek_worker is not None and self._goal_seek_worker.isRunning()
+        for matched in matches:
+            btn = QPushButton(self._goal_seek_button_label(matched))
+            tip = (
+                f"公式列：{matched.goal_header}\n"
+                f"变量列：{matched.var_header}\n"
+                f"目标值：{matched.preset.goal_value}"
+            )
+            btn.setToolTip(tip)
+            btn.setEnabled(not busy)
+            pid = matched.preset.id
+            btn.clicked.connect(lambda _checked=False, m=matched: self._on_goal_seek_clicked(m))
+            self._goal_seek_buttons[pid] = btn
+            self._goal_seek_actions_layout.addWidget(btn)
+        self._goal_seek_actions.setVisible(True)
+
+    def _set_goal_seek_buttons_enabled(self, enabled: bool) -> None:
+        for btn in self._goal_seek_buttons.values():
+            btn.setEnabled(enabled)
+
+    def _on_goal_seek_clicked(self, matched: MatchedGoalSeek) -> None:
+        if self._file_format not in {".xlsx", ".xlsm"}:
+            return
+        if sys.platform != "win32":
+            QMessageBox.information(
+                self,
+                "变量求解",
+                "Excel 单变量求解需要 Windows 与本机 Microsoft Excel。",
+            )
+            return
+        if self._goal_seek_worker is not None and self._goal_seek_worker.isRunning():
+            QMessageBox.information(self, "请稍候", "已有变量求解任务正在进行。")
+            return
+        sheet_name = str(self.property("fx_sheet_name") or self._sheet_combo.currentText())
+        if not sheet_name:
+            return
+        try:
+            data = self._raw if self._raw else self._vfs.read_file_bytes(self._node_id)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "变量求解", f"无法读取工作簿：\n{e}")
+            return
+
+        task_id = f"goal-seek-{uuid.uuid4().hex[:10]}"
+        title = self._goal_seek_button_label(matched)
+        sb = getattr(self._host, "status_bar", None)
+        if sb is not None:
+            sb.start_task(
+                task_id,
+                title,
+                total=0,
+                current=0,
+                status_text="正在启动 Excel…",
+            )
+        self._goal_seek_task_id = task_id
+        self._set_goal_seek_buttons_enabled(False)
+
+        worker = ExcelGoalSeekWorker(
+            data,
+            file_name=self._file_name,
+            sheet_name=sheet_name,
+            matched=matched,
+            parent=self,
+        )
+        self._goal_seek_worker = worker
+
+        def on_progress(cur: int, total: int, msg: str) -> None:
+            if sb is not None:
+                if total > 0:
+                    sb.update_task(
+                        task_id,
+                        current=cur,
+                        total=total,
+                        status_text=msg,
+                    )
+                else:
+                    sb.update_task(task_id, status_text=msg)
+
+        def on_failed(msg: str) -> None:
+            self._goal_seek_worker = None
+            self._goal_seek_task_id = None
+            self._set_goal_seek_buttons_enabled(True)
+            if sb is not None:
+                sb.fail_task(task_id, msg)
+            QMessageBox.warning(self, "变量求解失败", msg)
+
+        def on_finished_ok(new_bytes: bytes, ok: int, fail: int) -> None:
+            self._goal_seek_worker = None
+            self._goal_seek_task_id = None
+            try:
+                self._vfs.write_file_bytes(self._node_id, new_bytes)
+                self._raw = new_bytes
+                self._load_sheet(sheet_name)
+                summary = f"完成：成功 {ok} 行"
+                if fail:
+                    summary += f"，失败 {fail} 行"
+                if sb is not None:
+                    sb.finish_task(task_id, status_text=summary)
+                self._emit_status(summary, 4000)
+                if fail:
+                    QMessageBox.information(self, title, f"{summary}。\n请查看状态栏任务详情。")
+            except Exception as e:  # noqa: BLE001
+                if sb is not None:
+                    sb.fail_task(task_id, str(e))
+                QMessageBox.warning(self, "写入失败", str(e))
+            finally:
+                self._set_goal_seek_buttons_enabled(True)
+
+        worker.progress.connect(on_progress)
+        worker.failed.connect(on_failed)
+        worker.finished_ok.connect(on_finished_ok)
+        worker.finished.connect(lambda: setattr(self, "_goal_seek_worker", None))
+        worker.start()
 
     def _on_excel_open_clicked(self) -> None:
         """导出临时副本并用系统默认程序打开，便于在 Excel 中编辑完整工作簿。"""
@@ -458,6 +627,10 @@ class SpreadsheetTab(QWidget):
                 self._fx_last_committed_sheet = sheet_name
                 self._sync_workbook_tab_caption(sheet_name)
             self._refresh_batch_generate_ui()
+            if self._file_format in {".xlsx", ".xlsm"}:
+                self._refresh_goal_seek_buttons(sheet_name)
+            else:
+                self._clear_goal_seek_buttons()
             self._schedule_table_view_refresh()
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "加载失败", f"无法加载数据:\n{e}")
@@ -1036,6 +1209,11 @@ class SpreadsheetTab(QWidget):
             self._wait_batch_worker_exit(bw, timeout_ms=120_000)
         self._disconnect_batch_worker(bw)
         self._clear_batch_worker()
+        gw = self._goal_seek_worker
+        if gw is not None and gw.isRunning():
+            gw.requestInterruption()
+            gw.wait(30_000)
+        self._goal_seek_worker = None
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         """取消挂起的表格加载任务后再销毁。"""
