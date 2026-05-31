@@ -51,6 +51,7 @@ from fx.persistence.session import catalog_engine, registry_engine
 from fx.persistence.tables import WorkspaceRow
 from fx.services.excel_metadata import is_workbook_filename
 from fx.services.local_import_filters import should_skip_local_import_filename
+from fx.services.directory_visibility import get_directory_visibility_policy
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.services.workspace_registry import (
     AppPaths,
@@ -591,13 +592,20 @@ class MainWindow(QMainWindow):
         if self._binding is not None:
             self._binding.close()
         root = self._workspace_root()
+        visibility = get_directory_visibility_policy()
         self._binding = CatalogBinding(root)
         vfs = self._binding.vfs()
         if self._model is None:
-            self._model = VfsTreeModel(vfs, self._file_icons, self)
+            self._model = VfsTreeModel(
+                vfs,
+                self._file_icons,
+                self,
+                directory_visibility=visibility,
+            )
             self._tree.setModel(self._model)
         else:
             self._model.set_vfs(vfs)
+            self._model.set_directory_visibility(visibility)
         self._tabs.clear()
         self._add_navigation_panel_tab()
         display = self._workspace_display_name()
@@ -1469,6 +1477,7 @@ class MainWindow(QMainWindow):
             self,
             self._tabs,
             action_registry=self._action_registry,
+            directory_visibility=get_directory_visibility_policy(),
         )
         tab.setProperty("fx_tab_key", key)
         tab.navigated.connect(lambda fid, title, t=tab: self._on_folder_tab_navigated(t, fid, title))

@@ -14,3 +14,7 @@ PaddleOCR-json_v1.4.1_windows_x64/
 .idea/
 .fx/
 *.zip
+
+# 本地开发配置（勿提交；分发包不包含）
+.env
+config.toml

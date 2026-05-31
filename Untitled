@@ -1,0 +1,2 @@
+FX_DEBUG=true
+FX_HIDDEN_FOLDERS=dev_only,.private

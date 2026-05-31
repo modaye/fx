@@ -13,6 +13,7 @@ from PySide6.QtCore import QAbstractItemModel, QByteArray, QMimeData, QModelInde
 from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
 from fx.services.excel_metadata import is_workbook_filename, is_workbook_node, visible_sheet_names
+from fx.services.directory_visibility import DirectoryVisibilityPolicy
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.builtin_actions import normalize_delete_targets
 from fx.ui.sidebar_tree_debug import sidebar_tree_debug_enabled
@@ -74,9 +75,12 @@ class VfsTreeModel(QAbstractItemModel):
         vfs: VirtualFsService,
         icon_registry: FileIconRegistry | None = None,
         parent: Any = None,
+        *,
+        directory_visibility: DirectoryVisibilityPolicy | None = None,
     ) -> None:
         super().__init__(parent)
         self._vfs = vfs
+        self._visibility = directory_visibility
         self._root_id = vfs.root_id()
         self._cache: dict[str, list[str]] = {}
         self._row_index: dict[str, dict[str, int]] = {}
@@ -150,6 +154,13 @@ class VfsTreeModel(QAbstractItemModel):
         for p in to_drop:
             p.deleteLater()
 
+    def set_directory_visibility(self, policy: DirectoryVisibilityPolicy | None) -> None:
+        """更新目录隐藏策略并刷新树结构缓存。"""
+        if policy is self._visibility:
+            return
+        self._visibility = policy
+        self.invalidate_and_reset()
+
     def set_vfs(self, vfs: VirtualFsService) -> None:
         """切换工作空间：必须全量重置（数据源替换）。"""
         self.beginResetModel()
@@ -160,6 +171,11 @@ class VfsTreeModel(QAbstractItemModel):
         self._root_id = vfs.root_id()
         self._clear_tree_structure_caches()
         self.endResetModel()
+
+    def _filter_nodes_for_ui(self, nodes: list[NodeDTO]) -> list[NodeDTO]:
+        if self._visibility is None:
+            return nodes
+        return self._visibility.filter_nodes(nodes, self._vfs)
 
     def _clear_tree_structure_caches(self) -> None:
         self._cache.clear()
@@ -283,6 +299,7 @@ class VfsTreeModel(QAbstractItemModel):
         parent_id: str,
         nodes: list[NodeDTO],
     ) -> list[str]:
+        nodes = self._filter_nodes_for_ui(nodes)
         kids = [n.id for n in nodes]
         self._assign_parent_children_ids(parent_id, kids)
         folder_ids: list[str] = []
@@ -291,9 +308,14 @@ class VfsTreeModel(QAbstractItemModel):
             if n.is_folder:
                 folder_ids.append(n.id)
         if folder_ids:
-            counts = self._vfs.child_counts_for_parents(folder_ids)
-            for fid in folder_ids:
-                self._child_count_hint[fid] = counts.get(fid, 0)
+            if self._visibility is not None and not self._visibility.show_all:
+                for fid in folder_ids:
+                    sub = self._filter_nodes_for_ui(self._vfs.list_children_ordered(fid))
+                    self._child_count_hint[fid] = len(sub)
+            else:
+                counts = self._vfs.child_counts_for_parents(folder_ids)
+                for fid in folder_ids:
+                    self._child_count_hint[fid] = counts.get(fid, 0)
         return kids
 
     def _folder_child_vfs_ids(self, parent_id: str) -> list[str]:
@@ -312,6 +334,10 @@ class VfsTreeModel(QAbstractItemModel):
         cached = self._cache.get(folder_id)
         if cached is not None:
             return len(cached) > 0
+        if self._visibility is not None and not self._visibility.show_all:
+            visible = self._filter_nodes_for_ui(self._vfs.list_children_ordered(folder_id))
+            self._child_count_hint[folder_id] = len(visible)
+            return len(visible) > 0
         hint = self._child_count_hint.get(folder_id)
         if hint is not None:
             return hint > 0

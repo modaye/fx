@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from fx.domain.dtos import NodeDTO
+from fx.services.directory_visibility import DirectoryVisibilityPolicy
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext, ActionRegistry
 from fx.ui.file_icon_registry import FileIconRegistry
@@ -73,10 +74,18 @@ def _format_local_datetime(dt) -> str:  # noqa: ANN001
 class _FolderTableModel(QAbstractTableModel):
     HEADERS = ["名称", "类型", "大小", "修改时间"]
 
-    def __init__(self, vfs: VirtualFsService, folder_id: str, icons: FileIconRegistry) -> None:
+    def __init__(
+        self,
+        vfs: VirtualFsService,
+        folder_id: str,
+        icons: FileIconRegistry,
+        *,
+        directory_visibility: DirectoryVisibilityPolicy | None = None,
+    ) -> None:
         super().__init__()
         self._vfs = vfs
         self._icons = icons
+        self._visibility = directory_visibility
         self._folder_id = folder_id
         self._filter_lower: str = ""
         self._sort_column: int | None = None
@@ -131,8 +140,14 @@ class _FolderTableModel(QAbstractTableModel):
         self._apply_filter()
         self.layoutChanged.emit()
 
+    def set_directory_visibility(self, policy: DirectoryVisibilityPolicy | None) -> None:
+        self._visibility = policy
+
     def _reload(self) -> None:
-        self._all_rows = list(self._vfs.list_children_ordered(self._folder_id))
+        rows = list(self._vfs.list_children_ordered(self._folder_id))
+        if self._visibility is not None:
+            rows = self._visibility.filter_nodes(rows, self._vfs)
+        self._all_rows = rows
         self._apply_filter()
 
     @staticmethod
@@ -244,6 +259,7 @@ class FolderBrowseTab(QWidget):
         parent: QWidget | None = None,
         *,
         action_registry: ActionRegistry | None = None,
+        directory_visibility: DirectoryVisibilityPolicy | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FolderBrowseTab")
@@ -251,7 +267,13 @@ class FolderBrowseTab(QWidget):
         self._icons = icons
         self._host = host
         self._action_registry = action_registry
-        self._model = _FolderTableModel(vfs, folder_node_id, icons)
+        self._visibility = directory_visibility
+        self._model = _FolderTableModel(
+            vfs,
+            folder_node_id,
+            icons,
+            directory_visibility=directory_visibility,
+        )
         self._setup_ui()
         self._emit_nav_title()
 
@@ -365,8 +387,25 @@ class FolderBrowseTab(QWidget):
         fid = self._model.folder_id
         self.navigated.emit(fid, self._tab_title_for_folder(fid))
 
+    def apply_directory_visibility(self, policy: DirectoryVisibilityPolicy | None) -> None:
+        """配置变更后更新列表与面包屑，并在当前目录被隐藏时跳转到可见祖先。"""
+        self._visibility = policy
+        self._model.set_directory_visibility(policy)
+        self._redirect_if_current_obscured()
+        self.refresh_listing()
+
+    def _redirect_if_current_obscured(self) -> None:
+        if self._visibility is None or self._visibility.show_all:
+            return
+        fid = self._model.folder_id
+        if not self._visibility.is_obscured(fid, self._vfs):
+            return
+        target = self._visibility.nearest_visible_ancestor_id(fid, self._vfs)
+        if target != fid:
+            self._model.set_folder_id(target, reset_name_filter=True)
+
     def _path_segments(self, folder_id: str) -> list[tuple[str, str]]:
-        """自根到当前 (标题, 节点 id)。"""
+        """自根到当前 (标题, 节点 id)；隐藏路径段在非调试模式下不展示。"""
         chain: list[tuple[str, str]] = []
         cur: str | None = folder_id
         while cur:
@@ -376,7 +415,18 @@ class FolderBrowseTab(QWidget):
             chain.append((n.name if cur != ROOT_NODE_ID else "工作空间", cur))
             cur = n.parent_id
         chain.reverse()
-        return chain
+        if self._visibility is None or self._visibility.show_all:
+            return chain
+        return [(title, nid) for title, nid in chain if not self._visibility.is_obscured(nid, self._vfs)]
+
+    def _visible_parent_id(self, folder_id: str) -> str | None:
+        """上一级可见文件夹；根之上为 None。"""
+        n = self._vfs.get(folder_id)
+        if n is None or n.parent_id is None:
+            return None
+        if self._visibility is None or self._visibility.show_all:
+            return n.parent_id
+        return self._visibility.nearest_visible_ancestor_id(folder_id, self._vfs)
 
     def _rebuild_breadcrumbs(self) -> None:
         while self._crumb_layout.count():
@@ -425,10 +475,9 @@ class FolderBrowseTab(QWidget):
         self._emit_nav_title()
 
     def _go_up(self) -> None:
-        n = self._vfs.get(self._model.folder_id)
-        if n is None or n.parent_id is None:
+        pid = self._visible_parent_id(self._model.folder_id)
+        if pid is None:
             return
-        pid = n.parent_id
         self._filter_edit.blockSignals(True)
         self._filter_edit.clear()
         self._filter_edit.blockSignals(False)
@@ -469,6 +518,7 @@ class FolderBrowseTab(QWidget):
 
     def refresh_listing(self) -> None:
         """VFS 变更后刷新当前目录列表与面包屑文案。"""
+        self._redirect_if_current_obscured()
         fid = self._model.folder_id
         self._model.set_folder_id(fid)
         self._rebuild_breadcrumbs()
