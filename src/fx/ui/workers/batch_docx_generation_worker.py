@@ -71,7 +71,10 @@ class BatchDocxGenerationWorker(QThread):
             )
             self.finished_ok.emit(result)
         except Exception as e:  # noqa: BLE001
-            self.failed.emit(str(e))
+            if self.isInterruptionRequested():
+                self.finished_ok.emit(BatchDocxBatchResult(cancelled=True))
+            else:
+                self.failed.emit(str(e))
         finally:
             session.close()
             engine.dispose()

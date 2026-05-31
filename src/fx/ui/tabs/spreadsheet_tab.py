@@ -6,9 +6,10 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QRect, Qt, QSortFilterProxyModel, QTimer
+from PySide6.QtCore import QEventLoop, QRect, Qt, QSortFilterProxyModel, QTimer
 from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -731,35 +732,52 @@ class SpreadsheetTab(QWidget):
         self._batch_worker = None
         self._active_batch_task_id = None
 
+    def _disconnect_batch_worker(self, worker: BatchDocxGenerationWorker | None) -> None:
+        if worker is None:
+            return
+        for sig in (worker.progress, worker.finished_ok, worker.failed, worker.finished):
+            try:
+                sig.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+
+    def _wait_batch_worker_exit(self, worker: BatchDocxGenerationWorker, *, timeout_ms: int) -> bool:
+        """
+        协作式等待批量生成线程结束，并泵送 Qt 事件以便 ``finished_ok`` 在主线程执行。
+
+        不使用 ``QThread.terminate()``：渲染 Word / SQLAlchemy 中途强杀会导致进程崩溃。
+        """
+        elapsed = 0
+        step = 50
+        while worker.isRunning() and elapsed < timeout_ms:
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, step)
+            if worker.wait(step):
+                return True
+            elapsed += step
+        return not worker.isRunning()
+
     def _on_cancel_generation_requested(self, task_id: str) -> None:
         if task_id != self._active_batch_task_id:
             return
         w = self._batch_worker
         if w is None or not w.isRunning():
             return
-        from fx.services.batch_docx_generation import BatchDocxBatchResult
-        from fx.ui.worker_lifecycle import stop_qthread
-
         w.requestInterruption()
-        if w.wait(400):
+        sb = getattr(self._host, "status_bar", None)
+        if sb is not None:
+            sb.update_task(task_id, status_text="正在取消（等待当前行结束）…")
+        if self._wait_batch_worker_exit(w, timeout_ms=600_000):
             return
-        for sig in (w.finished_ok, w.failed, w.progress):
-            try:
-                sig.disconnect()
-            except (RuntimeError, TypeError):
-                pass
-        if stop_qthread(w, cooperative_ms=0, terminate_wait_ms=8000):
-            self._clear_batch_worker()
-            sb = getattr(self._host, "status_bar", None)
-            if sb is not None:
-                sb.fail_task(task_id, "已取消")
-            cancelled = BatchDocxBatchResult(cancelled=True)
-            sig_bus = self._signals
-            if sig_bus is not None:
-                sig_bus.generation_task_finished.emit(task_id, cancelled)
-                sig_bus.generation_completed.emit(0)
+        if w.isRunning():
+            QMessageBox.warning(
+                self,
+                "批量生成",
+                "当前行仍在渲染，暂时无法停止。请等待本行完成后任务会自动结束。",
+            )
 
     def _on_batch_done(self, task_id: str, result: BatchDocxBatchResult) -> None:
+        if task_id != self._active_batch_task_id:
+            return
         sb = getattr(self._host, "status_bar", None)
         total_rows = result.success + result.skipped + result.failed
         text = f"成功 {result.success}，跳过 {result.skipped}，失败 {result.failed}"
@@ -794,6 +812,8 @@ class SpreadsheetTab(QWidget):
             QMessageBox.information(self, "批量生成", text)
 
     def _on_batch_failed(self, task_id: str, message: str) -> None:
+        if task_id != self._active_batch_task_id:
+            return
         sb = getattr(self._host, "status_bar", None)
         if sb is not None:
             sb.fail_task(task_id, message)
@@ -1010,6 +1030,12 @@ class SpreadsheetTab(QWidget):
         w = self._sheet_worker
         if w is not None and w.isRunning():
             w.wait(120_000)
+        bw = self._batch_worker
+        if bw is not None and bw.isRunning():
+            bw.requestInterruption()
+            self._wait_batch_worker_exit(bw, timeout_ms=120_000)
+        self._disconnect_batch_worker(bw)
+        self._clear_batch_worker()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         """取消挂起的表格加载任务后再销毁。"""
