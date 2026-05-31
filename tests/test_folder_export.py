@@ -8,7 +8,9 @@ from fx.domain.dtos import NodeDTO
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.document_action_providers import (
     collect_files_for_folder_export,
+    folder_export_disk_label,
     normalize_folder_export_roots,
+    resolve_folder_export_base,
     vfs_relative_path_within_folder,
 )
 
@@ -60,3 +62,21 @@ def test_normalize_includes_workspace_root(vfs: VirtualFsService) -> None:
     roots = normalize_folder_export_roots(vfs, [root_node, child])
     assert len(roots) == 1
     assert roots[0].id == ROOT_NODE_ID
+
+
+def test_resolve_folder_export_base_creates_named_subdir(
+    vfs: VirtualFsService, tmp_path: Path
+) -> None:
+    """单选文件夹时亦应在目标目录下创建同名子文件夹，而非摊平内容。"""
+    proj = _folder(vfs, "我的项目")
+    base = resolve_folder_export_base(tmp_path, proj)
+    assert base == tmp_path / "我的项目"
+    base.mkdir()
+    again = resolve_folder_export_base(tmp_path, proj)
+    assert again == tmp_path / "我的项目 (2)"
+
+
+def test_folder_export_disk_label_for_workspace_root(vfs: VirtualFsService) -> None:
+    root_node = vfs.get(ROOT_NODE_ID)
+    assert root_node is not None
+    assert folder_export_disk_label(root_node) == "工作空间"

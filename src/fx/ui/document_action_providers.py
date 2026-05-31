@@ -627,8 +627,25 @@ def collect_files_for_folder_export(vfs: Any, folder_root: NodeDTO) -> list[tupl
     return out
 
 
+def folder_export_disk_label(folder_root: NodeDTO) -> str:
+    """另存为时在本机目标目录下使用的子文件夹名称。"""
+    if folder_root.id == ROOT_NODE_ID:
+        return "工作空间"
+    return folder_root.name
+
+
+def resolve_folder_export_base(dest_parent: Path, folder_root: NodeDTO) -> Path:
+    """
+    在用户选择的本机目录下，为单次导出的文件夹根解析目标子目录路径。
+
+    始终在 ``dest_parent`` 下创建以该文件夹命名的子目录（重名时自动加序号），
+    再将子树内文件写入该子目录，而不是把内容直接摊平到 ``dest_parent``。
+    """
+    return _unique_disk_path(dest_parent, folder_export_disk_label(folder_root))
+
+
 def export_folders_to_local_disk(vfs: Any, folder_roots: Sequence[NodeDTO], host: Any) -> None:
-    """将若干文件夹子树另存到用户选择的本机目录（保留相对目录结构）。"""
+    """将若干文件夹子树另存到用户选择的本机目录（每个根文件夹对应一个子目录）。"""
     roots = normalize_folder_export_roots(vfs, list(folder_roots))
     if not roots:
         QMessageBox.information(host, "另存为", "没有可另存为的文件夹。")
@@ -640,12 +657,11 @@ def export_folders_to_local_disk(vfs: Any, folder_roots: Sequence[NodeDTO], host
     out_dir = Path(dest_parent)
 
     tasks: list[tuple[NodeDTO, Path]] = []
+    export_bases: list[Path] = []
     for root in roots:
-        if len(roots) == 1:
-            base = out_dir
-        else:
-            base = _unique_disk_path(out_dir, root.name)
-            base.mkdir(parents=True, exist_ok=True)
+        base = resolve_folder_export_base(out_dir, root)
+        base.mkdir(parents=True, exist_ok=True)
+        export_bases.append(base)
         for node, rel in collect_files_for_folder_export(vfs, root):
             dest = base / rel
             tasks.append((node, dest))
@@ -684,7 +700,7 @@ def export_folders_to_local_disk(vfs: Any, folder_roots: Sequence[NodeDTO], host
 
     dlg.setValue(len(tasks))
     if len(roots) == 1:
-        summary = f"已保存 {n_ok} / {len(tasks)} 个文件到本机：\n{out_dir}"
+        summary = f"已保存 {n_ok} / {len(tasks)} 个文件到本机：\n{export_bases[0]}"
     else:
         summary = (
             f"已从 {len(roots)} 个文件夹保存 {n_ok} / {len(tasks)} 个文件到本机：\n{out_dir}"
@@ -720,8 +736,8 @@ class FolderExportProvider(ActionProvider):
         act = QAction(label, w)
         act.setIcon(Icons.save())
         act.setToolTip(
-            "将文件夹内全部文件（含子文件夹）按目录结构另存到所选本机路径；"
-            "多选时各文件夹保存为独立子目录，已自动排除嵌套重复。"
+            "在所选本机目录下为每个文件夹创建同名子目录，并将其内文件（含子文件夹）"
+            "按相对路径写入；多选时已自动排除嵌套重复。"
         )
         act.triggered.connect(_run)  # type: ignore[arg-type]
         menu.addAction(act)
