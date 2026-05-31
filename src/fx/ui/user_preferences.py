@@ -8,7 +8,9 @@ from PySide6.QtGui import QColor
 from fx.domain.file_conflict import FileConflictStrategy, normalize_file_conflict_strategy
 
 DEFAULT_SYSTEM_TITLE = "FX 虚拟文件资源管理"
+DEFAULT_NAVIGATION_SUBTITLE = "工作空间 · 虚拟树 · 预览与导入"
 _SETTINGS_KEY_SYSTEM_TITLE = "preferences/system_title"
+_SETTINGS_KEY_NAVIGATION_SUBTITLE = "preferences/navigation_subtitle"
 
 _SETTINGS_KEY_FILE_CONFLICT = "preferences/file_conflict_strategy"
 _SETTINGS_KEY_SAVE_AS_REVEAL = "preferences/save_as_reveal_in_explorer"
@@ -32,7 +34,7 @@ _DEFAULT_VALIDITY_WARN_BG = "#FFF9C4"
 
 
 def read_system_title() -> str:
-    """应用/项目显示名称（主窗口标题、导航面板、关于对话框等）。"""
+    """应用/项目显示名称（主窗口标题、导航面板主标题、关于对话框等）。"""
     settings = QSettings()
     raw = settings.value(_SETTINGS_KEY_SYSTEM_TITLE, DEFAULT_SYSTEM_TITLE)
     s = "" if raw is None else str(raw).strip()
@@ -44,6 +46,23 @@ def write_system_title(value: str) -> None:
     settings = QSettings()
     s = str(value).strip()
     settings.setValue(_SETTINGS_KEY_SYSTEM_TITLE, s if s else DEFAULT_SYSTEM_TITLE)
+
+
+def read_navigation_subtitle() -> str:
+    """导航面板主标题下方说明文字。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_NAVIGATION_SUBTITLE, DEFAULT_NAVIGATION_SUBTITLE)
+    s = "" if raw is None else str(raw).strip()
+    return s if s else DEFAULT_NAVIGATION_SUBTITLE
+
+
+def write_navigation_subtitle(value: str) -> None:
+    """持久化导航面板副标题；空字符串时恢复为默认。"""
+    settings = QSettings()
+    s = str(value).strip()
+    settings.setValue(
+        _SETTINGS_KEY_NAVIGATION_SUBTITLE, s if s else DEFAULT_NAVIGATION_SUBTITLE
+    )
 
 
 def format_main_window_title(
@@ -224,9 +243,11 @@ def write_validity_warn_bg_color(value: QColor) -> None:
 
 
 __all__ = [
+    "DEFAULT_NAVIGATION_SUBTITLE",
     "DEFAULT_SYSTEM_TITLE",
     "format_main_window_title",
     "read_file_conflict_strategy",
+    "read_navigation_subtitle",
     "read_system_title",
     "read_layer_double_pdf_dpi",
     "read_save_as_reveal_in_explorer",
@@ -238,6 +259,7 @@ __all__ = [
     "read_validity_warn_bg_color",
     "read_validity_warn_within_days",
     "write_file_conflict_strategy",
+    "write_navigation_subtitle",
     "write_system_title",
     "write_layer_double_pdf_dpi",
     "write_save_as_reveal_in_explorer",

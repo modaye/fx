@@ -18,6 +18,7 @@ from fx.services.virtual_fs import (
     VirtualFsService,
 )
 from fx.ui.action_registry import ActionContext, ActionProvider, ActionRegistry
+from fx.ui.dialogs.local_path_picker import pick_local_files
 from fx.ui.dialogs.new_from_template_dialog import NewFromTemplateDialog
 from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.document_action_providers import (
@@ -369,40 +370,40 @@ class FolderBasicContextMenuProvider(ActionProvider):
             _notify_created(ctx.host, parent.id, dto.id)
 
         def _import_file() -> None:
-            path, _ = QFileDialog.getOpenFileName(ctx.host, "选择文件", str(Path.home()))
-            if not path:
+            paths = pick_local_files(ctx.host, "选择文件（可多选）", start_dir=Path.home())
+            if not paths:
                 return
-            p = Path(path)
-            if should_skip_local_import_filename(p.name):
-                QMessageBox.information(
-                    ctx.host,
-                    "导入",
-                    "已忽略以 ~$ 开头的 Office 临时锁文件，无需导入。",
-                )
-                return
-            excel_sheets: list[str] | None = None
-            if is_workbook_filename(p.name):
-                picked = pick_excel_visible_sheets(ctx.host, p)
-                if picked is None:
+            build_jobs = getattr(w, "_build_jobs_from_local_paths", None)
+            if callable(build_jobs) and hasattr(w, "run_local_import_jobs"):
+                jobs = build_jobs(paths)  # type: ignore[attr-defined]
+                if not jobs:
                     return
-                excel_sheets = picked
-            if hasattr(w, "run_local_import_jobs"):
-                w.run_local_import_jobs([(p, excel_sheets)], parent.id)  # type: ignore[attr-defined]
+                w.run_local_import_jobs(jobs, parent.id)  # type: ignore[attr-defined]
                 return
-            try:
-                dto = ctx.vfs.import_local_path(
-                    p,
-                    parent.id,
-                    excel_visible_sheets=excel_sheets,
-                    conflict=read_file_conflict_strategy(),
-                )
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(ctx.host, "导入失败", str(e))
-                return
-            if dto is None:
-                QMessageBox.information(ctx.host, "导入", "已跳过：存在同名文件或不可覆盖的同名项。")
-                return
-            _notify_import(ctx.host, parent.id, dto)
+            last_dto: NodeDTO | None = None
+            for p in paths:
+                if should_skip_local_import_filename(p.name):
+                    continue
+                excel_sheets: list[str] | None = None
+                if is_workbook_filename(p.name):
+                    picked = pick_excel_visible_sheets(ctx.host, p)
+                    if picked is None:
+                        continue
+                    excel_sheets = picked
+                try:
+                    dto = ctx.vfs.import_local_path(
+                        p,
+                        parent.id,
+                        excel_visible_sheets=excel_sheets,
+                        conflict=read_file_conflict_strategy(),
+                    )
+                except Exception as e:  # noqa: BLE001
+                    QMessageBox.warning(ctx.host, "导入失败", f"{p.name}\n{e}")
+                    continue
+                if dto is not None:
+                    last_dto = dto
+            if last_dto is not None:
+                _notify_import(ctx.host, parent.id, last_dto)
 
         def _import_folder() -> None:
             d = QFileDialog.getExistingDirectory(ctx.host, "选择文件夹", str(Path.home()))

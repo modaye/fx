@@ -126,6 +126,28 @@ def convert_docx_to_pdf_best_available(
         lock.release()
 
 
+def recover_after_docx_to_pdf_worker_abort() -> None:
+    """
+    用户强制终止 Word→PDF 转换线程后调用。
+
+    ``terminate()`` 不会执行 ``finally``，可能导致 :data:`_DOCX_TO_PDF_LOCK` 永久占用；
+    并尽量关闭常驻 Word COM 桥，避免孤儿 WINWORD 进程。
+    """
+    lock = _DOCX_TO_PDF_LOCK
+    try:
+        if lock.locked():
+            lock.release()
+    except RuntimeError:
+        pass
+    if sys.platform == "win32":
+        try:
+            from fx.services.word_pdf_persistent import shutdown_persistent_word_pdf_bridge
+
+            shutdown_persistent_word_pdf_bridge()
+        except Exception as e:  # noqa: BLE001
+            logger.debug("recover_after_docx_to_pdf_worker_abort: {}", e)
+
+
 def convert_docx_to_pdf_libreoffice(
     docx_path: Path,
     pdf_path: Path,
@@ -216,4 +238,5 @@ __all__ = [
     "find_libreoffice",
     "merge_docx_files",
     "merge_pdf_files",
+    "recover_after_docx_to_pdf_worker_abort",
 ]

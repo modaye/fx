@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread, Signal
 
-from fx.services.spreadsheet_service import SpreadsheetService, drop_hidden_excel_columns_bytes
+from fx.services.spreadsheet_service import SpreadsheetService
 
 
 class SpreadsheetPreviewLoadWorker(QThread):
     """
-    执行 ``SpreadsheetService.load_sheet_from_bytes`` 及 Excel 隐藏列剔除。
+    执行 ``SpreadsheetService.load_sheet_from_bytes``（保留 Excel 隐藏列，供预览与批量 Word 生成使用）。
 
     结果通过 ``finished_ok`` 传给主线程绑定 ``DataFrameTableModel``（pandas 对象跨线程信号传递）。
     """
@@ -41,8 +41,6 @@ class SpreadsheetPreviewLoadWorker(QThread):
                 sheet_name=self._sheet_name,
                 file_format_hint=self._file_format,
             )
-            if self._file_format in {".xlsx", ".xlsm"}:
-                df = drop_hidden_excel_columns_bytes(df, self._raw, self._sheet_name)
             self.finished_ok.emit(df)
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))

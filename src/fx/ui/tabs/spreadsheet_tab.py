@@ -149,7 +149,7 @@ class SpreadsheetTab(QWidget):
     """
     从 VFS 读取字节并以**只读**表格展示；支持列可见性配置与按勾选行批量生成 Word。
 
-    Excel 优先 ``pandas`` + ``python-calamine``，失败回退 ``openpyxl``；可选剔除 Excel 标记为隐藏的列。
+    Excel 优先 ``pandas`` + ``python-calamine``，失败回退 ``openpyxl``；保留 Excel 隐藏列（批量生成与模板上下文均使用完整列集）。
     不提供单元格编辑与排序。
 
     同一工作簿多工作表时，从下拉框或树切换表会由主窗口**整页替换为新 Tab**（相同 ``fx_tab_key``），
@@ -735,8 +735,29 @@ class SpreadsheetTab(QWidget):
         if task_id != self._active_batch_task_id:
             return
         w = self._batch_worker
-        if w is not None and w.isRunning():
-            w.requestInterruption()
+        if w is None or not w.isRunning():
+            return
+        from fx.services.batch_docx_generation import BatchDocxBatchResult
+        from fx.ui.worker_lifecycle import stop_qthread
+
+        w.requestInterruption()
+        if w.wait(400):
+            return
+        for sig in (w.finished_ok, w.failed, w.progress):
+            try:
+                sig.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        if stop_qthread(w, cooperative_ms=0, terminate_wait_ms=8000):
+            self._clear_batch_worker()
+            sb = getattr(self._host, "status_bar", None)
+            if sb is not None:
+                sb.fail_task(task_id, "已取消")
+            cancelled = BatchDocxBatchResult(cancelled=True)
+            sig_bus = self._signals
+            if sig_bus is not None:
+                sig_bus.generation_task_finished.emit(task_id, cancelled)
+                sig_bus.generation_completed.emit(0)
 
     def _on_batch_done(self, task_id: str, result: BatchDocxBatchResult) -> None:
         sb = getattr(self._host, "status_bar", None)

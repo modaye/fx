@@ -8,6 +8,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from PySide6.QtCore import (
+    QItemSelectionModel,
     QLibraryInfo,
     QModelIndex,
     QSettings,
@@ -19,6 +20,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QDialog,
     QDialogButtonBox,
@@ -61,6 +63,7 @@ from fx.ui.builtin_actions import build_default_action_registry
 from fx.ui.action_registry import ActionContext
 from fx.ui.external_temp_sync import ExternalTempSyncWatcher
 from fx.ui.dialogs.data_import_dialog import DataImportDialog
+from fx.ui.dialogs.local_path_picker import pick_local_files
 from fx.ui.dialogs.double_pdf_settings_dialog import DoublePdfSettingsDialog
 from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
@@ -90,7 +93,12 @@ from fx.ui.tabs import (
 )
 from fx.ui.theme import apply_light_stylesheet, tree_branch_expander_stylesheet
 from fx.ui.tree_model import VfsTreeModel
-from fx.ui.user_preferences import format_main_window_title, read_file_conflict_strategy, read_system_title
+from fx.ui.user_preferences import (
+    format_main_window_title,
+    read_file_conflict_strategy,
+    read_navigation_subtitle,
+    read_system_title,
+)
 from fx.ui.vfs_drop_tree_view import VfsDropTreeView
 from fx.ui.workers.local_import_worker import LocalImportWorker
 from fx.ui.workers.workspace_archive_worker import (
@@ -277,7 +285,80 @@ class MainWindow(QMainWindow):
         self._signals.generation_task_failed.connect(c.on_task_failed)
         self._signals.generation_task_finished.connect(self._on_generation_task_finished_navigate)
         self._signals.generation_task_failed.connect(self._on_generation_task_failed_navigate)
-        self._status_bar.task_cancel_requested.connect(self._signals.cancel_generation_task.emit)
+        self._status_bar.task_cancel_requested.connect(self._on_task_cancel_requested)
+
+    def _on_task_cancel_requested(self, task_id: str) -> None:
+        """
+        状态栏「取消」：按任务类型停止对应 Worker。
+
+        - 本地导入：协作中断，约 300ms 后仍运行则 ``terminate()``
+        - Word→PDF / 双层 PDF：立即 ``terminate()``（转换过程无法安全协作退出）
+        - 批量 Word 生成：转发至数据表 Tab（协作中断 + 必要时强杀）
+        """
+        if self._import_task_id is not None and task_id == self._import_task_id:
+            self._cancel_import_worker()
+            return
+        if task_id.startswith("docx2pdf-"):
+            self._cancel_docx2pdf_task(task_id)
+            return
+        if task_id.startswith("layer-pdf-"):
+            self._cancel_layer_pdf_task(task_id)
+            return
+        self._signals.cancel_generation_task.emit(task_id)
+
+    def _cancel_import_worker(self) -> None:
+        from fx.ui.worker_lifecycle import stop_qthread
+
+        worker = self._import_worker
+        if worker is None:
+            return
+        if not worker.isRunning():
+            return
+        stop_qthread(worker, cooperative_ms=300, terminate_wait_ms=8000)
+        if worker.isRunning():
+            return
+        tid = self._import_task_id
+        if tid is not None:
+            self._on_import_worker_interrupted(tid)
+        self._clear_import_worker_ref()
+
+    def _cancel_docx2pdf_task(self, task_id: str) -> None:
+        from fx.services.document_ops import recover_after_docx_to_pdf_worker_abort
+        from fx.ui.worker_lifecycle import stop_qthread
+
+        worker = getattr(self, "_docx2pdf_worker", None)
+        if worker is not None and worker.isRunning():
+            stop_qthread(worker, cooperative_ms=0, terminate_wait_ms=5000)
+            recover_after_docx_to_pdf_worker_abort()
+            setattr(self, "_docx2pdf_worker", None)
+            worker.deleteLater()
+        cleanup = getattr(self, "_docx2pdf_cancel_cleanup", None)
+        if callable(cleanup):
+            try:
+                cleanup()
+            except Exception:  # noqa: BLE001
+                pass
+            setattr(self, "_docx2pdf_cancel_cleanup", None)
+        setattr(self, "_docx2pdf_task_id", None)
+        self._status_bar.fail_task(task_id, "已取消")
+
+    def _cancel_layer_pdf_task(self, task_id: str) -> None:
+        from fx.ui.worker_lifecycle import stop_qthread
+
+        worker = getattr(self, "_layer_double_pdf_worker", None)
+        if worker is not None and worker.isRunning():
+            stop_qthread(worker, cooperative_ms=0, terminate_wait_ms=8000)
+            setattr(self, "_layer_double_pdf_worker", None)
+            worker.deleteLater()
+        cleanup = getattr(self, "_layer_pdf_cancel_cleanup", None)
+        if callable(cleanup):
+            try:
+                cleanup()
+            except Exception:  # noqa: BLE001
+                pass
+            setattr(self, "_layer_pdf_cancel_cleanup", None)
+        setattr(self, "_layer_pdf_task_id", None)
+        self._status_bar.fail_task(task_id, "已取消")
 
     def _on_app_status_message(self, message: str, timeout_ms: int) -> None:
         if timeout_ms <= 0:
@@ -351,10 +432,10 @@ class MainWindow(QMainWindow):
             self._on_app_status_message("请先打开工作空间", 3500)
             return
         parent_id = self._import_target_folder_id()
-        paths, _ = QFileDialog.getOpenFileNames(self, "选择文件", str(Path.home()))
+        paths = pick_local_files(self, "选择文件（可多选）", start_dir=Path.home())
         if not paths:
             return
-        jobs = self._build_jobs_from_local_paths([Path(p) for p in paths])
+        jobs = self._build_jobs_from_local_paths(paths)
         if not jobs:
             return
         self.run_local_import_jobs(jobs, parent_id)
@@ -482,6 +563,7 @@ class MainWindow(QMainWindow):
 
     def _add_navigation_panel_tab(self) -> None:
         panel = NavigationPanelTab(self._signals, self._tabs)
+        panel.setProperty("fx_tab_key", "fx_navigation_panel")
         self._tabs.addTab(panel, "导航")
         bar = self._tabs.tabBar()
         bar.setTabButton(0, bar.ButtonPosition.RightSide, None)
@@ -839,7 +921,7 @@ class MainWindow(QMainWindow):
 
         act_import_files = QAction(Icons.import_file(), "导入文件…", self)
         act_import_files.setShortcut(QKeySequence("Ctrl+Alt+I"))
-        act_import_files.setStatusTip("从本机选择文件导入到当前树选中文件夹；未选文件夹时导入到工作空间根目录")
+        act_import_files.setStatusTip("从本机多选文件导入到当前树选中文件夹；未选文件夹时导入到工作空间根目录")
         act_import_files.triggered.connect(self._welcome_import_files)
         file_menu.addAction(act_import_files)
 
@@ -851,7 +933,7 @@ class MainWindow(QMainWindow):
 
         act_import_folder = QAction(Icons.import_folder(), "导入文件夹…", self)
         act_import_folder.setShortcut(QKeySequence("Ctrl+Alt+F"))
-        act_import_folder.setStatusTip("将本机文件夹内容导入到当前树选中文件夹；未选文件夹时导入到工作空间根目录")
+        act_import_folder.setStatusTip("将本机文件夹内容递归导入到当前树选中文件夹；未选文件夹时导入到工作空间根目录")
         act_import_folder.triggered.connect(self._welcome_import_folder)
         file_menu.addAction(act_import_folder)
 
@@ -897,6 +979,7 @@ class MainWindow(QMainWindow):
         if workspace_display is None and binding is not None:
             workspace_display = self._workspace_display_name()
         title = read_system_title()
+        subtitle = read_navigation_subtitle()
         self.setWindowTitle(format_main_window_title(system_title=title, workspace_display=workspace_display))
         tabs = getattr(self, "_tabs", None)
         if tabs is None:
@@ -905,6 +988,7 @@ class MainWindow(QMainWindow):
             w = tabs.widget(i)
             if isinstance(w, (NavigationPanelTab, WelcomeTab)):
                 w.set_system_title(title)
+                w.set_navigation_subtitle(subtitle)
 
     def _refresh_navigation_panel_actions(self) -> None:
         """导航面板设置保存后重建快捷卡片。"""
@@ -971,7 +1055,7 @@ class MainWindow(QMainWindow):
         self._main_toolbar = tb
 
         a_imp = QAction(Icons.import_file(), "导入文件", self)
-        a_imp.setToolTip("导入文件到当前树选中文件夹；未选文件夹时导入到工作空间根（Ctrl+Alt+I）")
+        a_imp.setToolTip("多选本机文件导入到当前树选中文件夹；未选文件夹时导入到工作空间根（Ctrl+Alt+I）")
         a_imp.triggered.connect(self._welcome_import_files)
         tb.addAction(a_imp)
 
@@ -996,6 +1080,22 @@ class MainWindow(QMainWindow):
         a_tasks.setToolTip("打开任务中心（批量生成、Word 文件校验等任务的逐行/逐文件结果）")
         a_tasks.triggered.connect(self._open_generation_task_center_tab)
         tb.addAction(a_tasks)
+
+        a_nav = QAction(Icons.navigation_panel(), "导航面板", self)
+        a_nav.setToolTip("切换到导航面板页（快捷入口）")
+        a_nav.triggered.connect(self._open_navigation_panel_tab)
+        tb.addAction(a_nav)
+
+    def _open_navigation_panel_tab(self) -> None:
+        """切换到导航面板 Tab（工作空间打开后始终存在）。"""
+        for i in range(self._tabs.count()):
+            w = self._tabs.widget(i)
+            if w is not None and (
+                isinstance(w, (NavigationPanelTab, WelcomeTab))
+                or w.property("fx_tab_key") == "fx_navigation_panel"
+            ):
+                self._tabs.setCurrentIndex(i)
+                return
 
     def _on_generation_task_finished_navigate(self, task_id: str, _result: object) -> None:
         """批量生成成功结束后打开任务中心并定位到该次任务。"""
@@ -1170,6 +1270,37 @@ class MainWindow(QMainWindow):
             return
         _, nid = target
         self.open_tree_node(nid)
+
+    def reveal_tree_node(self, node_id: str, *, open_node: bool = True) -> None:
+        """
+        在左侧树中展开祖先文件夹、选中并滚动到 ``node_id``；可选再打开该节点（预览/浏览 Tab）。
+
+        供任务中心等从虚拟路径定位到树节点。
+        """
+        if self._model is None:
+            if open_node:
+                self.open_tree_node(node_id)
+            return
+        idx = self._model.index_for_node_id(node_id)
+        if not idx.isValid():
+            if open_node:
+                self.open_tree_node(node_id)
+            return
+        parent = idx.parent()
+        while parent.isValid():
+            self._tree.expand(parent)
+            parent = parent.parent()
+        self._tree.setCurrentIndex(idx)
+        self._tree.scrollTo(idx, QAbstractItemView.ScrollHint.PositionAtCenter)
+        sm = self._tree.selectionModel()
+        if sm is not None:
+            sm.select(
+                idx,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        if open_node:
+            self.open_tree_node(node_id)
 
     def open_tree_node(self, node_id: str) -> None:
         """
@@ -1691,10 +1822,11 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+            from fx.ui.worker_lifecycle import stop_qthread
+
             worker = self._import_worker
             assert worker is not None
-            worker.requestInterruption()
-            if not worker.wait(15_000):
+            if not stop_qthread(worker, cooperative_ms=500, terminate_wait_ms=15_000):
                 QMessageBox.warning(
                     self,
                     "无法退出",
@@ -1746,7 +1878,7 @@ def launch() -> None:
     app = QApplication(sys.argv)
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")
-    app.setStyle("Fusion")
+    # app.setStyle("Fusion")  不要设置Fusion风格，会导致样式不生效
     translator = QTranslator(app)
     translations_dir = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
     if translator.load("qtbase_zh_CN", translations_dir):

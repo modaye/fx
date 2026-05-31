@@ -17,7 +17,7 @@ from fx.ui.navigation_panel_prefs import (
     read_navigation_panel_action_ids,
 )
 from fx.ui.signals import AppSignals
-from fx.ui.user_preferences import read_system_title
+from fx.ui.user_preferences import read_navigation_subtitle, read_system_title
 
 
 class _ActionCard(QFrame):
@@ -58,26 +58,30 @@ class NavigationPanelTab(QWidget):
         super().__init__(parent)
         self._signals = signals
         outer = QVBoxLayout(self)
-        outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        outer.setContentsMargins(24, 24, 24, 24)
 
         self._title_label = QLabel(read_system_title(), self)
         self._title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._title_label.setStyleSheet(
             "font-size: 24px; font-weight: bold; color: #0d6efd; margin-bottom: 4px;"
         )
-        outer.addWidget(self._title_label)
+        outer.addWidget(self._title_label, alignment=Qt.AlignmentFlag.AlignHCenter)
 
-        subtitle = QLabel("工作空间 · 虚拟树 · 预览与导入", self)
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle.setStyleSheet("font-size: 14px; color: #6c757d; margin-bottom: 24px;")
-        outer.addWidget(subtitle)
+        self._subtitle_label = QLabel(read_navigation_subtitle(), self)
+        self._subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._subtitle_label.setStyleSheet("font-size: 14px; color: #6c757d; margin-bottom: 24px;")
+        outer.addWidget(self._subtitle_label, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        # 标题固定在上方；快捷卡片在剩余区域垂直居中
+        outer.addStretch(1)
 
         self._cards_host = QWidget(self)
         self._cards_layout = QVBoxLayout(self._cards_host)
         self._cards_layout.setSpacing(16)
         self._cards_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(self._cards_host, alignment=Qt.AlignmentFlag.AlignHCenter)
-        outer.addStretch()
+
+        outer.addStretch(1)
 
         self.setStyleSheet(
             """
@@ -125,8 +129,12 @@ class NavigationPanelTab(QWidget):
             self._cards_layout.addWidget(row_widget)
 
     def set_system_title(self, title: str) -> None:
-        """主窗口在「系统名称配置」保存后刷新导航面板标题。"""
+        """主窗口在「系统名称配置」保存后刷新导航面板主标题。"""
         self._title_label.setText((title or "").strip() or read_system_title())
+
+    def set_navigation_subtitle(self, subtitle: str) -> None:
+        """主窗口在「系统名称配置」保存后刷新导航面板副标题。"""
+        self._subtitle_label.setText((subtitle or "").strip() or read_navigation_subtitle())
 
 
 # 兼容旧名称

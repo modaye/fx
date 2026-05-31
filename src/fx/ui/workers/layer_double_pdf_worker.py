@@ -88,7 +88,7 @@ class LayerDoublePdfWorker(QThread):
             # 惰性导入：避免 import fx 时拉起 PaddleOCR-json 子进程
             from layer import main as layer_word_to_double_pdf
 
-            self.progress.emit(2, self.STAGE_TOTAL, "layer 处理中…")
+            self.progress.emit(2, self.STAGE_TOTAL, "处理中…")
             out = layer_word_to_double_pdf(
                 str(docx),
                 dpi=self._dpi,

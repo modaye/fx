@@ -15,13 +15,13 @@ class Docx2PdfWorker(QThread):
 
     转换在子线程执行；成功后由主线程读取输出路径并写入 VFS。宿主应为 ``QWidget`` 等
     :class:`~PySide6.QtCore.QObject`，以便线程随窗口释放。
+
+    进度为**不确定型**（``current=0`` 且 ``total=0``）：Word/docx2pdf 无法提供真实分步进度，
+    状态栏仅更新说明文字，避免虚假的「1/3、2/3」阶段误导用户。
     """
 
-    STAGE_TOTAL = 3
-    """阶段总数，供状态栏进度条 ``total`` 使用。"""
-
     progress = Signal(int, int, str)
-    """阶段当前步、总步数、状态说明（供状态栏任务进度条使用）。"""
+    """``current, total, status_text``；``total<=0`` 时表示不确定进度。"""
 
     finished_ok = Signal(str)
     """成功时发出生成 PDF 的绝对路径字符串。"""
@@ -39,19 +39,23 @@ class Docx2PdfWorker(QThread):
         self._docx = docx_path
         self._pdf = pdf_path
 
+    def _emit_status(self, msg: str) -> None:
+        self.progress.emit(0, 0, msg)
+
     def run(self) -> None:  # type: ignore[override]
         try:
-            self.progress.emit(1, self.STAGE_TOTAL, "准备 Word → PDF 转换…")
+            self._emit_status("正在转换 Word → PDF…")
 
             def on_msg(msg: str) -> None:
-                self.progress.emit(2, self.STAGE_TOTAL, msg)
+                text = (msg or "").strip()
+                self._emit_status(text if text else "正在转换 Word → PDF…")
 
             convert_docx_to_pdf_best_available(
                 self._docx,
                 self._pdf,
                 progress=on_msg,
             )
-            self.progress.emit(self.STAGE_TOTAL, self.STAGE_TOTAL, "转换完成，等待写入…")
+            self._emit_status("转换完成，正在写入…")
             self.finished_ok.emit(str(self._pdf.resolve()))
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))

@@ -130,6 +130,19 @@ class Icons:
         )
 
     @staticmethod
+    def navigation_panel() -> QIcon:
+        """导航面板（九宫格快捷入口）。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_BLUE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/>
+            <rect x="14" y="14" width="7" height="7" rx="1"/>
+        </svg>'''
+        )
+
+    @staticmethod
     def batch_generation_tasks() -> QIcon:
         """批量生成 / 任务列表（文档 + 列表线与勾选感）。"""
         return icon_from_svg_string(

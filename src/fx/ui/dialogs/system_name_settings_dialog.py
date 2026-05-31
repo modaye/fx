@@ -13,8 +13,11 @@ from PySide6.QtWidgets import (
 )
 
 from fx.ui.user_preferences import (
+    DEFAULT_NAVIGATION_SUBTITLE,
     DEFAULT_SYSTEM_TITLE,
+    read_navigation_subtitle,
     read_system_title,
+    write_navigation_subtitle,
     write_system_title,
 )
 
@@ -28,8 +31,8 @@ class SystemNameSettingsDialog(QDialog):
         self.setMinimumWidth(440)
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "设置本项目的显示名称，将用于主窗口标题、导航面板标题与「关于」对话框。"
-            "留空并确定将恢复为默认名称。"
+            "设置本项目的显示名称与导航面板副标题，将用于主窗口标题、导航面板与「关于」对话框。"
+            "任一项留空并确定将恢复为默认文案。"
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -39,6 +42,11 @@ class SystemNameSettingsDialog(QDialog):
         self._name.setText(read_system_title())
         self._name.setClearButtonEnabled(True)
         form.addRow("系统名称", self._name)
+        self._subtitle = QLineEdit()
+        self._subtitle.setPlaceholderText(DEFAULT_NAVIGATION_SUBTITLE)
+        self._subtitle.setText(read_navigation_subtitle())
+        self._subtitle.setClearButtonEnabled(True)
+        form.addRow("导航副标题", self._subtitle)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._accept)
@@ -47,6 +55,7 @@ class SystemNameSettingsDialog(QDialog):
 
     def _accept(self) -> None:
         write_system_title(self._name.text())
+        write_navigation_subtitle(self._subtitle.text())
         self.accept()
 
 

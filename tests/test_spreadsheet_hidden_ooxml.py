@@ -8,6 +8,8 @@ import pytest
 from openpyxl import Workbook
 
 from fx.services.spreadsheet_service import (
+    SpreadsheetService,
+    drop_hidden_excel_columns_bytes,
     excel_hidden_column_0based_indexes_bytes,
     excel_hidden_column_0based_indexes_workbook,
 )
@@ -47,3 +49,13 @@ def test_hidden_columns_by_index_or_name(sheet_arg: int | str) -> None:
     data = _workbook_bytes_with_hidden_column_b()
     idx = excel_hidden_column_0based_indexes_bytes(data, sheet_arg)
     assert 1 in idx
+
+
+def test_preview_load_retains_excel_hidden_columns_for_batch_generate() -> None:
+    """预览加载不再剔除 Excel 隐藏列，批量 Word 生成可使用完整列集。"""
+    data = _workbook_bytes_with_hidden_column_b()
+    ss = SpreadsheetService()
+    df = ss.load_sheet_from_bytes(data, name="t.xlsx", sheet_name=0, file_format_hint=".xlsx")
+    assert len(df.columns) >= 2
+    dropped = drop_hidden_excel_columns_bytes(df, data, 0)
+    assert len(dropped.columns) < len(df.columns)

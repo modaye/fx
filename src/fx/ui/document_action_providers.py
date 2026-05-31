@@ -128,13 +128,15 @@ class ExportDocxPdfProvider(ActionProvider):
                 sb.start_task(
                     task_id,
                     "转换为PDF（docx2pdf）",
-                    total=Docx2PdfWorker.STAGE_TOTAL,
+                    total=0,
                     current=0,
                     status_text="排队…",
                 )
 
             worker = Docx2PdfWorker(docx_temp, target_pdf, parent=ctx.host)
             setattr(ctx.host, "_docx2pdf_worker", worker)
+            setattr(ctx.host, "_docx2pdf_task_id", task_id)
+            setattr(ctx.host, "_docx2pdf_cancel_cleanup", None)
 
             def _cleanup_files() -> None:
                 shutil.rmtree(work_dir, ignore_errors=True)
@@ -143,18 +145,17 @@ class ExportDocxPdfProvider(ActionProvider):
                 except OSError:
                     pass
 
-            def on_progress(cur: int, total: int, msg: str) -> None:
+            def on_progress(_cur: int, _total: int, msg: str) -> None:
                 if sb is not None:
-                    sb.update_task(
-                        task_id,
-                        current=cur,
-                        total=total,
-                        status_text=msg,
-                    )
+                    sb.update_task(task_id, status_text=msg)
                 _emit_status(ctx.host, msg)
+
+            setattr(ctx.host, "_docx2pdf_cancel_cleanup", _cleanup_files)
 
             def on_failed(msg: str) -> None:
                 setattr(ctx.host, "_docx2pdf_worker", None)
+                setattr(ctx.host, "_docx2pdf_task_id", None)
+                setattr(ctx.host, "_docx2pdf_cancel_cleanup", None)
                 worker.deleteLater()
                 if sb is not None:
                     sb.fail_task(task_id, msg)
@@ -163,6 +164,8 @@ class ExportDocxPdfProvider(ActionProvider):
 
             def on_finished_ok(_pdf_path: str) -> None:
                 setattr(ctx.host, "_docx2pdf_worker", None)
+                setattr(ctx.host, "_docx2pdf_task_id", None)
+                setattr(ctx.host, "_docx2pdf_cancel_cleanup", None)
                 worker.deleteLater()
                 try:
                     data = Path(_pdf_path).read_bytes()
@@ -174,12 +177,7 @@ class ExportDocxPdfProvider(ActionProvider):
                     )
                     if dto is None:
                         if sb is not None:
-                            sb.finish_task(
-                                task_id,
-                                status_text="未写入（同名跳过）",
-                                current=Docx2PdfWorker.STAGE_TOTAL,
-                                total=Docx2PdfWorker.STAGE_TOTAL,
-                            )
+                            sb.finish_task(task_id, status_text="未写入（同名跳过）")
                         QMessageBox.information(
                             ctx.host,
                             "提示",
@@ -187,12 +185,7 @@ class ExportDocxPdfProvider(ActionProvider):
                         )
                         return
                     if sb is not None:
-                        sb.finish_task(
-                            task_id,
-                            status_text=f"已生成 {out_name}",
-                            current=Docx2PdfWorker.STAGE_TOTAL,
-                            total=Docx2PdfWorker.STAGE_TOTAL,
-                        )
+                        sb.finish_task(task_id, status_text=f"已生成 {out_name}")
                     QMessageBox.information(ctx.host, "完成", f"已生成：{out_name}")
                     _emit_status(ctx.host, f"已转换 PDF：{out_name}")
                     notify = getattr(ctx.host, "on_tree_node_created", None)
@@ -296,6 +289,7 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
                 parent=ctx.host,
             )
             setattr(ctx.host, "_layer_double_pdf_worker", worker)
+            setattr(ctx.host, "_layer_pdf_task_id", task_id)
 
             def _cleanup_files() -> None:
                 shutil.rmtree(work_dir, ignore_errors=True)
@@ -303,6 +297,8 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
                     docx_temp.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+            setattr(ctx.host, "_layer_pdf_cancel_cleanup", _cleanup_files)
 
             def on_progress(cur: int, total: int, msg: str) -> None:
                 if sb is not None:
@@ -316,6 +312,8 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
 
             def on_failed(msg: str) -> None:
                 setattr(ctx.host, "_layer_double_pdf_worker", None)
+                setattr(ctx.host, "_layer_pdf_task_id", None)
+                setattr(ctx.host, "_layer_pdf_cancel_cleanup", None)
                 worker.deleteLater()
                 if sb is not None:
                     sb.fail_task(task_id, msg)
@@ -324,6 +322,8 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
 
             def on_finished_ok(_pdf_path: str) -> None:
                 setattr(ctx.host, "_layer_double_pdf_worker", None)
+                setattr(ctx.host, "_layer_pdf_task_id", None)
+                setattr(ctx.host, "_layer_pdf_cancel_cleanup", None)
                 worker.deleteLater()
                 try:
                     data = Path(_pdf_path).read_bytes()
@@ -628,13 +628,13 @@ def collect_files_for_folder_export(vfs: Any, folder_root: NodeDTO) -> list[tupl
 
 
 def export_folders_to_local_disk(vfs: Any, folder_roots: Sequence[NodeDTO], host: Any) -> None:
-    """将若干文件夹子树导出到用户选择的本机目录（保留相对目录结构）。"""
+    """将若干文件夹子树另存到用户选择的本机目录（保留相对目录结构）。"""
     roots = normalize_folder_export_roots(vfs, list(folder_roots))
     if not roots:
-        QMessageBox.information(host, "导出", "没有可导出的文件夹。")
+        QMessageBox.information(host, "另存为", "没有可另存为的文件夹。")
         return
 
-    dest_parent = QFileDialog.getExistingDirectory(host, "导出到本机文件夹", str(Path.home()))
+    dest_parent = QFileDialog.getExistingDirectory(host, "另存为", str(Path.home()))
     if not dest_parent:
         return
     out_dir = Path(dest_parent)
@@ -651,11 +651,11 @@ def export_folders_to_local_disk(vfs: Any, folder_roots: Sequence[NodeDTO], host
             tasks.append((node, dest))
 
     if not tasks:
-        QMessageBox.information(host, "导出", "所选文件夹下没有可导出的文件。")
+        QMessageBox.information(host, "另存为", "所选文件夹下没有可保存的文件。")
         return
 
-    dlg = QProgressDialog("正在导出…", "取消", 0, len(tasks), host)
-    dlg.setWindowTitle("导出到本机")
+    dlg = QProgressDialog("正在另存为…", "取消", 0, len(tasks), host)
+    dlg.setWindowTitle("另存为")
     dlg.setWindowModality(Qt.WindowModality.WindowModal)
     dlg.setMinimumDuration(0)
 
@@ -684,17 +684,17 @@ def export_folders_to_local_disk(vfs: Any, folder_roots: Sequence[NodeDTO], host
 
     dlg.setValue(len(tasks))
     if len(roots) == 1:
-        summary = f"已导出 {n_ok} / {len(tasks)} 个文件到：\n{out_dir}"
+        summary = f"已保存 {n_ok} / {len(tasks)} 个文件到本机：\n{out_dir}"
     else:
         summary = (
-            f"已从 {len(roots)} 个文件夹导出 {n_ok} / {len(tasks)} 个文件到：\n{out_dir}"
+            f"已从 {len(roots)} 个文件夹保存 {n_ok} / {len(tasks)} 个文件到本机：\n{out_dir}"
         )
-    QMessageBox.information(host, "导出完成", summary)
-    _emit_status(host, f"已导出 {n_ok} 个文件到本机")
+    QMessageBox.information(host, "另存为", summary)
+    _emit_status(host, f"已另存为 {n_ok} 个文件到本机")
 
 
 class FolderExportProvider(ActionProvider):
-    """单选或多选文件夹：将子树内全部文件导出到本机（保留目录结构）。"""
+    """单选或多选文件夹：将子树内全部文件另存到本机（保留目录结构）。"""
 
     @property
     def priority(self) -> int:
@@ -712,7 +712,7 @@ class FolderExportProvider(ActionProvider):
         w = ctx.host
         roots = normalize_folder_export_roots(ctx.vfs, ctx.selected_nodes)
         n_roots = len(roots)
-        label = "导出到本机…" if n_roots <= 1 else f"导出到本机… ({n_roots} 个文件夹)"
+        label = "另存为…" if n_roots <= 1 else f"另存为… ({n_roots} 个文件夹)"
 
         def _run() -> None:
             export_folders_to_local_disk(ctx.vfs, ctx.selected_nodes, w)
@@ -720,8 +720,8 @@ class FolderExportProvider(ActionProvider):
         act = QAction(label, w)
         act.setIcon(Icons.save())
         act.setToolTip(
-            "将文件夹内全部文件（含子文件夹）按目录结构复制到所选本机路径；"
-            "多选时各文件夹导出为独立子目录，已自动排除嵌套重复。"
+            "将文件夹内全部文件（含子文件夹）按目录结构另存到所选本机路径；"
+            "多选时各文件夹保存为独立子目录，已自动排除嵌套重复。"
         )
         act.triggered.connect(_run)  # type: ignore[arg-type]
         menu.addAction(act)
@@ -903,7 +903,7 @@ def batch_convert_docx_to_pdf_in_vfs(
 
 class MultiFileLocalActionsProvider(ActionProvider):
     """
-    多选普通文件：导出到本机目录。
+    多选普通文件：另存到本机目录。
 
     多选且全部为 Word（.docx/.docm）时，另提供「转换为 PDF」「转换为双层 PDF」，
     与单选相同写入各源文件所在虚拟目录，并按全局文件名冲突策略处理输出名（不弹输出名对话框）。
@@ -922,7 +922,7 @@ class MultiFileLocalActionsProvider(ActionProvider):
         all_docx = _all_docx_like_for_multi(nodes)
 
         def _export_local() -> None:
-            d = QFileDialog.getExistingDirectory(w, "导出到本机文件夹", str(Path.home()))
+            d = QFileDialog.getExistingDirectory(w, "另存为", str(Path.home()))
             if not d:
                 return
             out_dir = Path(d)
@@ -940,11 +940,11 @@ class MultiFileLocalActionsProvider(ActionProvider):
                     QMessageBox.warning(w, "写入失败", f"{dest.name}\n{e}")
                     continue
                 n_ok += 1
-            QMessageBox.information(w, "导出完成", f"已导出 {n_ok} / {len(nodes)} 个文件到：\n{out_dir}")
+            QMessageBox.information(w, "另存为", f"已保存 {n_ok} / {len(nodes)} 个文件到本机：\n{out_dir}")
 
-        act_export = QAction(f"导出到本机… ({len(nodes)})", w)
+        act_export = QAction(f"另存为… ({len(nodes)})", w)
         act_export.setIcon(Icons.save())
-        act_export.setToolTip("将所选虚拟文件按原名（重名自动加序号）写入所选的本机文件夹")
+        act_export.setToolTip("将所选虚拟文件按原名（重名自动加序号）另存到所选的本机文件夹")
         act_export.triggered.connect(_export_local)  # type: ignore[arg-type]
         menu.addAction(act_export)
 
