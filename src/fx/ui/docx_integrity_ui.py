@@ -22,7 +22,12 @@ from fx.services.virtual_fs import VirtualFsService
 from fx.ui.generation_task_center import GenerationTaskCenter
 
 
-def _notify_tree_decoration_refresh(host: Any, node_id: str) -> None:
+def _notify_file_decoration_refresh(host: Any, node_id: str) -> None:
+    """目录树与已打开的文件夹浏览 Tab 同步刷新节点图标（如 Word 校验状态）。"""
+    notify = getattr(host, "notify_file_decoration_refresh", None)
+    if callable(notify):
+        notify(node_id)
+        return
     m = getattr(host, "_model", None)
     if m is not None and hasattr(m, "notify_file_content_synced"):
         m.notify_file_content_synced(node_id)  # type: ignore[attr-defined]
@@ -95,7 +100,7 @@ def run_word_integrity_for_folder(
         else:
             vfs.merge_node_extra(n.id, {FX_DOCX_INTEGRITY_KEY: DOCX_INTEGRITY_CORRUPT})
             bad_n += 1
-        _notify_tree_decoration_refresh(host, n.id)
+        _notify_file_decoration_refresh(host, n.id)
         if not healthy:
             row_details.append((len(row_details), status, path_txt))
             row_node_ids.append(n.id)

@@ -42,6 +42,51 @@ def workspace_batch_docx_cache_dir(workspace_root: Path) -> Path:
     return d
 
 
+_BOTTOM_LAYER_ERR_RE = re.compile(r"底层错误:\s*.+$", re.DOTALL)
+
+
+def user_facing_batch_docx_row_error(exc: BaseException) -> str:
+    """
+    将批量生成逐行异常转为面向用户/弹窗的简短说明。
+
+    完整异常与路径等信息应仅写入日志，不进入 ``BatchDocxBatchResult.errors`` 或任务中心说明列。
+    """
+    raw = str(exc).strip()
+    text = _BOTTOM_LAYER_ERR_RE.sub("", raw).strip()
+
+    if isinstance(exc, ValueError) and "子文档列" in text:
+        return text
+
+    row_m = re.search(r"第\s*(\d+)\s*行", text)
+    row_prefix = f"第 {row_m.group(1)} 行：" if row_m else ""
+    tpl_m = re.search(r"(?:主模板|模板)文件名?「([^」]+)」", text)
+
+    if isinstance(exc, FileNotFoundError) or (
+        isinstance(exc, ValueError) and "找不到" in text and "模板" in text
+    ):
+        if tpl_m:
+            return f"{row_prefix}找不到或无法读取主模板「{tpl_m.group(1)}」。"
+        return f"{row_prefix}找不到或无法读取主模板。".strip() or "找不到或无法读取主模板。"
+
+    if isinstance(exc, ValueError) and "主模板无法" in text:
+        tpl_part = f"「{tpl_m.group(1)}」" if tpl_m else ""
+        if "占位符变量" in text:
+            return f"{row_prefix}主模板{tpl_part}无法解析占位符（文件可能损坏或被截断）。"
+        return f"{row_prefix}主模板{tpl_part}无法打开（文件可能损坏或被截断）。"
+
+    if isinstance(exc, RuntimeError) and "渲染 Word" in text:
+        return f"{row_prefix}生成 Word 时出错，请检查模板与子文档。".strip() or (
+            "生成 Word 时出错，请检查模板与子文档。"
+        )
+
+    if isinstance(exc, ValueError) and text:
+        return text
+
+    if row_prefix:
+        return f"{row_prefix}生成失败，请检查模板、子文档与输出设置。"
+    return "生成失败，请检查模板、子文档与输出设置。"
+
+
 def _split_path_parts(raw: str) -> list[str]:
     text = str(raw).strip().replace("\\", "/")
     return [p for p in text.split("/") if p and p not in (".",)]
@@ -578,21 +623,28 @@ class BatchDocxGenerationService:
                 )
                 tpl_path = tpl_out.path
                 if tpl_path is None or not tpl_path.is_file():
-                    parts = [
-                        f"第 {row_index + 1} 行",
+                    row_no = row_index + 1
+                    log_parts = [
+                        f"第 {row_no} 行",
                         f"数据表节点 data_node_id={data_node_id}",
                     ]
                     if tpl_out.vfs_template_node_id:
-                        parts.append(f"模板 node_id={tpl_out.vfs_template_node_id}")
+                        log_parts.append(f"模板 node_id={tpl_out.vfs_template_node_id}")
                     if tpl_out.resolved_display_name:
-                        parts.append(f"模板文件名「{tpl_out.resolved_display_name}」")
-                    parts.append(f"单元格原文={tpl_raw!r}")
-                    parts.append(
+                        log_parts.append(f"模板文件名「{tpl_out.resolved_display_name}」")
+                    log_parts.append(f"单元格原文={tpl_raw!r}")
+                    log_parts.append(
                         tpl_out.failure_reason or "模板不可用（物化路径为空或临时文件已丢失）",
                     )
-                    msg = "；".join(parts)
-                    logger.warning("batch_docx 模板物化失败: {}", msg)
-                    raise FileNotFoundError(msg)
+                    log_msg = "；".join(log_parts)
+                    logger.warning("batch_docx 模板物化失败: {}", log_msg)
+                    if tpl_out.resolved_display_name:
+                        user_msg = (
+                            f"第 {row_no} 行：找不到或无法读取主模板「{tpl_out.resolved_display_name}」。"
+                        )
+                    else:
+                        user_msg = f"第 {row_no} 行：找不到或无法读取主模板。"
+                    raise ValueError(user_msg) from None
 
                 logger.debug(
                     "batch_docx 行开始渲染: row_1based={} data_node_id={} vfs_tpl_node_id={} "
@@ -609,21 +661,28 @@ class BatchDocxGenerationService:
                     try:
                         tpl_var_cache[tpl_cache_key] = frozenset(self._tpl.extract_variables(tpl_path))
                     except (PackageNotFoundError, BadZipFile, OSError) as exc:
-                        ctx_parts = [
-                            f"第 {row_index + 1} 行",
+                        row_no = row_index + 1
+                        log_parts = [
+                            f"第 {row_no} 行",
                             f"主模板磁盘路径={tpl_path}",
                         ]
                         if tpl_out.vfs_template_node_id:
-                            ctx_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
+                            log_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
                         if tpl_out.resolved_display_name:
-                            ctx_parts.append(f"主模板文件名「{tpl_out.resolved_display_name}」")
-                        ctx_msg = "；".join(ctx_parts)
-                        msg = (
-                            f"主模板无法解析其中的占位符变量（.docx 须为完整 OPC/ZIP），可能文件损坏或被截断。"
-                            f"{ctx_msg}。底层错误: {type(exc).__name__}: {exc}"
+                            log_parts.append(f"主模板文件名「{tpl_out.resolved_display_name}」")
+                        log_msg = (
+                            "主模板无法解析其中的占位符变量（.docx 须为完整 OPC/ZIP），可能文件损坏或被截断。"
+                            f"{';'.join(log_parts)}。底层错误: {type(exc).__name__}: {exc}"
                         )
-                        logger.warning("batch_docx 主模板变量解析失败: {}", msg)
-                        raise ValueError(msg) from exc
+                        logger.warning("batch_docx 主模板变量解析失败: {}", log_msg)
+                        tpl_part = (
+                            f"「{tpl_out.resolved_display_name}」"
+                            if tpl_out.resolved_display_name
+                            else ""
+                        )
+                        raise ValueError(
+                            f"第 {row_no} 行：主模板{tpl_part}无法解析占位符（文件可能损坏或被截断）。",
+                        ) from exc
                 tpl_undeclared = tpl_var_cache[tpl_cache_key]
 
                 sub_paths = _collect_subdoc_paths(
@@ -659,32 +718,41 @@ class BatchDocxGenerationService:
                     # 含子文档损坏等已由模板引擎给出的明确信息，不再包一层。
                     raise
                 except (PackageNotFoundError, BadZipFile) as exc:
-                    ctx_parts = [
-                        f"第 {row_index + 1} 行",
+                    row_no = row_index + 1
+                    log_parts = [
+                        f"第 {row_no} 行",
                         f"主模板磁盘路径={tpl_path}",
                     ]
                     if tpl_out.vfs_template_node_id:
-                        ctx_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
+                        log_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
                     if tpl_out.resolved_display_name:
-                        ctx_parts.append(f"主模板文件名「{tpl_out.resolved_display_name}」")
-                    ctx = "；".join(ctx_parts)
-                    msg = (
-                        f"主模板无法作为有效 Word（.docx 须为完整 OPC/ZIP）打开，可能文件损坏或被截断。"
-                        f"{ctx}。底层错误: {type(exc).__name__}: {exc}"
+                        log_parts.append(f"主模板文件名「{tpl_out.resolved_display_name}」")
+                    log_msg = (
+                        "主模板无法作为有效 Word（.docx 须为完整 OPC/ZIP）打开，可能文件损坏或被截断。"
+                        f"{';'.join(log_parts)}。底层错误: {type(exc).__name__}: {exc}"
                     )
-                    logger.warning("batch_docx 主模板解析失败: {}", msg)
-                    raise ValueError(msg) from exc
+                    logger.warning("batch_docx 主模板解析失败: {}", log_msg)
+                    tpl_part = (
+                        f"「{tpl_out.resolved_display_name}」"
+                        if tpl_out.resolved_display_name
+                        else ""
+                    )
+                    raise ValueError(
+                        f"第 {row_no} 行：主模板{tpl_part}无法打开（文件可能损坏或被截断）。",
+                    ) from exc
                 except Exception as exc:  # noqa: BLE001
-                    ctx_parts = [
-                        f"第 {row_index + 1} 行",
+                    row_no = row_index + 1
+                    log_parts = [
+                        f"第 {row_no} 行",
                         f"主模板路径={tpl_path}",
                     ]
                     if tpl_out.vfs_template_node_id:
-                        ctx_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
-                    ctx = "；".join(ctx_parts)
-                    msg = f"渲染 Word 时出错（{ctx}）: {type(exc).__name__}: {exc}"
-                    logger.warning("batch_docx 非预期渲染错误: {}", exc)
-                    raise RuntimeError(msg) from exc
+                        log_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
+                    log_msg = f"渲染 Word 时出错（{';'.join(log_parts)}）: {type(exc).__name__}: {exc}"
+                    logger.warning("batch_docx 非预期渲染错误: {}", log_msg)
+                    raise RuntimeError(
+                        f"第 {row_no} 行：生成 Word 时出错，请检查模板与子文档。",
+                    ) from exc
                 out_bytes = local_out.read_bytes()
 
                 try:
@@ -718,16 +786,17 @@ class BatchDocxGenerationService:
                     result.row_details.append((row_index, "成功", out_fname))
             except Exception as e:  # noqa: BLE001
                 result.failed += 1
-                err = str(e)
+                user_err = user_facing_batch_docx_row_error(e)
                 logger.warning(
-                    "batch_docx 行失败: row_1based={} data_node_id={} error_type={} detail={}",
+                    "batch_docx 行失败: row_1based={} data_node_id={} error_type={} user={!r} detail={}",
                     row_index + 1,
                     data_node_id,
                     type(e).__name__,
-                    err,
+                    user_err,
+                    e,
                 )
-                result.errors.append((row_index, err))
-                result.row_details.append((row_index, "失败", err))
+                result.errors.append((row_index, user_err))
+                result.row_details.append((row_index, "失败", user_err))
             finally:
                 for p in ephemeral:
                     try:
@@ -741,5 +810,6 @@ __all__ = [
     "BatchDocxBatchResult",
     "BatchDocxGenerationService",
     "planned_batch_docx_output_collides_existing_file",
+    "user_facing_batch_docx_row_error",
     "workspace_batch_docx_cache_dir",
 ]

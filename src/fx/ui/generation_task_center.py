@@ -181,7 +181,8 @@ class GenerationTaskCenter(QObject):
             rec.summary = f"成功 {s}，跳过 {sk}，失败 {f}"
             errs = getattr(r, "errors", None) or []
             if errs:
-                lines = [f"数据行 {i + 1}: {err}" for i, err in errs[:40]]
+                # lines = [f"数据行 {i + 1}: {err}" for i, err in errs[:40]]
+                lines = [f"数据行 {i + 1}无法继续生成文档，请修复或重建此文档后重试" for i, err in errs[:40]]
                 more = "\n…" if len(errs) > 40 else ""
                 rec.error_detail = "\n".join(lines) + more
             else:

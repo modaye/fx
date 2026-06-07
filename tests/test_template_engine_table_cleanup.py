@@ -6,7 +6,29 @@ from pathlib import Path
 
 from docx import Document
 
-from fx.services.template_engine_service import TemplateEngineService
+from fx.services.template_engine_service import (
+    TemplateEngineService,
+    _subdoc_user_facing_reference,
+)
+
+
+def test_subdoc_user_facing_reference_hides_batch_cache_path(tmp_path: Path) -> None:
+    """批量物化到 .fx-cache/batch-docx 的临时路径不应出现在用户可读说明中。"""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    cache = ws / ".fx-cache" / "batch-docx" / "fx-tpl-deadbeef.docx"
+    cache.parent.mkdir(parents=True)
+    cache.touch()
+    assert _subdoc_user_facing_reference(str(cache.resolve()), ws) == "数据表中该列所指向的子文档"
+
+
+def test_subdoc_user_facing_reference_shows_workspace_relative(tmp_path: Path) -> None:
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    rel = ws / "reports" / "part.docx"
+    rel.parent.mkdir(parents=True)
+    rel.touch()
+    assert _subdoc_user_facing_reference("reports/part.docx", ws) == "reports/part.docx"
 
 
 def test_postprocess_removes_only_fully_empty_table_rows(tmp_path: Path) -> None:

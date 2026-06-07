@@ -143,6 +143,34 @@ class _FolderTableModel(QAbstractTableModel):
     def set_directory_visibility(self, policy: DirectoryVisibilityPolicy | None) -> None:
         self._visibility = policy
 
+    def notify_file_content_synced(self, node_id: str) -> None:
+        """
+        节点 ``extra`` 或内容变更后刷新当前列表中的对应行（如图标），不整表 reset。
+
+        仅当 ``node_id`` 为当前文件夹直接子项时生效。
+        """
+        fresh = self._vfs.get(node_id)
+        if fresh is None:
+            return
+        row_in_all = next((i for i, n in enumerate(self._all_rows) if n.id == node_id), None)
+        if row_in_all is None:
+            return
+        self._all_rows[row_in_all] = fresh
+        row_in_view = next((j for j, n in enumerate(self._rows) if n.id == node_id), None)
+        if row_in_view is None:
+            return
+        self._rows[row_in_view] = fresh
+        top_left = self.index(row_in_view, 0)
+        bottom_right = self.index(row_in_view, self.columnCount() - 1)
+        self.dataChanged.emit(
+            top_left,
+            bottom_right,
+            [
+                Qt.ItemDataRole.DisplayRole,
+                Qt.ItemDataRole.DecorationRole,
+            ],
+        )
+
     def _reload(self) -> None:
         rows = list(self._vfs.list_children_ordered(self._folder_id))
         if self._visibility is not None:
@@ -515,6 +543,10 @@ class FolderBrowseTab(QWidget):
         opener = getattr(self._host, "open_tree_node", None)
         if callable(opener):
             opener(node.id)
+
+    def notify_file_content_synced(self, node_id: str) -> None:
+        """虚拟文件元数据/内容变更后刷新列表行图标等（与目录树 ``notify_file_content_synced`` 对齐）。"""
+        self._model.notify_file_content_synced(node_id)
 
     def refresh_listing(self) -> None:
         """VFS 变更后刷新当前目录列表与面包屑文案。"""

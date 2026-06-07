@@ -16,9 +16,25 @@ from fx.services.batch_docx_generation import (
     _collect_subdoc_paths,
     _row_context,
     planned_batch_docx_output_collides_existing_file,
+    user_facing_batch_docx_row_error,
     workspace_batch_docx_cache_dir,
 )
 from fx.services.virtual_fs import ROOT_NODE_ID
+
+
+def test_user_facing_batch_docx_row_error_strips_bottom_layer() -> None:
+    exc = ValueError(
+        "子文档列「附件」无法打开：文件损坏。底层错误: BadZipFile: corrupt",
+    )
+    assert user_facing_batch_docx_row_error(exc) == "子文档列「附件」无法打开：文件损坏。"
+
+
+def test_user_facing_batch_docx_row_error_template_corrupt() -> None:
+    exc = ValueError(
+        "主模板无法打开；第 3 行；主模板磁盘路径=C:\\tmp\\a.docx。底层错误: BadZipFile: x",
+    )
+    assert "底层错误" not in user_facing_batch_docx_row_error(exc)
+    assert "第 3 行" in user_facing_batch_docx_row_error(exc)
 
 
 def test_workspace_batch_docx_cache_dir_under_workspace(workspace_root: Path) -> None:

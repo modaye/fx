@@ -18,3 +18,7 @@ PaddleOCR-json_v1.4.1_windows_x64/
 # 本地开发配置（勿提交；分发包不包含）
 .env
 config.toml
+
+# PyInstaller / nox 构建产物
+build/pyinstaller/
+dist/

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
@@ -34,6 +35,7 @@ class ExcelGoalSeekWorker(QThread):
         file_name: str,
         sheet_name: str,
         matched: MatchedGoalSeek,
+        excel_rows: Sequence[int],
         parent: QThread | None = None,
     ) -> None:
         super().__init__(parent)
@@ -41,6 +43,7 @@ class ExcelGoalSeekWorker(QThread):
         self._file_name = file_name
         self._sheet_name = sheet_name
         self._matched = matched
+        self._excel_rows = list(excel_rows)
 
     def run(self) -> None:  # type: ignore[override]
         tmp_path: str | None = None
@@ -74,6 +77,7 @@ class ExcelGoalSeekWorker(QThread):
                 p,
                 self._sheet_name,
                 self._matched,
+                excel_rows=self._excel_rows,
                 progress=_progress,
                 cancel_check=self.isInterruptionRequested,
             )

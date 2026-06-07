@@ -43,7 +43,10 @@ from fx.services.batch_docx_generation import (
     BatchDocxBatchResult,
     planned_batch_docx_output_collides_existing_file,
 )
-from fx.services.excel_goal_seek_service import match_presets_on_sheet
+from fx.services.excel_goal_seek_service import (
+    match_presets_on_sheet,
+    model_row_indices_to_excel_rows,
+)
 from fx.services.spreadsheet_service import SpreadsheetService
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog
@@ -434,7 +437,8 @@ class SpreadsheetTab(QWidget):
             tip = (
                 f"公式列：{matched.goal_header}\n"
                 f"变量列：{matched.var_header}\n"
-                f"目标值：{matched.preset.goal_value}"
+                f"目标值：{matched.preset.goal_value}\n"
+                "仅对左侧行头已勾选的数据行执行求解。"
             )
             btn.setToolTip(tip)
             btn.setEnabled(not busy)
@@ -461,6 +465,11 @@ class SpreadsheetTab(QWidget):
         if self._goal_seek_worker is not None and self._goal_seek_worker.isRunning():
             QMessageBox.information(self, "请稍候", "已有变量求解任务正在进行。")
             return
+        checked = self._model.checked_rows()
+        if not checked:
+            QMessageBox.information(self, "变量求解", "请至少勾选一行需要求解的数据。")
+            return
+        excel_rows = model_row_indices_to_excel_rows(checked)
         sheet_name = str(self.property("fx_sheet_name") or self._sheet_combo.currentText())
         if not sheet_name:
             return
@@ -489,6 +498,7 @@ class SpreadsheetTab(QWidget):
             file_name=self._file_name,
             sheet_name=sheet_name,
             matched=matched,
+            excel_rows=excel_rows,
             parent=self,
         )
         self._goal_seek_worker = worker

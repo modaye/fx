@@ -15,6 +15,7 @@ from fx.domain.goal_seek import (
 from fx.services.excel_goal_seek_service import (
     list_sheet_header_names_from_bytes,
     match_presets_on_sheet,
+    model_row_indices_to_excel_rows,
 )
 from fx.ui.user_preferences import read_goal_seek_presets, write_goal_seek_presets
 
@@ -27,6 +28,11 @@ def isolated_qsettings(tmp_path, qapp):  # noqa: ARG001
     s = QSettings()
     s.clear()
     s.sync()
+
+
+def test_model_row_indices_to_excel_rows() -> None:
+    assert model_row_indices_to_excel_rows([0, 2, 0]) == [2, 4]
+    assert model_row_indices_to_excel_rows([]) == []
 
 
 def test_match_presets_unique_columns() -> None:

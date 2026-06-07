@@ -24,6 +24,7 @@ dependencies = [
     "sqlmodel>=0.0.38",
     "docx2pdf>=0.1.8",
     "layer",
+    "fx-license",
     "xlwings>=0.35.2",
     "watchfiles>=1.1.1",
     "mammoth>=1.12.0",
@@ -43,6 +44,7 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.0.3",
     "pytest-qt>=4.5.0",
+    "nox>=2024.10.9",
 ]
 
 [tool.pytest.ini_options]
@@ -55,7 +57,9 @@ filterwarnings = [
 [tool.uv.workspace]
 members = [
     "layer",
+    "fx-license",
 ]
 
 [tool.uv.sources]
 layer = { workspace = true }
+fx-license = { workspace = true }

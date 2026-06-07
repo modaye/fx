@@ -14,8 +14,41 @@ from docx.shared import Mm
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docxtpl import DocxTemplate, InlineImage
+from loguru import logger
 
 from fx.services.docx_numbering_fix import prepare_doc
+
+# 批量 Word 物化子文档时使用的缓存目录片段（不在面向用户的错误信息中暴露完整路径）。
+_BATCH_DOCX_CACHE_DIR_MARKER = ".fx-cache/batch-docx"
+
+
+def _subdoc_user_facing_reference(raw_value: str, workspace_root: Path | None) -> str:
+    """
+    将上下文中子文档路径转为适合展示给用户的简短说明。
+
+    批量生成会把 VFS/相对路径物化到 ``.fx-cache/batch-docx`` 下的临时副本；此类路径
+    不直接向用户展示，以免泄露冗长的本机绝对路径。
+    """
+    text = raw_value.strip()
+    if not text:
+        return ""
+    norm_lower = text.replace("\\", "/").lower()
+    if _BATCH_DOCX_CACHE_DIR_MARKER in norm_lower:
+        return "数据表中该列所指向的子文档"
+    name_lower = Path(text).name.lower()
+    if name_lower.startswith("fx-tpl-") or name_lower.startswith("fx-out-"):
+        return "数据表中该列所指向的子文档"
+    if workspace_root is not None:
+        try:
+            p = Path(text)
+            resolved = p.resolve() if p.is_absolute() else (workspace_root / text).resolve()
+            rel = resolved.relative_to(workspace_root.resolve())
+            return str(rel).replace("\\", "/")
+        except ValueError:
+            pass
+    if len(text) > 120:
+        return text[:120] + "…"
+    return text
 
 
 def remove_empty_table_rows(doc, table_keywords):
@@ -144,9 +177,17 @@ class TemplateEngineService:
             try:
                 subdoc_path = prepare_doc(str(subdoc_path))
             except (PackageNotFoundError, BadZipFile, OSError) as exc:
+                logger.warning(
+                    "子文档打开失败: column={!r} path={} error={}",
+                    field_name,
+                    subdoc_path,
+                    exc,
+                )
+                ref = _subdoc_user_facing_reference(raw_value, workspace_root)
+                ref_clause = f"（{ref}）" if ref else ""
                 raise ValueError(
-                    f"子文档列「{field_name}」无法打开（文件损坏、被截断或不是有效 .docx）："
-                    f"{subdoc_path}。底层错误: {type(exc).__name__}: {exc}",
+                    f"子文档列「{field_name}」无法打开{ref_clause}："
+                    f"文件损坏、被截断或不是有效 .docx。",
                 ) from exc
             context[field_name] = tpl.new_subdoc(str(subdoc_path))
 

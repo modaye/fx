@@ -667,6 +667,15 @@ class MainWindow(QMainWindow):
             m = self._model
             QTimer.singleShot(0, m.invalidate_and_reset)
 
+    def notify_file_decoration_refresh(self, node_id: str) -> None:
+        """节点 ``extra`` 等影响图标的数据变更后，刷新目录树与已打开的文件夹浏览 Tab。"""
+        if self._model is not None:
+            self._model.notify_file_content_synced(node_id)
+        for i in range(self._tabs.count()):
+            w = self._tabs.widget(i)
+            if isinstance(w, FolderBrowseTab):
+                w.notify_file_content_synced(node_id)
+
     def on_tree_node_created(self, parent_id: str, child_id: str) -> None:
         """VFS 已新建子节点后的增量更新。"""
         if self._model is not None:
@@ -1809,8 +1818,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "同步失败", str(e))
             return
         self._refresh_open_tabs_for_node(node_id, source_path=p)
-        if self._model is not None:
-            self._model.notify_file_content_synced(node_id)
+        self.notify_file_decoration_refresh(node_id)
         self._status_bar.show_info("已从关联程序保存同步到工作区", 3500)
 
     def _refresh_open_tabs_for_node(self, node_id: str, *, source_path: Path | None = None) -> None:
@@ -1901,13 +1909,17 @@ def launch() -> None:
     app = QApplication(sys.argv)
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")
+    apply_light_stylesheet(app)
+    from fx.license_gate import ensure_license_for_startup
+
+    if not ensure_license_for_startup():
+        sys.exit(1)
     # app.setStyle("Fusion")  不要设置Fusion风格，会导致样式不生效
     translator = QTranslator(app)
     translations_dir = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
     if translator.load("qtbase_zh_CN", translations_dir):
         app.installTranslator(translator)
         app._fx_qt_translator = translator  # type: ignore[attr-defined]
-    apply_light_stylesheet(app)
     # 在 MainWindow 之前用独立隐藏窗口预热 WebEngine，避免挂到主窗后再初始化导致合成闪烁。
     # from fx.ui.web_engine_preload import prewarm_web_engine_standalone_before_main_window
     # 注释，现在最新版本不用预加载webengine了

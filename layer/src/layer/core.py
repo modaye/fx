@@ -43,6 +43,14 @@ def resolve_paddleocr_exe() -> pathlib.Path:
     """
     rel = _paddleocr_relative_exe()
 
+    if getattr(sys, "frozen", False):
+        exe_dir = pathlib.Path(sys.executable).resolve().parent
+        exe_cand = exe_dir / rel
+        if exe_cand.is_file():
+            logger.info("PaddleOCR-json（exe 同级目录）: {}", exe_cand)
+            return exe_cand
+        logger.debug("exe 同级未找到 PaddleOCR-json: {}", exe_cand)
+
     if hasattr(sys, "_MEIPASS"):
         bundle_cand = pathlib.Path(getattr(sys, "_MEIPASS")) / rel
         if bundle_cand.is_file():
@@ -63,11 +71,21 @@ def resolve_paddleocr_exe() -> pathlib.Path:
     pkg_dir = pathlib.Path(__file__).resolve().parent
     layer_project_root = pkg_dir.parent.parent
     cwd = pathlib.Path.cwd()
-    candidates: list[pathlib.Path] = [
-        pkg_dir / rel,
-        layer_project_root / rel,
-        cwd / rel,
-    ]
+    exe_dir = (
+        pathlib.Path(sys.executable).resolve().parent
+        if getattr(sys, "frozen", False)
+        else None
+    )
+    candidates: list[pathlib.Path] = []
+    if exe_dir is not None:
+        candidates.append(exe_dir / rel)
+    candidates.extend(
+        [
+            pkg_dir / rel,
+            layer_project_root / rel,
+            cwd / rel,
+        ],
+    )
 
     logger.debug("PaddleOCR-json 候选路径（layer 包目录={}）:", pkg_dir)
     for cand in candidates:

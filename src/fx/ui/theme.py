@@ -14,15 +14,31 @@ def package_resources_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "resources"
 
 
-def apply_light_stylesheet(app: QApplication) -> None:
-    """加载浅色 ``style.qss``；文件缺失时静默跳过。"""
-    qss_path = package_resources_dir() / "style.qss"
-    if not qss_path.is_file():
-        return
+def _read_qss_if_exists(path: Path) -> str:
+    if not path.is_file():
+        return ""
     try:
-        app.setStyleSheet(qss_path.read_text(encoding="utf-8"))
+        return path.read_text(encoding="utf-8")
     except OSError:
-        return
+        return ""
+
+
+def apply_light_stylesheet(app: QApplication) -> None:
+    """加载浅色 ``style.qss`` 与 ``license.qss``；文件缺失时静默跳过。"""
+    res = package_resources_dir()
+    parts = [_read_qss_if_exists(res / "style.qss"), _read_qss_if_exists(res / "license.qss")]
+    combined = "\n".join(p for p in parts if p.strip())
+    if combined:
+        app.setStyleSheet(combined)
+
+
+def apply_license_stylesheet(app: QApplication) -> None:
+    """仅加载注册相关样式（用于尚未加载完整主题时）。"""
+    base = _read_qss_if_exists(package_resources_dir() / "style.qss")
+    license_qss = _read_qss_if_exists(package_resources_dir() / "license.qss")
+    combined = "\n".join(p for p in (base, license_qss) if p.strip())
+    if combined:
+        app.setStyleSheet(combined)
 
 
 def tree_branch_expander_stylesheet() -> str:
@@ -63,4 +79,9 @@ def tree_branch_expander_stylesheet() -> str:
     """
 
 
-__all__ = ["apply_light_stylesheet", "package_resources_dir", "tree_branch_expander_stylesheet"]
+__all__ = [
+    "apply_license_stylesheet",
+    "apply_light_stylesheet",
+    "package_resources_dir",
+    "tree_branch_expander_stylesheet",
+]

@@ -79,7 +79,11 @@ def _notify_renamed(host: object, node_id: str) -> None:
 
 
 def _notify_tree_decoration_refresh(host: object, node_id: str) -> None:
-    """节点 ``extra`` 等影响图标的数据变更后，刷新树中对应项。"""
+    """节点 ``extra`` 等影响图标的数据变更后，刷新树与文件夹浏览列表。"""
+    notify = getattr(host, "notify_file_decoration_refresh", None)
+    if callable(notify):
+        notify(node_id)
+        return
     m = getattr(host, "_model", None)
     if m is not None and hasattr(m, "notify_file_content_synced"):
         m.notify_file_content_synced(node_id)  # type: ignore[attr-defined]

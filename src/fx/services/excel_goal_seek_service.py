@@ -4,7 +4,7 @@ Excel 单变量求解：表头解析、列定位与 xlwings 调用本机 Goal Se
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from io import BytesIO
 from pathlib import Path
 
@@ -13,6 +13,28 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from fx.domain.goal_seek import GoalSeekPreset, MatchedGoalSeek, match_presets_to_headers
+
+# 与 pandas ``read_excel(header=0)`` / 数据表预览一致：第 1 行为表头，数据自第 2 行起。
+_EXCEL_FIRST_DATA_ROW = 2
+
+
+def model_row_indices_to_excel_rows(model_rows: Iterable[int]) -> list[int]:
+    """
+    将数据表 Tab 中 0-based 行号转为 Excel 1-based 行号。
+
+    预览模型第 ``n`` 行对应工作表第 ``n + 2`` 行（第 1 行为表头）。
+    """
+    out: list[int] = []
+    seen: set[int] = set()
+    for raw in model_rows:
+        if raw < 0:
+            continue
+        excel_row = int(raw) + _EXCEL_FIRST_DATA_ROW
+        if excel_row not in seen:
+            seen.add(excel_row)
+            out.append(excel_row)
+    out.sort()
+    return out
 
 
 def list_sheet_header_names_from_bytes(data: bytes, sheet_name: str) -> list[str]:
@@ -101,11 +123,15 @@ def run_goal_seek_on_workbook(
     start_row: int,
     end_row: int,
     goal_value: float,
+    excel_rows: Sequence[int] | None = None,
     progress: Callable[[int, int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[int, int]:
     """
     对本机 Excel 工作簿指定列逐行执行 Goal Seek。
+
+    ``excel_rows`` 若给定，则**仅**对这些 1-based 行号求解（用于数据表 Tab 勾选行）；
+    否则对 ``[start_row, end_row]`` 连续区间逐行求解。
 
     Returns:
         ``(成功行数, 失败行数)``
@@ -121,7 +147,11 @@ def run_goal_seek_on_workbook(
         msg = "未安装 xlwings，无法调用 Excel 单变量求解。请安装：uv add xlwings"
         raise RuntimeError(msg) from e
 
-    total = max(0, end_row - start_row + 1)
+    if excel_rows is not None:
+        rows_to_run = sorted({int(r) for r in excel_rows if int(r) >= _EXCEL_FIRST_DATA_ROW})
+    else:
+        rows_to_run = list(range(start_row, end_row + 1))
+    total = len(rows_to_run)
     ok_count = 0
     fail_count = 0
     app = xw.App(visible=False, add_book=False)
@@ -131,12 +161,11 @@ def run_goal_seek_on_workbook(
         wb = app.books.open(str(path), update_links=False)
         try:
             sheet = wb.sheets[sheet_name]
-            for row in range(start_row, end_row + 1):
+            for cur, row in enumerate(rows_to_run, start=1):
                 if cancel_check and cancel_check():
                     break
                 goal_cell = f"{goal_col}{row}"
                 var_cell = f"{var_col}{row}"
-                cur = row - start_row + 1
                 if progress:
                     progress(cur, total, f"{sheet_name}!{var_cell}")
                 try:
@@ -167,6 +196,7 @@ def run_matched_goal_seek(
     sheet_name: str,
     matched: MatchedGoalSeek,
     *,
+    excel_rows: Sequence[int] | None = None,
     progress: Callable[[int, int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[int, int]:
@@ -185,6 +215,7 @@ def run_matched_goal_seek(
         start_row=start_row,
         end_row=end_row,
         goal_value=matched.preset.goal_value,
+        excel_rows=excel_rows,
         progress=progress,
         cancel_check=cancel_check,
     )
@@ -193,6 +224,7 @@ def run_matched_goal_seek(
 __all__ = [
     "list_sheet_header_names_from_bytes",
     "match_presets_on_sheet",
+    "model_row_indices_to_excel_rows",
     "resolve_goal_seek_range",
     "run_goal_seek_on_workbook",
     "run_matched_goal_seek",
