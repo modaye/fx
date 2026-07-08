@@ -108,3 +108,8 @@ class NodeRepository:
                 out.append(child.id)
                 frontier.append(child.id)
         return out
+
+    def list_all_nodes(self) -> list[NodeDTO]:
+        """单次查询返回工作空间内全部节点（供全局筛选等批量场景，避免 N+1）。"""
+        rows = list(self._session.scalars(select(VfsNodeRow)))
+        return [_row_to_dto(r) for r in rows]

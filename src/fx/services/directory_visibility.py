@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from fx.settings import FxAppSettings, get_app_settings
 
 if TYPE_CHECKING:
+    from fx.domain.dtos import NodeDTO
     from fx.services.virtual_fs import VirtualFsService
 
 from fx.services.virtual_fs import ROOT_NODE_ID
@@ -72,6 +74,33 @@ class DirectoryVisibilityPolicy:
         if self.show_all or (not self._exact and not self._patterns):
             return nodes
         return [n for n in nodes if not self.is_obscured(n.id, vfs)]
+
+    def obscured_ids_for_nodes(self, nodes: list[NodeDTO]) -> frozenset[str]:
+        """
+        自根向下 O(n) 计算应隐藏的节点 id 集合。
+
+        比逐节点 ``is_obscured`` + 多次 ``vfs.get`` 更适合全局筛选等批量场景。
+        """
+        if self.show_all or (not self._exact and not self._patterns):
+            return frozenset()
+        by_parent: dict[str | None, list[NodeDTO]] = defaultdict(list)
+        for node in nodes:
+            by_parent[node.parent_id].append(node)
+        obscured: set[str] = set()
+        queue: list[tuple[NodeDTO, bool]] = [
+            (child, False) for child in by_parent.get(ROOT_NODE_ID, [])
+        ]
+        while queue:
+            node, parent_obscured = queue.pop(0)
+            hidden_here = parent_obscured or (
+                node.is_folder and self.folder_name_matches_hidden(node.name)
+            )
+            if hidden_here:
+                obscured.add(node.id)
+            if node.is_folder:
+                for child in by_parent.get(node.id, []):
+                    queue.append((child, hidden_here))
+        return frozenset(obscured)
 
     def nearest_visible_ancestor_id(self, node_id: str, vfs: VirtualFsService) -> str:
         """

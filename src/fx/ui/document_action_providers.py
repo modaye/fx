@@ -277,7 +277,7 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
                 sb.start_task(
                     task_id,
                     "转换为双层 PDF（layer）",
-                    total=LayerDoublePdfWorker.STAGE_TOTAL,
+                    total=0,
                     current=0,
                     status_text="排队…",
                 )
@@ -338,8 +338,6 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
                             sb.finish_task(
                                 task_id,
                                 status_text="未写入（同名跳过）",
-                                current=LayerDoublePdfWorker.STAGE_TOTAL,
-                                total=LayerDoublePdfWorker.STAGE_TOTAL,
                             )
                         QMessageBox.information(
                             ctx.host,
@@ -351,8 +349,6 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
                         sb.finish_task(
                             task_id,
                             status_text=f"已生成 {out_name}",
-                            current=LayerDoublePdfWorker.STAGE_TOTAL,
-                            total=LayerDoublePdfWorker.STAGE_TOTAL,
                         )
                     QMessageBox.information(ctx.host, "完成", f"已生成双层 PDF：{out_name}")
                     _emit_status(ctx.host, f"已生成双层 PDF：{out_name}")

@@ -37,6 +37,18 @@ class AppSignals(QObject):
     word_integrity_requested = Signal()
     """对当前树选中文件夹（或根）子树执行 Word 文档完整性校验。"""
 
+    word_to_pdf_local_requested = Signal()
+    """对本机 Word 文档批量转 PDF（独立对话框）。"""
+
+    word_to_double_pdf_local_requested = Signal()
+    """对本机 Word 文档批量转双层 PDF（独立对话框）。"""
+
+    merge_docx_local_requested = Signal()
+    """合并本机多个 Word 文档（独立对话框）。"""
+
+    merge_pdf_local_requested = Signal()
+    """合并本机多个 PDF（独立对话框）。"""
+
     # —— 批量 Word 生成任务中心（与状态栏任务进度并行）——
     generation_task_started = Signal(str, str, str, int)
     """``task_id, title, data_source_file_name, total_rows``"""

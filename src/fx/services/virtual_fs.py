@@ -97,6 +97,10 @@ class VirtualFsService:
         """返回子树内全部节点 id（含 ``root_id`` 自身），用于视图层清理缓存。"""
         return frozenset(self._repo.collect_descendant_ids(root_id))
 
+    def list_all_nodes(self) -> list[NodeDTO]:
+        """工作空间全部节点（单次 SQL）；供全局筛选等批量遍历场景。"""
+        return self._repo.list_all_nodes()
+
     def node_depth(self, node_id: str) -> int:
         """节点到虚拟根的距离（根的直接子为 1）。"""
         d = 0

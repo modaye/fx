@@ -1,7 +1,8 @@
 """
 Excel 工作簿就地编辑：与 pandas Tab 对齐的 DataFrame 列、公式元数据、openpyxl 写回及 xlwings 重算。
 
-表结构约定：第 1 行（1-based）为表头；数据自第 2 行起，与 :func:`pandas.read_excel` ``header=0`` 一致。
+表结构约定：默认识别第 1 行（1-based）为表头；若存在合并标题行则使用第 2 行。
+数据自表头下一行起，与 :func:`pandas.read_excel` 及 :func:`fx.services.spreadsheet_service.detect_excel_header_row_0based` 一致。
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ def read_formula_grid_for_sheet(
     nrows: int,
     ncols: int,
     visible_excel_cols_0based: list[int],
+    first_data_row_1based: int = 2,
 ) -> list[list[str | None]]:
     """
     读取与当前 DataFrame 对齐的公式网格：有公式则为 ``=...`` 字符串，否则为 ``None``。
@@ -68,7 +70,7 @@ def read_formula_grid_for_sheet(
         grid: list[list[str | None]] = []
         for i in range(nrows):
             row_f: list[str | None] = []
-            excel_row = 2 + i
+            excel_row = first_data_row_1based + i
             for j in range(ncols):
                 if j >= len(visible_excel_cols_0based):
                     row_f.append(None)
@@ -115,6 +117,8 @@ def merge_data_only_cached_values_into_dataframe(
     sheet_name: str,
     visible_excel_cols_0based: list[int],
     formula_grid: list[list[str | None]],
+    *,
+    first_data_row_1based: int = 2,
 ) -> pd.DataFrame:
     """
     用 ``data_only=True``、``read_only=False`` 再读一遍工作簿，把单元格中**已保存的公式缓存结果**
@@ -138,7 +142,7 @@ def merge_data_only_cached_values_into_dataframe(
         out = coerce_loaded_dataframe_to_strings(df.copy())
         nrows, ncols = len(out), len(out.columns)
         for i in range(nrows):
-            excel_row = 2 + i
+            excel_row = first_data_row_1based + i
             for j in range(ncols):
                 if j >= len(visible_excel_cols_0based):
                     continue
@@ -306,6 +310,7 @@ def apply_sheet_patch_edits_to_workbook_bytes(
     dirty_cells: set[tuple[int, int]],
     *,
     keep_vba: bool = True,
+    first_data_row_1based: int = 2,
 ) -> bytes:
     """
     仅将脏单元格写回工作簿，并恢复未改动公式格的旧缓存值。
@@ -329,7 +334,7 @@ def apply_sheet_patch_edits_to_workbook_bytes(
                 continue
             if i >= len(df):
                 continue
-            excel_row = 2 + i
+            excel_row = first_data_row_1based + i
             c0 = visible_excel_cols_0based[j]
             cell = ws.cell(row=excel_row, column=c0 + 1)
             f_cell: str | None = None
@@ -355,6 +360,7 @@ def apply_sheet_edits_to_workbook_bytes(
     visible_excel_cols_0based: list[int],
     *,
     keep_vba: bool = True,
+    first_data_row_1based: int = 2,
 ) -> bytes:
     """
     将当前表页的 DataFrame 与公式网格写回内存中的工作簿字节，其它工作表与样式尽可能保留。
@@ -374,6 +380,7 @@ def apply_sheet_edits_to_workbook_bytes(
         visible_excel_cols_0based,
         dirty_cells,
         keep_vba=keep_vba,
+        first_data_row_1based=first_data_row_1based,
     )
 
 
@@ -423,7 +430,7 @@ def load_sheet_display_and_formula_state(
 
     返回的第三项为 DataFrame 列下标到工作表物理列（0-based）的映射，用于写回与公式网格对齐。
     """
-    from fx.services.spreadsheet_service import SpreadsheetService
+    from fx.services.spreadsheet_service import SpreadsheetService, detect_excel_header_layout
 
     ss = SpreadsheetService()
     df = ss.load_sheet_from_bytes(
@@ -435,6 +442,8 @@ def load_sheet_display_and_formula_state(
     nrows, ncols = len(df), len(df.columns)
     if ncols == 0:
         return df, [[] for _ in range(nrows)], []
+    layout = detect_excel_header_layout(data, sheet_name)
+    first_data_row_1based = layout.first_data_row_1based
     cell_budget = nrows * ncols
     skip_cell_stats = cell_budget > _EXCEL_LOAD_SKIP_CELL_STATS_THRESHOLD
     vis = excel_column_indices_aligned_with_dataframe(ncols)
@@ -444,6 +453,7 @@ def load_sheet_display_and_formula_state(
         nrows=nrows,
         ncols=ncols,
         visible_excel_cols_0based=vis,
+        first_data_row_1based=first_data_row_1based,
     )
     n_formula = _count_formula_cells(formulas)
     if skip_cell_stats:
@@ -473,7 +483,9 @@ def load_sheet_display_and_formula_state(
     df_before_merge_na_formula = (
         -1 if skip_cell_stats else _formula_positions_still_missing(df, formulas)
     )
-    df = merge_data_only_cached_values_into_dataframe(df, data, sheet_name, vis, formulas)
+    df = merge_data_only_cached_values_into_dataframe(
+        df, data, sheet_name, vis, formulas, first_data_row_1based=first_data_row_1based
+    )
     df = coerce_loaded_dataframe_to_strings(df)
     after_na_formula = (
         -1 if skip_cell_stats else _formula_positions_still_missing(df, formulas)

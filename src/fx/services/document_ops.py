@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -30,7 +31,12 @@ def convert_docx_to_pdf_docx2pdf(
     使用 ``docx2pdf`` 将 ``.docx`` 转为 ``.pdf``（Windows 下通常依赖本机已安装的 Word）。
 
     需在环境中安装 ``docx2pdf``；与 UI 线程解耦，请在 :class:`~PySide6.QtCore.QThread` 中调用。
+
+    PyInstaller 无控制台发行包中 ``docx2pdf`` 依赖的 ``tqdm`` 可能极慢，打包模式下会禁用进度条。
     """
+    if getattr(sys, "frozen", False):
+        os.environ.setdefault("TQDM_DISABLE", "1")
+
     try:
         import docx2pdf
     except ImportError as exc:
@@ -84,10 +90,7 @@ def convert_docx_to_pdf_best_available(
     progress: Callable[[str], None] | None = None,
 ) -> Path:
     """
-    默认使用 ``docx2pdf``（稳定、与现有部署一致）。
-
-    仅在 ``docx2pdf`` 抛错时，于 Windows 上再尝试常驻 Word COM（``word_pdf_persistent``）
-    作为次要回退；COM 在专用 STA 线程内串行执行。
+    使用 ``docx2pdf`` 将 Word 转为 PDF（Windows 下依赖本机 Microsoft Word）。
 
     全进程对 docx→PDF 使用互斥锁：同时打开多份 Word 预览时，后发起的任务在锁上等待，
     避免多路 docx2pdf/Word 争用导致失败。
@@ -107,21 +110,7 @@ def convert_docx_to_pdf_best_available(
             progress("排队：等待其他文档完成 Word→PDF…")
         lock.acquire()
     try:
-        try:
-            return convert_docx_to_pdf_docx2pdf(docx_path, pdf_path, progress=progress)
-        except Exception as first_err:  # noqa: BLE001
-            if sys.platform != "win32":
-                raise
-            logger.warning("docx2pdf 失败，尝试常驻 Word 回退: {}", first_err)
-            try:
-                from fx.services.word_pdf_persistent import try_convert_with_persistent_word
-
-                result = try_convert_with_persistent_word(docx_path, pdf_path, progress=progress)
-                if result is not None:
-                    return result
-            except Exception as e:  # noqa: BLE001
-                logger.warning("常驻 Word 回退也失败: {}", e)
-            raise first_err
+        return convert_docx_to_pdf_docx2pdf(docx_path, pdf_path, progress=progress)
     finally:
         lock.release()
 
@@ -130,8 +119,7 @@ def recover_after_docx_to_pdf_worker_abort() -> None:
     """
     用户强制终止 Word→PDF 转换线程后调用。
 
-    ``terminate()`` 不会执行 ``finally``，可能导致 :data:`_DOCX_TO_PDF_LOCK` 永久占用；
-    并尽量关闭常驻 Word COM 桥，避免孤儿 WINWORD 进程。
+    ``terminate()`` 不会执行 ``finally``，可能导致 :data:`_DOCX_TO_PDF_LOCK` 永久占用。
     """
     lock = _DOCX_TO_PDF_LOCK
     try:
@@ -139,13 +127,6 @@ def recover_after_docx_to_pdf_worker_abort() -> None:
             lock.release()
     except RuntimeError:
         pass
-    if sys.platform == "win32":
-        try:
-            from fx.services.word_pdf_persistent import shutdown_persistent_word_pdf_bridge
-
-            shutdown_persistent_word_pdf_bridge()
-        except Exception as e:  # noqa: BLE001
-            logger.debug("recover_after_docx_to_pdf_worker_abort: {}", e)
 
 
 def convert_docx_to_pdf_libreoffice(

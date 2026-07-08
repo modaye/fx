@@ -64,6 +64,7 @@ from fx.ui.builtin_actions import build_default_action_registry
 from fx.ui.action_registry import ActionContext
 from fx.ui.external_temp_sync import ExternalTempSyncWatcher
 from fx.ui.dialogs.data_import_dialog import DataImportDialog
+from fx.ui.dialogs.local_document_ops_dialog import show_local_document_ops_dialog
 from fx.ui.dialogs.local_path_picker import pick_local_files
 from fx.ui.dialogs.double_pdf_settings_dialog import DoublePdfSettingsDialog
 from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
@@ -82,6 +83,7 @@ from fx.services.docx_integrity import DocxIntegrityTaskResult
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
 from fx.ui.welcome_tab import NavigationPanelTab, WelcomeTab
+from fx.ui.workers.local_document_ops_worker import LocalDocumentOpKind
 from fx.ui.file_icon_registry import FileIconRegistry, build_default_file_icon_registry
 from fx.ui.system_open import open_local_default, write_temp_copy
 from fx.ui.tabs import (
@@ -91,6 +93,7 @@ from fx.ui.tabs import (
     SpecialTabRegistry,
     SpreadsheetTab,
     TabOpenContext,
+    WorkspaceFilterTab,
     build_default_special_tab_registry,
 )
 from fx.ui.theme import apply_light_stylesheet, tree_branch_expander_stylesheet
@@ -248,6 +251,7 @@ class MainWindow(QMainWindow):
         self._tree_open_timer.timeout.connect(self._flush_debounced_tree_open)
         self._pending_tree_open_target: tuple[str, ...] | None = None
         self._tree.clicked.connect(self._on_tree_clicked)
+        self._tree.doubleClicked.connect(self._on_tree_double_clicked)
         self._open_workspace(self._workspace_id)
         self._restore_layout_state()
 
@@ -280,6 +284,18 @@ class MainWindow(QMainWindow):
         self._signals.import_workspace_backup_requested.connect(self._on_import_workspace_backup)
         self._signals.export_workspace_backup_requested.connect(self._on_export_workspace_backup)
         self._signals.word_integrity_requested.connect(self._on_word_integrity_from_navigation)
+        self._signals.word_to_pdf_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.WORD_TO_PDF)
+        )
+        self._signals.word_to_double_pdf_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.WORD_TO_DOUBLE_PDF)
+        )
+        self._signals.merge_docx_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.MERGE_DOCX)
+        )
+        self._signals.merge_pdf_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.MERGE_PDF)
+        )
         c = self._generation_task_center
         self._signals.generation_task_started.connect(c.on_task_started)
         self._signals.generation_task_progress.connect(c.on_task_progress)
@@ -459,6 +475,10 @@ class MainWindow(QMainWindow):
             return
         folder_id = self._import_target_folder_id()
         run_word_integrity_for_folder(self, self._binding.vfs(), folder_id)
+
+    def _open_local_document_ops_dialog(self, kind: LocalDocumentOpKind) -> None:
+        """导航面板：打开本机 Word / PDF 转换或合并对话框（不依赖工作空间）。"""
+        show_local_document_ops_dialog(kind, parent=self)
 
     def _on_import_data(self) -> None:
         """导入数据：Excel 整本入库并可选树中可见 sheet；其它格式按原文件复制。"""
@@ -673,7 +693,9 @@ class MainWindow(QMainWindow):
             self._model.notify_file_content_synced(node_id)
         for i in range(self._tabs.count()):
             w = self._tabs.widget(i)
-            if isinstance(w, FolderBrowseTab):
+            if isinstance(w, FolderBrowseTab) and not isinstance(w, WorkspaceFilterTab):
+                w.notify_file_content_synced(node_id)
+            elif isinstance(w, WorkspaceFilterTab):
                 w.notify_file_content_synced(node_id)
 
     def on_tree_node_created(self, parent_id: str, child_id: str) -> None:
@@ -1117,6 +1139,66 @@ class MainWindow(QMainWindow):
         a_nav.triggered.connect(self._open_navigation_panel_tab)
         tb.addAction(a_nav)
 
+        tb.addSeparator()
+        self._workspace_filter_edit = QLineEdit(self)
+        self._workspace_filter_edit.setObjectName("workspaceFilterEdit")
+        self._workspace_filter_edit.setPlaceholderText("筛选工作空间文件…")
+        self._workspace_filter_edit.setClearButtonEnabled(True)
+        self._workspace_filter_edit.setFixedWidth(220)
+        self._workspace_filter_edit.setToolTip("按名称筛选工作空间内文件与文件夹；回车打开筛选结果 Tab")
+        self._workspace_filter_edit.returnPressed.connect(self._on_workspace_filter_submitted)
+        self._workspace_filter_debounce = QTimer(self)
+        self._workspace_filter_debounce.setSingleShot(True)
+        self._workspace_filter_debounce.setInterval(250)
+        self._workspace_filter_debounce.timeout.connect(self._on_workspace_filter_debounced)
+        self._workspace_filter_edit.textChanged.connect(self._on_workspace_filter_text_changed)
+        tb.addWidget(self._workspace_filter_edit)
+
+    def _on_workspace_filter_text_changed(self, _text: str) -> None:
+        self._workspace_filter_debounce.start()
+
+    def _on_workspace_filter_debounced(self) -> None:
+        query = self._workspace_filter_edit.text().strip()
+        if not query:
+            return
+        self._open_workspace_filter_tab(query)
+
+    def _on_workspace_filter_submitted(self) -> None:
+        self._workspace_filter_debounce.stop()
+        query = self._workspace_filter_edit.text().strip()
+        if not query:
+            self._status_bar.show_info("请输入筛选关键字", 2000)
+            return
+        self._open_workspace_filter_tab(query)
+
+    def _open_workspace_filter_tab(self, query: str) -> None:
+        """单例 Tab：列出工作空间内名称匹配的文件与文件夹。"""
+        if self._binding is None:
+            self._status_bar.show_info("请先打开工作空间", 2500)
+            return
+        tab_key = "fx_workspace_filter"
+        for i in range(self._tabs.count()):
+            w = self._tabs.widget(i)
+            if w is not None and w.property("fx_tab_key") == tab_key and isinstance(w, WorkspaceFilterTab):
+                w.set_search_query(query)
+                w.refresh_listing()
+                self._tabs.setCurrentIndex(i)
+                self._status_bar.show_info(f"筛选: {query}", 2000)
+                return
+        tab = WorkspaceFilterTab(
+            self._binding.vfs(),
+            self._file_icons,
+            self,
+            self._tabs,
+            action_registry=self._action_registry,
+            directory_visibility=get_directory_visibility_policy(),
+        )
+        tab.setProperty("fx_tab_key", tab_key)
+        tab.set_search_query(query)
+        self._tabs.addTab(tab, "筛选")
+        self._tabs.setCurrentWidget(tab)
+        self._status_bar.show_info(f"已打开筛选 Tab: {query}", 2500)
+
     def _open_navigation_panel_tab(self) -> None:
         """切换到导航面板 Tab（工作空间打开后始终存在）。"""
         for i in range(self._tabs.count()):
@@ -1260,6 +1342,16 @@ class MainWindow(QMainWindow):
 
         m.exec(self._tree.mapToGlobal(pos))
 
+    def _is_word_file_node_id(self, node_id: str) -> bool:
+        """是否为 Word 文档文件节点（``.doc`` / ``.docx``）。"""
+        if self._binding is None:
+            return False
+        node = self._binding.vfs().get(node_id)
+        if node is None or not node.is_file:
+            return False
+        lower = node.name.lower()
+        return lower.endswith(".docx") or lower.endswith(".doc")
+
     def _on_tree_clicked(self, index) -> None:
         if not index.isValid():
             return
@@ -1285,8 +1377,29 @@ class MainWindow(QMainWindow):
                 self._tree_open_timer.stop()
                 self._pending_tree_open_target = None
                 return
+            if self._is_word_file_node_id(nid):
+                self._tree_open_timer.stop()
+                self._pending_tree_open_target = None
+                return
             self._pending_tree_open_target = ("node", nid)
         self._tree_open_timer.start()
+
+    def _on_tree_double_clicked(self, index: QModelIndex) -> None:
+        """双击打开：Word 文档仅双击时走系统关联程序（单击仅选中）。"""
+        if not index.isValid() or self._model is None:
+            return
+        self._tree_open_timer.stop()
+        self._pending_tree_open_target = None
+        sh = self._model.excel_sheet_from_index(index)
+        if sh is not None:
+            wb_id, sheet_name = sh
+            self._open_or_focus_excel_sheet_tab(wb_id, sheet_name)
+            return
+        nid = self._model.node_id_from_index(index)
+        if nid is None:
+            return
+        if self._is_word_file_node_id(nid):
+            self.open_tree_node(nid)
 
     def _flush_debounced_tree_open(self) -> None:
         target = self._pending_tree_open_target
@@ -1536,12 +1649,14 @@ class MainWindow(QMainWindow):
         logger.debug("_refresh_folder_tabs_listing: tab_count={}", self._tabs.count())
         for i in range(self._tabs.count()):
             w = self._tabs.widget(i)
-            if isinstance(w, FolderBrowseTab):
+            if isinstance(w, FolderBrowseTab) and not isinstance(w, WorkspaceFilterTab):
                 logger.debug(
                     "_refresh_folder_tabs_listing: refreshing folder tab index={} folder_id={}",
                     i,
                     w.folder_id,
                 )
+                w.refresh_listing()
+            elif isinstance(w, WorkspaceFilterTab):
                 w.refresh_listing()
 
     # -- tabs --
@@ -1926,9 +2041,6 @@ def launch() -> None:
     # prewarm_web_engine_standalone_before_main_window(app)
     app_paths = AppPaths(get_app_data_dir())
     wid = bootstrap_or_open_workspace(app_paths)
-    from fx.services.word_pdf_persistent import shutdown_persistent_word_pdf_bridge
-
-    app.aboutToQuit.connect(shutdown_persistent_word_pdf_bridge)
     win = MainWindow(app_paths, wid)
     win.show()
     sys.exit(app.exec())

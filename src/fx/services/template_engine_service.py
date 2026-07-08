@@ -17,6 +17,9 @@ from docxtpl import DocxTemplate, InlineImage
 from loguru import logger
 
 from fx.services.docx_numbering_fix import prepare_doc
+from fx.services.docxcompose_patch import ensure_docxcompose_section_fix
+
+ensure_docxcompose_section_fix()
 
 # 批量 Word 物化子文档时使用的缓存目录片段（不在面向用户的错误信息中暴露完整路径）。
 _BATCH_DOCX_CACHE_DIR_MARKER = ".fx-cache/batch-docx"
@@ -145,20 +148,53 @@ class TemplateEngineService:
         table_row_keywords: list[str] | None = None,
     ) -> None:
         tpl = DocxTemplate(str(template_path))
+        subdoc_names = sorted(subdoc_fields or ())
+        image_names = sorted((image_fields or {}).keys())
+        phase = "init"
 
-        if image_fields:
-            for field_name, img_path in image_fields.items():
-                if img_path.exists():
-                    context[field_name] = InlineImage(tpl, str(img_path), width=Mm(50))
+        logger.debug(
+            "模板渲染开始: template={} subdoc_fields={} image_fields={} table_row_keywords={}",
+            template_path,
+            subdoc_names,
+            image_names,
+            table_row_keywords or [],
+        )
 
-        self._apply_subdocuments(tpl, context, subdoc_fields or set(), workspace_root)
+        try:
+            phase = "inline_images"
+            if image_fields:
+                for field_name, img_path in image_fields.items():
+                    if img_path.exists():
+                        context[field_name] = InlineImage(tpl, str(img_path), width=Mm(50))
+                    else:
+                        logger.warning(
+                            "模板渲染跳过缺失图片: field={!r} path={}",
+                            field_name,
+                            img_path,
+                        )
 
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        tpl.render(context)
-        remove_empty_table_rows(tpl.docx, table_row_keywords or set())
-        # tpl.save(output_path)
-        # self._postprocess_document(output_path, table_row_keywords or [])
-        tpl.save(str(output_path))
+            phase = "subdocuments"
+            self._apply_subdocuments(tpl, context, subdoc_fields or set(), workspace_root)
+
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            phase = "docxtpl_render"
+            tpl.render(context)
+            phase = "table_cleanup"
+            remove_empty_table_rows(tpl.docx, table_row_keywords or [])
+            phase = "save"
+            tpl.save(str(output_path))
+        except Exception as exc:
+            logger.exception(
+                "模板渲染失败: template={} phase={} subdoc_fields={} image_fields={} "
+                "error={}: {}",
+                template_path,
+                phase,
+                subdoc_names,
+                image_names,
+                type(exc).__name__,
+                exc,
+            )
+            raise
 
     def _apply_subdocuments(
         self,
@@ -189,7 +225,20 @@ class TemplateEngineService:
                     f"子文档列「{field_name}」无法打开{ref_clause}："
                     f"文件损坏、被截断或不是有效 .docx。",
                 ) from exc
-            context[field_name] = tpl.new_subdoc(str(subdoc_path))
+            try:
+                context[field_name] = tpl.new_subdoc(str(subdoc_path))
+            except IndexError as exc:
+                logger.exception(
+                    "子文档合并失败（节属性不兼容）: column={!r} path={}",
+                    field_name,
+                    subdoc_path,
+                )
+                ref = _subdoc_user_facing_reference(raw_value, workspace_root)
+                ref_clause = f"（{ref}）" if ref else ""
+                raise ValueError(
+                    f"子文档列「{field_name}」无法嵌入{ref_clause}："
+                    f"子文档分节设置与主模板不兼容，请检查 Word 分节符或合并为单节文档后重试。",
+                ) from exc
 
     def _resolve_subdoc_path(
         self,
@@ -303,26 +352,32 @@ class TemplateEngineService:
         return changed
 
     def _collapse_extra_empty_paragraphs(self, doc: Document, max_empty: int = 3) -> bool:
+        """
+        压缩连续空白段落：每一段连续空行中**最多保留** ``max_empty`` 行空白行。
+
+        ``max_empty=0`` 时删除所有连续空白段落；``max_empty=3`` 时若连续出现 5 个空段则保留前 3 个、删后 2 个。
+        非空白内容会重置当前连续空行计数。
+        """
         body = doc.element.body
         kept_elements: list[Any] = []
-        empty_count = 0
+        kept_empty_in_run = 0
         changed = False
 
         for element in list(body):
             if element.tag == qn("w:p"):
                 paragraph = Paragraph(element, doc)
                 if self._is_empty_paragraph(paragraph):
-                    if empty_count < max_empty:
+                    if kept_empty_in_run < max_empty:
                         kept_elements.append(element)
+                        kept_empty_in_run += 1
                     else:
                         changed = True
-                    empty_count += 1
                     continue
-                empty_count = 0
+                kept_empty_in_run = 0
                 kept_elements.append(element)
                 continue
             kept_elements.append(element)
-            empty_count = 0
+            kept_empty_in_run = 0
 
         if not changed:
             return False

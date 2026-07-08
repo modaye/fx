@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 from loguru import logger
 
-from fx.domain.goal_seek import MatchedGoalSeek
+from fx.domain.goal_seek import MatchedGoalSeek, match_presets_to_headers
 from fx.domain.template_generation import (
     OUTPUT_FILENAME_COLUMN,
     TEMPLATE_FILE_COLUMNS,
@@ -43,11 +43,11 @@ from fx.services.batch_docx_generation import (
     BatchDocxBatchResult,
     planned_batch_docx_output_collides_existing_file,
 )
-from fx.services.excel_goal_seek_service import (
-    match_presets_on_sheet,
-    model_row_indices_to_excel_rows,
+from fx.services.excel_goal_seek_service import model_row_indices_to_excel_rows
+from fx.services.spreadsheet_service import (
+    SpreadsheetService,
+    detect_excel_header_layout,
 )
-from fx.services.spreadsheet_service import SpreadsheetService
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog
 from fx.ui.dialogs.column_config_dialog import ColumnConfigDialog
@@ -417,14 +417,18 @@ class SpreadsheetTab(QWidget):
         self._goal_seek_actions.setVisible(False)
 
     def _refresh_goal_seek_buttons(self, sheet_name: str) -> None:
-        """根据完整表头与全局正则规则显示/隐藏求解按钮。"""
+        """根据当前预览表头列名与全局正则规则显示/隐藏求解按钮。"""
         self._clear_goal_seek_buttons()
         if self._file_format not in {".xlsx", ".xlsm"} or not self._raw:
             return
         if sys.platform != "win32":
             return
+        presets = read_goal_seek_presets()
+        if not presets:
+            return
         try:
-            matches = match_presets_on_sheet(self._raw, sheet_name, read_goal_seek_presets())
+            headers = [str(c) for c in self._model.dataframe.columns if str(c).strip()]
+            matches = match_presets_to_headers(headers, presets)
         except Exception as e:  # noqa: BLE001
             logger.warning("[goal_seek] 表头匹配失败: {}", e)
             return
@@ -469,7 +473,6 @@ class SpreadsheetTab(QWidget):
         if not checked:
             QMessageBox.information(self, "变量求解", "请至少勾选一行需要求解的数据。")
             return
-        excel_rows = model_row_indices_to_excel_rows(checked)
         sheet_name = str(self.property("fx_sheet_name") or self._sheet_combo.currentText())
         if not sheet_name:
             return
@@ -478,6 +481,10 @@ class SpreadsheetTab(QWidget):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "变量求解", f"无法读取工作簿：\n{e}")
             return
+        excel_rows = model_row_indices_to_excel_rows(
+            checked,
+            first_data_row_1based=detect_excel_header_layout(data, sheet_name).first_data_row_1based,
+        )
 
         task_id = f"goal-seek-{uuid.uuid4().hex[:10]}"
         title = self._goal_seek_button_label(matched)
@@ -536,8 +543,12 @@ class SpreadsheetTab(QWidget):
                 if sb is not None:
                     sb.finish_task(task_id, status_text=summary)
                 self._emit_status(summary, 4000)
+                detail = summary
                 if fail:
-                    QMessageBox.information(self, title, f"{summary}。\n请查看状态栏任务详情。")
+                    detail += "。\n请查看状态栏任务详情。"
+                else:
+                    detail += "。"
+                QMessageBox.information(self, title, detail)
             except Exception as e:  # noqa: BLE001
                 if sb is not None:
                     sb.fail_task(task_id, str(e))
@@ -610,6 +621,13 @@ class SpreadsheetTab(QWidget):
         QTimer.singleShot(0, lambda sn=sheet_name: self._start_sheet_load_worker(sn))
 
     def _start_sheet_load_worker(self, sheet_name: str) -> None:
+        running = self._sheet_worker
+        if (
+            running is not None
+            and running.isRunning()
+            and running.sheet_name == sheet_name
+        ):
+            return
         self._sheet_load_seq += 1
         seq = self._sheet_load_seq
         w = SpreadsheetPreviewLoadWorker(

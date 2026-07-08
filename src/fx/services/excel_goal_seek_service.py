@@ -13,23 +13,25 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from fx.domain.goal_seek import GoalSeekPreset, MatchedGoalSeek, match_presets_to_headers
-
-# 与 pandas ``read_excel(header=0)`` / 数据表预览一致：第 1 行为表头，数据自第 2 行起。
-_EXCEL_FIRST_DATA_ROW = 2
+from fx.services.spreadsheet_service import detect_excel_header_layout
 
 
-def model_row_indices_to_excel_rows(model_rows: Iterable[int]) -> list[int]:
+def model_row_indices_to_excel_rows(
+    model_rows: Iterable[int],
+    *,
+    first_data_row_1based: int = 2,
+) -> list[int]:
     """
     将数据表 Tab 中 0-based 行号转为 Excel 1-based 行号。
 
-    预览模型第 ``n`` 行对应工作表第 ``n + 2`` 行（第 1 行为表头）。
+    预览模型第 ``n`` 行对应工作表第 ``n + first_data_row_1based`` 行（表头行之上一行为标题行时该值为 3）。
     """
     out: list[int] = []
     seen: set[int] = set()
     for raw in model_rows:
         if raw < 0:
             continue
-        excel_row = int(raw) + _EXCEL_FIRST_DATA_ROW
+        excel_row = int(raw) + first_data_row_1based
         if excel_row not in seen:
             seen.add(excel_row)
             out.append(excel_row)
@@ -39,10 +41,14 @@ def model_row_indices_to_excel_rows(model_rows: Iterable[int]) -> list[int]:
 
 def list_sheet_header_names_from_bytes(data: bytes, sheet_name: str) -> list[str]:
     """
-    读取工作表第 1 行全部非空表头（含隐藏列），用于与全局正则规则匹配。
+    读取工作表列名列表（含合并标题展平结果），用于与全局正则规则匹配。
 
-    与数据预览 Tab 是否隐藏列无关，保证与 Excel 中 Goal Seek 列一致。
+    优先使用 :func:`detect_excel_header_layout` 的 ``flat_column_names``，与数据预览 Tab 列名一致。
     """
+    layout = detect_excel_header_layout(data, sheet_name)
+    if layout.flat_column_names:
+        return [str(n).strip() for n in layout.flat_column_names if str(n).strip()]
+    header_row_1based = layout.last_header_row_0based + 1
     bio = BytesIO(data)
     wb = load_workbook(bio, read_only=True, data_only=True)
     try:
@@ -50,7 +56,7 @@ def list_sheet_header_names_from_bytes(data: bytes, sheet_name: str) -> list[str
             msg = f"工作表不存在: {sheet_name}"
             raise ValueError(msg)
         ws = wb[sheet_name]
-        row = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
+        row = next(ws.iter_rows(min_row=header_row_1based, max_row=header_row_1based, values_only=True), ())
         headers: list[str] = []
         for cell in row:
             if cell is None:
@@ -89,10 +95,17 @@ def resolve_goal_seek_range(
         ``goal_col``, ``var_col``, ``start_row``, ``end_row``（均为 1-based 行号语境下的列字母与行号）。
     """
     bio = BytesIO(path.read_bytes())
+    data = bio.getvalue()
+    layout = detect_excel_header_layout(data, sheet_name)
+    header_row_1based = layout.last_header_row_0based + 1
+    first_data_row = layout.first_data_row_1based
+    if start_row == 2:
+        start_row = first_data_row
+    bio.seek(0)
     wb = load_workbook(bio, read_only=True, data_only=True)
     try:
         ws = wb[sheet_name]
-        row = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
+        row = next(ws.iter_rows(min_row=header_row_1based, max_row=header_row_1based, values_only=True), ())
         header_map: dict[str, int] = {}
         for i, c in enumerate(row, start=1):
             if c is None:

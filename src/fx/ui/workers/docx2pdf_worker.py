@@ -1,4 +1,4 @@
-"""在后台线程中执行 Word→PDF，优先常驻 COM（Windows），否则 docx2pdf。"""
+"""在后台线程中执行 Word→PDF（docx2pdf）。"""
 
 from __future__ import annotations
 

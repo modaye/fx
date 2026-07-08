@@ -15,6 +15,10 @@ NAV_IMPORT_DATA = "import_data"
 NAV_IMPORT_WORKSPACE = "import_workspace"
 NAV_EXPORT_WORKSPACE = "export_workspace"
 NAV_WORD_INTEGRITY = "word_integrity"
+NAV_WORD_TO_PDF = "word_to_pdf"
+NAV_WORD_TO_DOUBLE_PDF = "word_to_double_pdf"
+NAV_MERGE_DOCX = "merge_docx"
+NAV_MERGE_PDF = "merge_pdf"
 
 _SETTINGS_KEY_NAV_ACTIONS = "preferences/navigation_panel_actions"
 
@@ -25,6 +29,10 @@ DEFAULT_NAVIGATION_ACTION_IDS: tuple[str, ...] = (
     NAV_IMPORT_FILES,
     NAV_IMPORT_FOLDER,
     NAV_REFRESH_TREE,
+    NAV_WORD_TO_PDF,
+    NAV_WORD_TO_DOUBLE_PDF,
+    NAV_MERGE_DOCX,
+    NAV_MERGE_PDF,
 )
 
 ALL_NAVIGATION_ACTION_IDS: tuple[str, ...] = (
@@ -35,6 +43,10 @@ ALL_NAVIGATION_ACTION_IDS: tuple[str, ...] = (
     NAV_IMPORT_WORKSPACE,
     NAV_EXPORT_WORKSPACE,
     NAV_WORD_INTEGRITY,
+    NAV_WORD_TO_PDF,
+    NAV_WORD_TO_DOUBLE_PDF,
+    NAV_MERGE_DOCX,
+    NAV_MERGE_PDF,
 )
 
 
@@ -107,6 +119,38 @@ NAVIGATION_ACTION_SPECS: dict[str, NavigationActionSpec] = {
         "校验当前目标文件夹子树内 Word 文档完整性",
         "word_integrity_requested",
     ),
+    NAV_WORD_TO_PDF: NavigationActionSpec(
+        NAV_WORD_TO_PDF,
+        "Word 转 PDF",
+        "📄",
+        "Word 转 PDF",
+        "对本机 Word 文档批量转换为 PDF（输出到源文件同目录）",
+        "word_to_pdf_local_requested",
+    ),
+    NAV_WORD_TO_DOUBLE_PDF: NavigationActionSpec(
+        NAV_WORD_TO_DOUBLE_PDF,
+        "Word 转双层 PDF",
+        "📑",
+        "Word 转双层 PDF",
+        "对本机 Word 文档批量生成可搜索的双层 PDF",
+        "word_to_double_pdf_local_requested",
+    ),
+    NAV_MERGE_DOCX: NavigationActionSpec(
+        NAV_MERGE_DOCX,
+        "合并 Word",
+        "📎",
+        "合并 Word",
+        "将多个本机 Word 文档按顺序合并为一个文件",
+        "merge_docx_local_requested",
+    ),
+    NAV_MERGE_PDF: NavigationActionSpec(
+        NAV_MERGE_PDF,
+        "合并 PDF",
+        "🔗",
+        "合并 PDF",
+        "将多个本机 PDF 按顺序合并为一个文件",
+        "merge_pdf_local_requested",
+    ),
 }
 
 
@@ -178,6 +222,10 @@ __all__ = [
     "NAV_IMPORT_WORKSPACE",
     "NAV_REFRESH_TREE",
     "NAV_WORD_INTEGRITY",
+    "NAV_WORD_TO_PDF",
+    "NAV_WORD_TO_DOUBLE_PDF",
+    "NAV_MERGE_DOCX",
+    "NAV_MERGE_PDF",
     "read_navigation_panel_action_ids",
     "write_navigation_panel_action_ids",
 ]

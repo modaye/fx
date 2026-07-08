@@ -7,6 +7,7 @@ from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
 from fx.ui.tabs.pdf_preview_tab import PdfPreviewTab
 from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
+from fx.ui.tabs.workspace_filter_tab import WorkspaceFilterTab
 from fx.ui.tabs.tab_registry import (
     SpecialTabProvider,
     SpecialTabRegistry,
@@ -53,7 +54,8 @@ class DocxPreviewTabProvider(SpecialTabProvider):
         )
 
     def applies_to(self, ctx: TabOpenContext) -> bool:
-        return self._match(ctx)
+        # 暂时关闭 Word 内置预览；双击 .docx 将走系统默认关联程序打开。
+        return False
 
     def create_tab(self, ctx: TabOpenContext) -> DocxPreviewTab:
         return DocxPreviewTab(ctx.node_id, ctx.vfs, ctx.host)
@@ -105,6 +107,7 @@ __all__ = [
     "PdfPreviewTabProvider",
     "SpreadsheetTab",
     "SpreadsheetTabProvider",
+    "WorkspaceFilterTab",
     "SpecialTabProvider",
     "SpecialTabRegistry",
     "TabOpenContext",

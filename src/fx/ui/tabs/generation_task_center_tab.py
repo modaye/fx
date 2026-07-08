@@ -45,7 +45,7 @@ class GenerationTaskCenterTab(QWidget):
             "此处列出「批量生成 Word」与「Word 文件校验」等后台任务。"
             "进行中的任务亦会出现在右侧状态栏「任务」中；"
             "选中主表一行后，下方展示逐文件/逐行结果；"
-            "单击成功行可在左侧树中展开并定位到该文件，并打开预览；"
+            "单击成功行可在左侧树中展开并定位到该文件（不自动打开预览）；"
             "Word 校验任务下方仅列出损坏或无法读取的文件（显示工作区内完整路径）；"
             "筛选框可按时间、数据源、标题、任务 ID、输出路径、说明、状态等子串过滤；"
             "双击主表一行可查看异常文件汇总（校验任务）或错误文本（批量生成）；"
@@ -205,7 +205,7 @@ class GenerationTaskCenterTab(QWidget):
         return needle in "\n".join(parts).lower()
 
     def _on_detail_cell_clicked(self, row: int, _col: int) -> None:
-        """逐行表中单击某行时，在目录树中展开定位并打开对应 VFS 节点。"""
+        """逐行表中单击某行时，在目录树中展开定位对应 VFS 节点（不打开预览）。"""
         main_row = self._table.currentRow()
         if main_row < 0 or main_row >= len(self._visible_recs):
             return
@@ -216,11 +216,8 @@ class GenerationTaskCenterTab(QWidget):
         win = self.window()
         reveal = getattr(win, "reveal_tree_node", None)
         if callable(reveal):
-            reveal(nid, open_node=True)
+            reveal(nid, open_node=False)
             return
-        open_fn = getattr(win, "open_tree_node", None)
-        if callable(open_fn):
-            open_fn(nid)
 
     def _detail_node_id_at_visible_row(self, rec: BatchGenerationTaskRecord, visible_row: int) -> str | None:
         rows = self._filtered_row_details(rec)

@@ -30,7 +30,12 @@ class SpreadsheetPreviewLoadWorker(QThread):
         self._raw = raw
         self._file_name = file_name
         self._sheet_name = sheet_name
+        self._sheet_name = sheet_name
         self._file_format = file_format
+
+    @property
+    def sheet_name(self) -> str:
+        return self._sheet_name
 
     def run(self) -> None:  # type: ignore[override]
         ss = SpreadsheetService()

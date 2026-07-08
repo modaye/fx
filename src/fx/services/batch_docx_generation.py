@@ -749,7 +749,7 @@ class BatchDocxGenerationService:
                     if tpl_out.vfs_template_node_id:
                         log_parts.append(f"主模板 VFS node_id={tpl_out.vfs_template_node_id}")
                     log_msg = f"渲染 Word 时出错（{';'.join(log_parts)}）: {type(exc).__name__}: {exc}"
-                    logger.warning("batch_docx 非预期渲染错误: {}", log_msg)
+                    logger.exception("batch_docx 非预期渲染错误: {}", log_msg)
                     raise RuntimeError(
                         f"第 {row_no} 行：生成 Word 时出错，请检查模板与子文档。",
                     ) from exc

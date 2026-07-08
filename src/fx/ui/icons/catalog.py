@@ -18,6 +18,7 @@ _FOLDER = "#FF8F00"
 _DELETE = "#D32F2F"
 _ACC_BLUE = "#1565C0"
 _ACC_GREEN = "#2E7D32"
+_ACC_ORANGE = "#EF6C00"
 _ACC_RED = "#C62828"
 _PY = "#3776AB"
 
@@ -252,7 +253,7 @@ class Icons:
     def file_pdf() -> QIcon:
         return icon_from_svg_string(
             f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-            stroke="{_ACC_BLUE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            stroke="{_ACC_ORANGE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
             <polyline points="14 2 14 8 20 8"/>
             <path d="M8 16h2a2 2 0 0 0 0-4H8v8"/>

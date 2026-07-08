@@ -676,3 +676,79 @@ QMessageBox QLabel {
     max-height: 28px;
     font-size: 13px;
 }
+
+/* ----- 本机文件拖放区（文档操作对话框） ----- */
+QFrame#fileDropZone {
+    border: 2px dashed #D5DCE3;
+    border-radius: 10px;
+    background-color: #FBFDFF;
+}
+
+QFrame#fileDropZone:hover {
+    border-color: #90CAF9;
+    background-color: #F5F9FF;
+}
+
+QFrame#fileDropZone[dragHover="true"] {
+    border-color: #42A5F5;
+    background-color: #EEF6FF;
+}
+
+QFrame#fileDropZone[disabledZone="true"] {
+    border-color: #E8EAED;
+    background-color: #F5F5F5;
+}
+
+QFrame#fileDropZone[disabledZone="true"] QLabel#fileDropZonePrompt {
+    color: #BDBDBD;
+}
+
+QFrame#fileDropZone[disabledZone="true"] QLabel#fileDropZoneSubtitle {
+    color: #CFD8DC;
+}
+
+QLabel#fileDropZonePrompt {
+    font-size: 14px;
+    font-weight: 600;
+    color: #455A64;
+    background: transparent;
+}
+
+QLabel#fileDropZoneSubtitle {
+    font-size: 12px;
+    color: #90A4AE;
+    background: transparent;
+}
+
+QFrame#localFileListPanel {
+    background: transparent;
+}
+
+QFrame#localFileListSide {
+    border: 1px solid #E0E0E0;
+    border-radius: 8px;
+    background-color: #FFFFFF;
+}
+
+QListWidget#localFileList {
+    border: none;
+    border-radius: 4px;
+    background-color: transparent;
+    padding: 0;
+    min-height: 80px;
+}
+
+QListWidget#localFileList::item {
+    padding: 6px 10px;
+    border-radius: 4px;
+    min-height: 24px;
+}
+
+QListWidget#localFileList::item:hover {
+    background-color: #F5F5F5;
+}
+
+QListWidget#localFileList::item:selected {
+    background-color: #E3F2FD;
+    color: #1565C0;
+}
