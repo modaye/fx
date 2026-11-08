@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QDialog,
-    QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QSplitter,
     QTableWidget,
@@ -23,7 +20,9 @@ from PySide6.QtWidgets import (
 )
 
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
+from fx.ui.dialogs.copyable_text_result_dialog import CopyableTextResultDialog
 from fx.ui.generation_task_center import GenerationTaskCenter
+from fx.ui.host_shell import HostShell
 
 
 class GenerationTaskCenterTab(QWidget):
@@ -32,29 +31,20 @@ class GenerationTaskCenterTab(QWidget):
     支持关键字筛选、主表选中后下方展示逐行状态；与状态栏任务按钮互补。
     """
 
-    def __init__(self, center: GenerationTaskCenter, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        center: GenerationTaskCenter,
+        host: HostShell,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._center = center
+        self._host = host
         self._visible_recs: list[BatchGenerationTaskRecord] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
-
-        hint = QLabel(
-            "此处列出「批量生成 Word」与「Word 文件校验」等后台任务。"
-            "进行中的任务亦会出现在右侧状态栏「任务」中；"
-            "选中主表一行后，下方展示逐文件/逐行结果；"
-            "单击成功行可在左侧树中展开并定位到该文件（不自动打开预览）；"
-            "Word 校验任务下方仅列出损坏或无法读取的文件（显示工作区内完整路径）；"
-            "筛选框可按时间、数据源、标题、任务 ID、输出路径、说明、状态等子串过滤；"
-            "双击主表一行可查看异常文件汇总（校验任务）或错误文本（批量生成）；"
-            "在下方逐行结果表中单击某行，可在目录树中定位对应文件。",
-            self,
-        )
-        hint.setWordWrap(True)
-        hint.setProperty("secondary", True)
-        layout.addWidget(hint)
 
         row = QHBoxLayout()
         self._btn_clear = QPushButton("清除已结束任务", self)
@@ -66,7 +56,9 @@ class GenerationTaskCenterTab(QWidget):
         filter_row = QHBoxLayout()
         filter_row.addWidget(QLabel("筛选：", self))
         self._filter_edit = QLineEdit(self)
-        self._filter_edit.setPlaceholderText("输入关键字，匹配时间 / 数据源 / 标题 / 任务 ID / 输出路径 / 说明 / 状态…")
+        self._filter_edit.setPlaceholderText(
+            "输入关键字，匹配时间 / 数据源 / 标题 / 任务 ID / 输出路径 / 说明 / 状态…"
+        )
         self._filter_edit.textChanged.connect(self._apply_filter)
         filter_row.addWidget(self._filter_edit, stretch=1)
         layout.addLayout(filter_row)
@@ -94,19 +86,36 @@ class GenerationTaskCenterTab(QWidget):
         dv = QVBoxLayout(detail_wrap)
         dv.setContentsMargins(0, 4, 0, 0)
         dv.setSpacing(4)
+
+        caption_row = QHBoxLayout()
         self._detail_caption = QLabel("逐行结果：", detail_wrap)
-        dv.addWidget(self._detail_caption)
+        caption_row.addWidget(self._detail_caption, stretch=1)
+        self._btn_copy_detail = QPushButton("复制结果", detail_wrap)
+        self._btn_copy_detail.setToolTip("将当前任务的摘要与逐行明细复制到剪贴板")
+        self._btn_copy_detail.clicked.connect(self._on_copy_detail)
+        caption_row.addWidget(self._btn_copy_detail)
+        self._btn_open_detail = QPushButton("打开详情", detail_wrap)
+        self._btn_open_detail.setToolTip("打开可滚动、可复制的完整文本详情")
+        self._btn_open_detail.clicked.connect(self._on_open_detail_dialog)
+        caption_row.addWidget(self._btn_open_detail)
+        dv.addLayout(caption_row)
+
         self._detail_empty_hint = QLabel("", detail_wrap)
         self._detail_empty_hint.setWordWrap(True)
         self._detail_empty_hint.setProperty("secondary", True)
         self._detail_empty_hint.setVisible(False)
         dv.addWidget(self._detail_empty_hint)
+
         self._detail_table = QTableWidget(detail_wrap)
         self._detail_table.setColumnCount(3)
         self._detail_table.setHorizontalHeaderLabels(["数据行", "状态", "说明"])
         self._detail_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._detail_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._detail_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._detail_table.setWordWrap(True)
+        self._detail_table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self._detail_table.verticalHeader().setVisible(False)
+        self._detail_table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         dh = self._detail_table.horizontalHeader()
         dh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         dh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -116,9 +125,9 @@ class GenerationTaskCenterTab(QWidget):
 
         splitter.addWidget(self._table)
         splitter.addWidget(detail_wrap)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        splitter.setSizes([360, 220])
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([280, 320])
         layout.addWidget(splitter)
 
         self._center.changed.connect(self._reload)
@@ -204,20 +213,21 @@ class GenerationTaskCenterTab(QWidget):
         ]
         return needle in "\n".join(parts).lower()
 
+    def _current_record(self) -> BatchGenerationTaskRecord | None:
+        row = self._table.currentRow()
+        if row < 0 or row >= len(self._visible_recs):
+            return None
+        return self._visible_recs[row]
+
     def _on_detail_cell_clicked(self, row: int, _col: int) -> None:
         """逐行表中单击某行时，在目录树中展开定位对应 VFS 节点（不打开预览）。"""
-        main_row = self._table.currentRow()
-        if main_row < 0 or main_row >= len(self._visible_recs):
+        rec = self._current_record()
+        if rec is None:
             return
-        rec = self._visible_recs[main_row]
         nid = self._detail_node_id_at_visible_row(rec, row)
         if not nid:
             return
-        win = self.window()
-        reveal = getattr(win, "reveal_tree_node", None)
-        if callable(reveal):
-            reveal(nid, open_node=False)
-            return
+        self._host.reveal_tree_node(nid, open_node=False)
 
     def _detail_node_id_at_visible_row(self, rec: BatchGenerationTaskRecord, visible_row: int) -> str | None:
         rows = self._filtered_row_details(rec)
@@ -225,7 +235,8 @@ class GenerationTaskCenterTab(QWidget):
         if visible_row < 0 or visible_row >= len(rows) or visible_row >= len(ids):
             return None
         nid = ids[visible_row]
-        if rec.task_kind == "docx_integrity":
+        if rec.task_kind in {"docx_integrity", "cert_scan"}:
+            # 这两类任务的每行都直接对应一个文件节点
             return nid if isinstance(nid, str) and nid else None
         if rows[visible_row][1] != "成功":
             return None
@@ -283,16 +294,28 @@ class GenerationTaskCenterTab(QWidget):
         self._refresh_detail_table()
 
     def _refresh_detail_table(self) -> None:
-        row = self._table.currentRow()
-        if row < 0 or row >= len(self._visible_recs):
+        rec = self._current_record()
+        if rec is None:
             self._detail_table.setRowCount(0)
             self._detail_empty_hint.setVisible(False)
+            self._btn_copy_detail.setEnabled(False)
+            self._btn_open_detail.setEnabled(False)
             return
-        rec = self._visible_recs[row]
+        self._btn_copy_detail.setEnabled(True)
+        self._btn_open_detail.setEnabled(True)
+
         is_integrity = rec.task_kind == "docx_integrity"
+        is_marker = rec.task_kind == "template_marker_validate"
+        is_cert = rec.task_kind == "cert_scan"
         if is_integrity:
             self._detail_caption.setText("异常 Word 文件：")
             self._detail_table.setHorizontalHeaderLabels(["序号", "状态", "完整路径"])
+        elif is_marker:
+            self._detail_caption.setText("模板标记校验（与数据表行号一致，从 1 起计）：")
+            self._detail_table.setHorizontalHeaderLabels(["数据行", "状态", "说明"])
+        elif is_cert:
+            self._detail_caption.setText("过期与临期证件（含判定依据）：")
+            self._detail_table.setHorizontalHeaderLabels(["序号", "状态", "文件与依据"])
         else:
             self._detail_caption.setText("逐行结果（与数据表行号一致，从 1 起计）：")
             self._detail_table.setHorizontalHeaderLabels(["数据行", "状态", "说明"])
@@ -311,41 +334,97 @@ class GenerationTaskCenterTab(QWidget):
         def ditem(text: str, *, bad: bool = False) -> QTableWidgetItem:
             it = QTableWidgetItem(text)
             it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            it.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             if bad:
                 it.setForeground(QColor("#c62828"))
             return it
 
         self._detail_table.setRowCount(len(rd))
         for i, (row_index0, status, detail) in enumerate(rd):
-            bad = is_integrity
+            if is_integrity:
+                bad = True
+            elif is_marker:
+                bad = status not in {"通过"}
+            elif is_cert:
+                bad = status in {"已过期", "即将过期"}
+            else:
+                bad = status not in {"成功", "跳过"}
             self._detail_table.setItem(i, 0, ditem(str(row_index0 + 1), bad=bad))
             self._detail_table.setItem(i, 1, ditem(status, bad=bad))
             self._detail_table.setItem(i, 2, ditem(detail, bad=bad))
+        self._detail_table.resizeRowsToContents()
+
+    @staticmethod
+    def _format_record_report(rec: BatchGenerationTaskRecord) -> tuple[str, str]:
+        """返回 ``(摘要, 正文)``，供复制与详情对话框共用。"""
+        st = {"running": "进行中", "completed": "已完成", "failed": "失败"}.get(rec.state, rec.state)
+        summary = (rec.summary or rec.status_message or st).strip() or st
+        lines: list[str] = [
+            f"任务：{rec.title}",
+            f"数据源：{rec.data_source_name or '—'}",
+            f"状态：{st}",
+            f"摘要：{summary}",
+            f"开始：{rec.started_at.strftime('%Y-%m-%d %H:%M:%S')}",
+        ]
+        if rec.finished_at is not None:
+            lines.append(f"结束：{rec.finished_at.strftime('%Y-%m-%d %H:%M:%S')}")
+        if rec.output_display_path and rec.output_display_path != "—":
+            lines.append(f"输出路径：{rec.output_display_path}")
+        lines.append("")
+
+        if rec.error_detail:
+            lines.append("—— 问题汇总 ——")
+            lines.append(rec.error_detail.rstrip())
+            lines.append("")
+
+        rd = list(rec.row_details or [])
+        if rd:
+            if rec.task_kind == "docx_integrity":
+                lines.append("—— 异常文件 ——")
+            elif rec.task_kind == "template_marker_validate":
+                lines.append("—— 全部逐行结果 ——")
+            else:
+                lines.append("—— 逐行结果 ——")
+            for row_index0, status, detail in rd:
+                lines.append("")
+                lines.append(f"【数据行 {row_index0 + 1}】{status}")
+                lines.append(detail)
+
+        if not rec.error_detail and not rd:
+            lines.append("（暂无明细）")
+
+        return summary, "\n".join(lines).rstrip() + "\n"
+
+    def _on_copy_detail(self) -> None:
+        rec = self._current_record()
+        if rec is None:
+            return
+        summary, body = self._format_record_report(rec)
+        text = f"{summary}\n\n{body}".strip() + "\n"
+        QGuiApplication.clipboard().setText(text)
+        QMessageBox.information(self, "已复制", "当前任务结果已复制到剪贴板。")
+
+    def _on_open_detail_dialog(self) -> None:
+        rec = self._current_record()
+        if rec is None:
+            return
+        self._show_detail_dialog(rec)
 
     def _on_double_click(self) -> None:
-        row = self._table.currentRow()
-        if row < 0 or row >= len(self._visible_recs):
+        rec = self._current_record()
+        if rec is None:
             return
-        rec = self._visible_recs[row]
         self._show_detail_dialog(rec)
 
     def _show_detail_dialog(self, rec: BatchGenerationTaskRecord) -> None:
-        if rec.error_detail:
-            dlg = QDialog(self)
-            title_suffix = "异常文件" if rec.task_kind == "docx_integrity" else rec.data_source_name
-            dlg.setWindowTitle(f"任务详情 — {title_suffix}")
-            dlg.resize(560, 360)
-            v = QVBoxLayout(dlg)
-            body = QPlainTextEdit(rec.error_detail, dlg)
-            body.setReadOnly(True)
-            v.addWidget(body)
-            bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
-            bb.accepted.connect(dlg.accept)
-            v.addWidget(bb)
-            dlg.exec()
-            return
-        tip = f"{rec.title}\n{rec.summary}\n\n无异常汇总；逐行/逐文件结果见下方表格。"
-        QMessageBox.information(self, "任务详情", tip)
+        summary, body = self._format_record_report(rec)
+        dlg = CopyableTextResultDialog(
+            f"任务详情 — {rec.title}",
+            summary,
+            body,
+            self,
+        )
+        dlg.exec()
 
     def _on_clear_finished(self) -> None:
         self._center.clear_finished()

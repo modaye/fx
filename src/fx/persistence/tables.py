@@ -66,3 +66,33 @@ class VfsNodeRow(SQLModel, table=True):
         if isinstance(self.extra, str):
             return json.loads(self.extra)
         return {}
+
+
+class TaskRecordRow(SQLModel, table=True):
+    """
+    工作空间内的任务中心历史记录（跨会话保留）。
+
+    只保留最近若干条（见 ``GenerationTaskCenter.MAX_RECORDS``），由调用方在写入后裁剪。
+    ``row_details`` / ``row_detail_output_node_ids`` 以 JSON 数组存 ``Text``，
+    避免依赖数据库对嵌套结构的支持差异；读取时做容错解析。
+    """
+
+    __tablename__ = "task_record"
+
+    task_id: str = Field(primary_key=True, max_length=128)
+    title: str = Field(default="", max_length=512)
+    task_kind: str = Field(default="batch_generate", max_length=64, index=True)
+    data_source_name: str = Field(default="", max_length=1024)
+    state: str = Field(default="completed", max_length=32, index=True)
+    started_at: datetime = Field(index=True)
+    finished_at: datetime | None = Field(default=None)
+    total_rows: int = Field(default=0)
+    current: int = Field(default=0)
+    status_message: str = Field(default="", sa_column=Column(Text, nullable=False, default=""))
+    summary: str = Field(default="", sa_column=Column(Text, nullable=False, default=""))
+    error_detail: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    row_details: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    row_detail_output_node_ids: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    output_anchor_node_id: str | None = Field(default=None, max_length=64)
+    output_display_path: str = Field(default="", sa_column=Column(Text, nullable=False, default=""))
+    created_at: datetime = Field(default_factory=_utc_now)

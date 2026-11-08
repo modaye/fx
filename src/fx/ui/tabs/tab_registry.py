@@ -14,16 +14,17 @@ from PySide6.QtWidgets import QWidget
 
 from fx.domain.dtos import NodeDTO
 from fx.services.virtual_fs import VirtualFsService
+from fx.ui.host_shell import HostShell
 
 
 @dataclass(frozen=True, slots=True)
 class TabOpenContext:
-    """打开 Tab 时的注入上下文（虚拟节点 + 主窗口作为 parent）。"""
+    """打开 Tab 时的注入上下文（虚拟节点 + 主窗口宿主契约）。"""
 
     node_id: str
     node: NodeDTO
     vfs: VirtualFsService
-    host: QWidget
+    host: HostShell
 
 
 class SpecialTabProvider(ABC):

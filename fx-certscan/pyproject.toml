@@ -1,0 +1,18 @@
+[project]
+name = "fx-certscan"
+version = "0.1.0"
+description = "证件图片有效期识别：OCR 抽取日期 + 可配置规则判定过期/临期"
+readme = "README.md"
+authors = [
+    { name = "modaye", email = "44232619+modaye@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "loguru>=0.7.3",
+    "openpyxl>=3.1.5",
+    "pillow>=12.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.7,<0.11.0"]
+build-backend = "uv_build"

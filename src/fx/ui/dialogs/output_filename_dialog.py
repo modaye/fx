@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.domain.windows_filename import sanitize_windows_filename, windows_filename_problem
+
 
 class OutputFilenameDialog(QDialog):
     """
@@ -43,7 +45,7 @@ class OutputFilenameDialog(QDialog):
         cur.setWordWrap(True)
         layout.addWidget(cur)
 
-        self._name_edit = QLineEdit(default_filename, self)
+        self._name_edit = QLineEdit(self._initial_filename(default_filename), self)
         self._name_edit.selectAll()
         layout.addWidget(self._name_edit)
 
@@ -62,6 +64,13 @@ class OutputFilenameDialog(QDialog):
         """用户确认后的文件名（含后缀）；取消或无效则为 ``None``。"""
         return self._chosen
 
+    def _initial_filename(self, default_filename: str) -> str:
+        """默认名先换成可落盘的形式，避免对话框一打开就带上 ``*``。"""
+        name = (default_filename or "").strip()
+        if self._suffix and not name.lower().endswith(self._suffix):
+            name = f"{name}{self._suffix}" if name else self._suffix
+        return sanitize_windows_filename(name, fallback=f"未命名{self._suffix}")
+
     def _on_confirm(self) -> None:
         raw = self._name_edit.text().strip()
         if not raw:
@@ -70,6 +79,10 @@ class OutputFilenameDialog(QDialog):
         name = raw
         if not name.lower().endswith(self._suffix):
             name = name + self._suffix
+        problem = windows_filename_problem(name)
+        if problem:
+            QMessageBox.warning(self, "无法使用该文件名", problem)
+            return
         self._chosen = name
         self.accept()
 

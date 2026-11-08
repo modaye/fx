@@ -3,35 +3,38 @@
 from __future__ import annotations
 
 import logging
-import os
-import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QTimer
 from PySide6.QtPdf import QPdfDocument
-from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QMessageBox,
-    QPushButton,
-    QStackedWidget,
-    QTextBrowser,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QLabel, QMessageBox, QStackedWidget, QWidget
 
 from fx.services.docx_html import DocxHtmlPreview
 from fx.services.virtual_fs import VirtualFsService
-from fx.ui.preview_base_url import WEB_ENGINE_SETHTML_BASE_URL
+from fx.services.external_edit import ExternalEditCommit
+from fx.ui.external_edit_client import ExternalEditClient
+from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
-from fx.ui.system_open import open_local_default, write_temp_copy
-from fx.ui.tabs.preview_toolbar_styles import PRIMARY_OPEN_BUTTON_STYLE
+from fx.ui.system_open import write_temp_copy
+from fx.ui.tabs.docx_pdf_conversion import DocxPdfConversion
+from fx.ui.tabs.docx_preview_shell import (
+    DocxPreviewShell,
+    apply_preview_caption,
+    build_docx_preview_shell,
+    ensure_html_fallback_view,
+    set_html_fallback_html,
+)
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.widgets.pdf_viewer_panel import PdfViewerPanel
-from fx.ui.workers.docx2pdf_worker import Docx2PdfWorker
 
 _LOG = logging.getLogger(__name__)
+
+
+def _discard_temp_pdf(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class DocxPreviewTab(QWidget):
@@ -45,15 +48,16 @@ class DocxPreviewTab(QWidget):
         self,
         node_id: str,
         vfs: VirtualFsService,
-        parent: QWidget | None = None,
+        host: HostShell,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(None)
         self._node_id = node_id
         self._vfs = vfs
+        self._host = host
         self._local_docx: Path | None = None
         self._temp_pdf: Path | None = None
         self._converter = DocxHtmlPreview()
-        self._signals: AppSignals | None = getattr(parent, "signals", None) if parent else None
+        self._signals: AppSignals = host.signals
         self._variables: list[str] = []
 
         self._pdf_panel: PdfViewerPanel | None = None
@@ -65,103 +69,46 @@ class DocxPreviewTab(QWidget):
         self._caption: QLabel | None = None
         self._status: QLabel | None = None
 
-        self._docx2pdf_worker: Docx2PdfWorker | None = None
-        self._load_seq: int = 0
         self._fallback_docx_path: Path | None = None
         self._fallback_display_name: str = ""
-        self._pending_docx_for_pdf: Path | None = None
+        self._external_reload_seq = 0
+        self._external_generation = 0
+        self._active_external_generation: int | None = None
 
         self._defer_timer = QTimer(self)
         self._defer_timer.setSingleShot(True)
         self._defer_timer.timeout.connect(self._finalize_pdf_shell)
         # deleteLater 销毁路径通常不会触发 closeEvent；prepare_destroy 依赖此标志做幂等清理。
         self._prepare_destroy_done: bool = False
+        self._conversion = DocxPdfConversion(self)
         self._setup_ui()
         self._status.setText("正在打开预览…")
         self._set_loading_caption(True)
         self._defer_timer.start(0)
+        self._external_edit_client = ExternalEditClient(
+            host.external_edits,
+            self._node_id,
+            self.apply_external_commit,
+            self,
+            signals=self._signals,
+            reload_from_vfs=self.reload_from_vfs,
+        )
 
     def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(8)
-
-        toolbar = QHBoxLayout()
-        toolbar.setContentsMargins(0, 0, 0, 0)
-        toolbar.addStretch()
-
-        self._open_btn = QPushButton("在 Word/WPS 中打开", self)
-        self._open_btn.setProperty("primary", True)
-        self._open_btn.setStyleSheet(PRIMARY_OPEN_BUTTON_STYLE)
-        self._open_btn.setToolTip("导出临时副本后使用系统默认程序打开，并监听保存后同步回工作区")
-        self._open_btn.clicked.connect(self._open_in_default_app)
-        toolbar.addWidget(self._open_btn)
-
-        toolbar_widget = QWidget(self)
-        toolbar_widget.setObjectName("templatePreviewToolbar")
-        toolbar_widget.setLayout(toolbar)
-        toolbar_widget.setStyleSheet(
-            "QWidget#templatePreviewToolbar {"
-            " background: #F5F5F5; border-bottom: 1px solid #E0E0E0;"
-            " }",
+        shell: DocxPreviewShell = build_docx_preview_shell(
+            self,
+            open_in_default_app=self._open_in_default_app,
         )
-        toolbar_widget.setFixedHeight(36)
-        layout.addWidget(toolbar_widget)
-
-        self._status = QLabel("", self)
-        self._status.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        self._status.setStyleSheet("color: #757575; font-size: 13px; padding: 4px 0;")
-        layout.addWidget(self._status)
-
-        self._caption = QLabel("", self)
-        self._caption.setWordWrap(True)
-        self._caption.setStyleSheet("color: #9E9E9E; font-size: 12px;")
-        layout.addWidget(self._caption)
-
-        frame = QFrame(self)
-        frame.setObjectName("templatePreviewFrame")
-        frame.setStyleSheet(
-            "#templatePreviewFrame {"
-            " border: 1px solid #E0E0E0; border-radius: 6px;"
-            " background: #FFFFFF;"
-            " }",
-        )
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(0, 0, 0, 0)
-        inner.setSpacing(0)
-
-        self._stack = QStackedWidget(frame)
-        self._stack.setStyleSheet("background-color: #FFFFFF;")
-        self._loading_panel = BusyLoadingPanel(
-            self._stack,
-            title="正在准备预览",
-            subtitle="标签已打开；正在读取文档并转换为 PDF，请稍候。",
-            show_bar=True,
-        )
-        self._stack.addWidget(self._loading_panel)
-        inner.addWidget(self._stack)
-        layout.addWidget(frame, 1)
+        self._open_btn = shell.open_btn
+        self._status = shell.status
+        self._caption = shell.caption
+        self._stack = shell.stack
+        self._loading_panel = shell.loading_panel
 
     def _set_loading_caption(self, loading: bool) -> None:
         if self._caption is None:
             return
-        if loading:
-            self._caption.setText(
-                "默认使用 docx2pdf 转为 PDF 后预览（需本机 Word，详见日志）。"
-                "失败时将尝试 HTML 近似预览。",
-            )
-            self._caption.setStyleSheet("color: #757575; font-size: 12px;")
-        else:
-            if self._preview_mode == "pdf":
-                self._caption.setText(
-                    "下方为转换得到的 PDF，可使用与 PDF 预览相同的翻页、缩放与适配工具条；"
-                    "也可在 Word/WPS 中打开源文件编辑。",
-                )
-            else:
-                self._caption.setText(
-                    "PDF 转换不可用，已切换为 HTML 近似预览；建议在 Word 中打开核对版式。",
-                )
-            self._caption.setStyleSheet("color: #9E9E9E; font-size: 12px;")
+        apply_preview_caption(self._caption, loading=loading, preview_mode=self._preview_mode)
 
     def event(self, event: QEvent) -> bool:  # type: ignore[override]
         """在对象因 ``deleteLater`` 真正析构前停止子线程并丢弃已排队的槽调用，避免崩溃。"""
@@ -184,30 +131,15 @@ class DocxPreviewTab(QWidget):
         if self._defer_timer.isActive():
             self._defer_timer.stop()
 
-        self._load_seq += 1
-        self._pending_docx_for_pdf = None
-
-        w = self._docx2pdf_worker
-        self._docx2pdf_worker = None
-        if w is not None:
-            w.blockSignals(True)
-            if w.isRunning():
-                w.wait(300_000)
-            w.setParent(None)
-            w.deleteLater()
+        self._conversion.shutdown()
 
         QCoreApplication.removePostedEvents(self)
 
         if self._temp_pdf is not None:
-            try:
-                self._temp_pdf.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _discard_temp_pdf(self._temp_pdf)
             self._temp_pdf = None
         if self._local_docx is not None:
-            unreg = getattr(self.window(), "unregister_external_temp_path", None)
-            if callable(unreg):
-                unreg(self._local_docx)
+            self._host.unregister_external_temp_path(self._local_docx)
             if self._local_docx.exists():
                 try:
                     self._local_docx.unlink()
@@ -237,8 +169,7 @@ class DocxPreviewTab(QWidget):
         return self._local_docx
 
     def _emit_status(self, msg: str, timeout_ms: int = 4000) -> None:
-        if self._signals is not None:
-            self._signals.status_message.emit(msg, timeout_ms)
+        self._signals.status_message.emit(msg, timeout_ms)
 
     def _load_template(self) -> None:
         if self._prepare_destroy_done:
@@ -266,74 +197,57 @@ class DocxPreviewTab(QWidget):
 
         self._fallback_docx_path = docx_path
         self._fallback_display_name = display_name
-        self._begin_docx2pdf_worker(docx_path)
+        self._conversion.start(docx_path)
 
         self._status.setText(f"当前文件: {display_name}")
 
-    def _begin_docx2pdf_worker(self, docx_path: Path) -> None:
-        """在子线程中执行 docx2pdf，避免阻塞 UI；若已有任务在跑则将本次请求排队。"""
-        if self._prepare_destroy_done:
-            return
-        if self._docx2pdf_worker is not None and self._docx2pdf_worker.isRunning():
-            self._pending_docx_for_pdf = docx_path
-            self._emit_status("上次 Word 转 PDF 尚未结束，已排队等待…", 3500)
-            return
+    # -- docx2pdf 编排宿主接口 --
 
+    def conversion_parent(self) -> QWidget:
+        return self
+
+    def show_converting(self) -> None:
         self._set_loading_caption(True)
         if self._stack is not None and self._loading_panel is not None:
             self._stack.setCurrentWidget(self._loading_panel)
 
-        self._load_seq += 1
-        seq = self._load_seq
+    def emit_status(self, message: str, timeout_ms: int) -> None:
+        self._emit_status(message, timeout_ms)
 
-        fd, tmp = tempfile.mkstemp(prefix="fx_docx_pdf_", suffix=".pdf")
-        os.close(fd)
-        out_pdf = Path(tmp)
+    def active_external_generation(self) -> int | None:
+        return self._active_external_generation
 
-        w = Docx2PdfWorker(docx_path, out_pdf, parent=self)
-        self._docx2pdf_worker = w
+    def accepts_external_generation(self, generation: int | None) -> bool:
+        return self._accepts_external_generation(generation)
 
-        def on_progress(_cur: int, _tot: int, msg: str) -> None:
-            if seq != self._load_seq:
-                return
-            self._emit_status(msg, 0)
+    def on_progress(self, message: str) -> None:
+        self._emit_status(message, 0)
 
-        w.progress.connect(on_progress)
-        w.finished_ok.connect(lambda p, s=seq: self._on_worker_pdf_ready(p, s))
-        w.failed.connect(lambda err, s=seq: self._on_worker_pdf_failed(err, s))
-        w.finished.connect(self._on_worker_thread_finished)
-        w.start()
+    def on_pdf_ready(self, pdf_path: Path, external_generation: int | None) -> None:
+        self._show_converted_pdf(pdf_path, external_generation)
 
-    def _on_worker_pdf_ready(self, pdf_path_str: str, seq: int) -> None:
+    def on_pdf_failed(self, error: str) -> None:
+        self._handle_pdf_failure(error)
+
+    def rerun_conversion(self) -> None:
+        self._load_template()
+
+    def _show_converted_pdf(self, pdf_path: Path, external_generation: int | None) -> None:
         if self._prepare_destroy_done:
-            p = Path(pdf_path_str)
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _discard_temp_pdf(pdf_path)
             return
-        p = Path(pdf_path_str)
-        if seq != self._load_seq:
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
+        if not self._accepts_external_generation(external_generation):
+            _discard_temp_pdf(pdf_path)
             return
 
         if self._pdf_panel is None or self._stack is None:
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _discard_temp_pdf(pdf_path)
             return
 
-        err = self._pdf_panel.load_pdf(p)
+        err = self._pdf_panel.load_pdf(pdf_path)
         if err != QPdfDocument.Error.None_:
             _LOG.warning("QPdfDocument.load 失败: %s", err)
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _discard_temp_pdf(pdf_path)
             docx_p = self._fallback_docx_path
             disp = self._fallback_display_name
             if docx_p is not None:
@@ -342,12 +256,9 @@ class DocxPreviewTab(QWidget):
                 self._set_loading_caption(False)
             return
 
-        if self._temp_pdf is not None and self._temp_pdf != p:
-            try:
-                self._temp_pdf.unlink(missing_ok=True)
-            except OSError:
-                pass
-        self._temp_pdf = p
+        if self._temp_pdf is not None and self._temp_pdf != pdf_path:
+            _discard_temp_pdf(self._temp_pdf)
+        self._temp_pdf = pdf_path
 
         self._preview_mode = "pdf"
         self._pdf_panel.set_mode_label("Word → PDF 预览")
@@ -370,27 +281,16 @@ class DocxPreviewTab(QWidget):
         else:
             self._status.setText(f"当前文件: {display_name}")
 
-    def _on_worker_pdf_failed(self, err: str, seq: int) -> None:
+    def _handle_pdf_failure(self, error: str) -> None:
         if self._prepare_destroy_done:
             return
-        if seq != self._load_seq:
-            return
-        _LOG.warning("docx2pdf 转换失败，尝试 HTML 回退: %s", err)
+        _LOG.warning("docx2pdf 转换失败，尝试 HTML 回退: %s", error)
         docx_p = self._fallback_docx_path
         disp = self._fallback_display_name
         if docx_p is None:
             self._set_loading_caption(False)
             return
         self._fallback_html_preview(docx_p, disp)
-
-    def _on_worker_thread_finished(self) -> None:
-        if self._prepare_destroy_done:
-            return
-        self._docx2pdf_worker = None
-        pending = self._pending_docx_for_pdf
-        self._pending_docx_for_pdf = None
-        if pending is not None:
-            QTimer.singleShot(0, lambda: self._begin_docx2pdf_worker(pending))
 
     def _fallback_html_preview(self, docx_path: Path, display_name: str) -> None:
         """Mammoth → WebEngine / QTextBrowser。"""
@@ -404,23 +304,11 @@ class DocxPreviewTab(QWidget):
         self._preview_mode = "html"
 
         if self._fallback_browser is None and self._stack is not None:
-            try:
-                from PySide6.QtWebEngineWidgets import QWebEngineView
+            browser = ensure_html_fallback_view(self._stack)
+            self._fallback_browser = browser
+            self._stack.addWidget(browser)
 
-                w = QWebEngineView(self._stack)
-                self._fallback_browser = w
-                self._stack.addWidget(w)
-            except (ImportError, OSError):
-                tb = QTextBrowser(self._stack)
-                tb.setReadOnly(True)
-                tb.setOpenExternalLinks(False)
-                tb.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                self._fallback_browser = tb
-
-        if isinstance(self._fallback_browser, QTextBrowser):
-            self._fallback_browser.setHtml(html)
-        else:
-            self._fallback_browser.setHtml(html, WEB_ENGINE_SETHTML_BASE_URL)
+        set_html_fallback_html(self._fallback_browser, html)
 
         if self._stack is not None:
             self._stack.setCurrentWidget(self._fallback_browser)
@@ -428,7 +316,21 @@ class DocxPreviewTab(QWidget):
         self._emit_status("已使用 HTML 回退预览")
         self._apply_variable_status_line(display_name)
 
+    def _accepts_external_generation(self, generation: int | None) -> bool:
+        """外部保存触发的转换，只有仍是服务里的当前代次才显示。"""
+        if generation is None:
+            return True
+        return bool(self._host.external_edits.is_current(self._node_id, generation))
+
+    def apply_external_commit(self, commit: ExternalEditCommit) -> None:
+        """用已提交的外部保存重建 Word 预览。"""
+        if self._prepare_destroy_done or commit.generation < self._external_generation:
+            return
+        self._external_generation = commit.generation
+        self._show_docx_bytes(commit.data, external_generation=commit.generation)
+
     def reload_from_vfs(self, *, source_path: Path | None = None) -> None:
+        del source_path
         if self._prepare_destroy_done:
             return
         try:
@@ -436,47 +338,47 @@ class DocxPreviewTab(QWidget):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "刷新失败", f"无法读取工作区文件:\n{e}")
             return
+        self._show_docx_bytes(data, external_generation=None)
+
+    def _show_docx_bytes(self, data: bytes, *, external_generation: int | None) -> None:
+        """用给定字节重建预览。``external_generation`` 来自外部编辑服务。"""
         self._local_docx = None
         if self._temp_pdf is not None:
-            try:
-                self._temp_pdf.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _discard_temp_pdf(self._temp_pdf)
             self._temp_pdf = None
 
-        tmp_target = write_temp_copy(
-            self._vfs.get(self._node_id).name if self._vfs.get(self._node_id) else "preview.docx",
+        node = self._vfs.get(self._node_id)
+        self._local_docx = write_temp_copy(
+            node.name if node is not None else "preview.docx",
             data,
             prefix="fx_docx_",
         )
-        self._local_docx = tmp_target
-
+        self._active_external_generation = external_generation
+        self._conversion.invalidate()
+        self._external_reload_seq += 1
+        token = self._external_reload_seq
+        showing_pdf = (
+            self._stack is not None
+            and self._pdf_panel is not None
+            and self._stack.currentWidget() is self._pdf_panel
+        )
         self._set_loading_caption(True)
         self._status.setText("正在刷新预览…")
-        if self._stack is not None and self._loading_panel is not None:
+        if not showing_pdf and self._stack is not None and self._loading_panel is not None:
             self._stack.setCurrentWidget(self._loading_panel)
-        QTimer.singleShot(0, self._load_template)
+        QTimer.singleShot(0, lambda generation=token: self._run_external_reload(generation))
         self._emit_status("已从外部编辑更新预览", 3500)
+
+    def _run_external_reload(self, generation: int) -> None:
+        """只执行最新一次外部保存触发的预览重建。更早排上的转换直接丢掉。"""
+        if generation != self._external_reload_seq or self._prepare_destroy_done:
+            return
+        self._load_template()
 
     def _open_in_default_app(self) -> None:
         node = self._vfs.get(self._node_id)
         name = node.name if node else "preview.docx"
-        tmp: Path | None = None
-        try:
-            data = self._vfs.read_file_bytes(self._node_id)
-            tmp = write_temp_copy(name, data)
-            open_local_default(tmp)
-            reg = getattr(self.window(), "register_external_temp_open", None)
-            if callable(reg):
-                reg(self._node_id, tmp)
-            self._emit_status(f"已在系统默认应用中打开: {name}")
-        except Exception as e:  # noqa: BLE001
-            if tmp is not None:
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
-            QMessageBox.warning(self, "打开失败", f"无法调用系统默认应用打开文件:\n{e}")
+        self._host.open_node_with_system_default(self._node_id, filename=name, prefix="fx_docx_")
 
     @property
     def variables(self) -> list[str]:

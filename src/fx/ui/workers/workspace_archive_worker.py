@@ -5,10 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
-from sqlmodel import Session
 
-from fx.domain.dtos import WorkspaceSummaryDTO
-from fx.persistence.session import registry_engine
 from fx.services.workspace_registry import import_workspace_from_zip, export_workspace_to_zip
 
 
@@ -43,11 +40,7 @@ class WorkspaceExportBackupWorker(QThread):
 
 
 class WorkspaceImportBackupWorker(QThread):
-    """
-    从备份 zip 注册新工作空间。
-
-    在子线程内创建独立的 registry ``Session``，结束后释放引擎。
-    """
+    """从备份 zip 注册新工作空间（服务内部自建 registry 会话）。"""
 
     finished_ok = Signal(object)
     """成功时发出 :class:`~fx.domain.dtos.WorkspaceSummaryDTO`。"""
@@ -68,20 +61,15 @@ class WorkspaceImportBackupWorker(QThread):
         self._display_name = display_name
 
     def run(self) -> None:  # type: ignore[override]
-        engine = registry_engine(self._app_data_dir)
         try:
-            with Session(engine) as session:
-                dto = import_workspace_from_zip(
-                    self._app_data_dir,
-                    session,
-                    self._zip_path,
-                    self._display_name,
-                )
+            dto = import_workspace_from_zip(
+                self._app_data_dir,
+                self._zip_path,
+                self._display_name,
+            )
             self.finished_ok.emit(dto)
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
-        finally:
-            engine.dispose()
 
 
 __all__ = ["WorkspaceExportBackupWorker", "WorkspaceImportBackupWorker"]

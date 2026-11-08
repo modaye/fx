@@ -13,7 +13,7 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from fx.domain.goal_seek import GoalSeekPreset, MatchedGoalSeek, match_presets_to_headers
-from fx.services.spreadsheet_service import detect_excel_header_layout
+from fx.services.excel.header import detect_excel_header_layout
 
 
 def model_row_indices_to_excel_rows(
@@ -80,6 +80,18 @@ def match_presets_on_sheet(
     return match_presets_to_headers(headers, presets)
 
 
+def _goal_seek_succeeded(com_result: object) -> bool:
+    """解释 Excel ``Range.GoalSeek`` 的返回值（True / -1 表示成功）。"""
+    if com_result is True:
+        return True
+    if com_result is False or com_result is None:
+        return False
+    try:
+        return int(com_result) != 0  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return bool(com_result)
+
+
 def resolve_goal_seek_range(
     path: Path,
     sheet_name: str,
@@ -91,6 +103,9 @@ def resolve_goal_seek_range(
     """
     解析公式列/变量列字母与末行号。
 
+    列定位优先使用与预览一致的 ``flat_column_names`` 下标（支持多行合并表头），
+    避免用「末行原始单元格文本」查找展平列名导致列错位或误判成功。
+
     Returns:
         ``goal_col``, ``var_col``, ``start_row``, ``end_row``（均为 1-based 行号语境下的列字母与行号）。
     """
@@ -101,23 +116,41 @@ def resolve_goal_seek_range(
     first_data_row = layout.first_data_row_1based
     if start_row == 2:
         start_row = first_data_row
-    bio.seek(0)
-    wb = load_workbook(bio, read_only=True, data_only=True)
-    try:
-        ws = wb[sheet_name]
-        row = next(ws.iter_rows(min_row=header_row_1based, max_row=header_row_1based, values_only=True), ())
-        header_map: dict[str, int] = {}
-        for i, c in enumerate(row, start=1):
-            if c is None:
-                continue
-            text = str(c).strip()
-            if text:
-                header_map[text] = i
-        if goal_header not in header_map or var_header not in header_map:
+
+    flat_names = [str(n).strip() for n in layout.flat_column_names]
+    goal_col: str | None = None
+    var_col: str | None = None
+    if flat_names:
+        if goal_header not in flat_names or var_header not in flat_names:
             msg = f"表头不存在: {goal_header!r} / {var_header!r}"
             raise ValueError(msg)
-        goal_col = get_column_letter(header_map[goal_header])
-        var_col = get_column_letter(header_map[var_header])
+        goal_col = get_column_letter(flat_names.index(goal_header) + 1)
+        var_col = get_column_letter(flat_names.index(var_header) + 1)
+
+    bio.seek(0)
+    wb = load_workbook(bio, read_only=True, data_only=False)
+    try:
+        if sheet_name not in wb.sheetnames:
+            msg = f"工作表不存在: {sheet_name}"
+            raise ValueError(msg)
+        ws = wb[sheet_name]
+        if goal_col is None or var_col is None:
+            row = next(
+                ws.iter_rows(min_row=header_row_1based, max_row=header_row_1based, values_only=True),
+                (),
+            )
+            header_map: dict[str, int] = {}
+            for i, c in enumerate(row, start=1):
+                if c is None:
+                    continue
+                text = str(c).strip()
+                if text:
+                    header_map[text] = i
+            if goal_header not in header_map or var_header not in header_map:
+                msg = f"表头不存在: {goal_header!r} / {var_header!r}"
+                raise ValueError(msg)
+            goal_col = get_column_letter(header_map[goal_header])
+            var_col = get_column_letter(header_map[var_header])
         end_row = ws.max_row or start_row
         if end_row < start_row:
             end_row = start_row
@@ -161,46 +194,94 @@ def run_goal_seek_on_workbook(
         raise RuntimeError(msg) from e
 
     if excel_rows is not None:
-        rows_to_run = sorted({int(r) for r in excel_rows if int(r) >= _EXCEL_FIRST_DATA_ROW})
+        # 勾选行已映射为 Excel 行号；再按当前表的数据起始行过滤，避免写到表头行
+        rows_to_run = sorted({int(r) for r in excel_rows if int(r) >= start_row})
     else:
         rows_to_run = list(range(start_row, end_row + 1))
+    if not rows_to_run:
+        msg = (
+            "没有可求解的数据行：勾选行可能落在表头区域，或行号映射与表头布局不一致。"
+            f"（数据起始行={start_row}）"
+        )
+        raise ValueError(msg)
+
     total = len(rows_to_run)
     ok_count = 0
     fail_count = 0
-    app = xw.App(visible=False, add_book=False)
-    app.display_alerts = False
-    app.screen_updating = False
+
+    wb = None
+    created_app = None
+    close_book = False
+    path_key = str(path.resolve())
+
+    # 优先复用已在 Excel 中打开的同一工作簿，避免写临时副本导致「界面显示成功、外部文件未变」
     try:
-        wb = app.books.open(str(path), update_links=False)
-        try:
-            sheet = wb.sheets[sheet_name]
-            for cur, row in enumerate(rows_to_run, start=1):
-                if cancel_check and cancel_check():
-                    break
-                goal_cell = f"{goal_col}{row}"
-                var_cell = f"{var_col}{row}"
-                if progress:
-                    progress(cur, total, f"{sheet_name}!{var_cell}")
+        for running_app in list(xw.apps):
+            for book in list(running_app.books):
                 try:
-                    sheet.range(goal_cell).api.GoalSeek(
-                        goal_value,
-                        sheet.range(var_cell).api,
-                    )
+                    if str(Path(book.fullname).resolve()) == path_key:
+                        wb = book
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+            if wb is not None:
+                break
+    except Exception:  # noqa: BLE001
+        wb = None
+
+    if wb is None:
+        created_app = xw.App(visible=False, add_book=False)
+        created_app.display_alerts = False
+        created_app.screen_updating = False
+        wb = created_app.books.open(str(path), update_links=False)
+        close_book = True
+
+    try:
+        sheet = wb.sheets[sheet_name]
+        for cur, row in enumerate(rows_to_run, start=1):
+            if cancel_check and cancel_check():
+                break
+            goal_cell = f"{goal_col}{row}"
+            var_cell = f"{var_col}{row}"
+            if progress:
+                progress(cur, total, f"{sheet_name}!{var_cell}")
+            try:
+                com_result = sheet.range(goal_cell).api.GoalSeek(
+                    goal_value,
+                    sheet.range(var_cell).api,
+                )
+                if _goal_seek_succeeded(com_result):
                     ok_count += 1
-                except Exception as e:  # noqa: BLE001
+                else:
                     fail_count += 1
                     logger.warning(
-                        "[goal_seek] 行 {} 失败 {}!{}: {}",
+                        "[goal_seek] 行 {} 未收敛 {}!{} → {}",
                         row,
                         sheet_name,
                         goal_cell,
-                        e,
+                        var_cell,
                     )
-            wb.save()
-        finally:
-            wb.close()
+            except Exception as e:  # noqa: BLE001
+                fail_count += 1
+                logger.warning(
+                    "[goal_seek] 行 {} 失败 {}!{}: {}",
+                    row,
+                    sheet_name,
+                    goal_cell,
+                    e,
+                )
+        wb.save()
     finally:
-        app.quit()
+        if close_book and wb is not None:
+            try:
+                wb.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if created_app is not None:
+            try:
+                created_app.quit()
+            except Exception:  # noqa: BLE001
+                pass
     return ok_count, fail_count
 
 
@@ -219,6 +300,17 @@ def run_matched_goal_seek(
         sheet_name,
         matched.goal_header,
         matched.var_header,
+    )
+    logger.info(
+        "[goal_seek] 列定位 sheet={!r} goal={}{} var={}{} rows={}..{} excel_rows={}",
+        sheet_name,
+        goal_col,
+        start_row,
+        var_col,
+        start_row,
+        start_row,
+        end_row,
+        list(excel_rows) if excel_rows is not None else None,
     )
     return run_goal_seek_on_workbook(
         path,

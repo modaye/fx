@@ -62,9 +62,9 @@
 | 帮助 / 关于 | **已实现** | 版本读取 `importlib.metadata.version("fx")` |
 | 目录树系统图标 + 可注册类型图标 | **已实现** | `QFileIconProvider` + [`file_icon_registry.py`](../src/fx/ui/file_icon_registry.py)；可 `register_extension` / `register_mime` |
 | 文件夹表格：**名称筛选**、右键与树共享 `ActionRegistry` | **已实现** | [`folder_browse_tab.py`](../src/fx/ui/tabs/folder_browse_tab.py) |
-| Excel：虚拟 sheet 子行、导入选 sheet、表格式 Tab、**公式展示/编辑/写回** | **已实现** | [`tree_model.py`](../src/fx/ui/tree_model.py)、[`excel_metadata.py`](../src/fx/services/excel_metadata.py)、[`spreadsheet_tab.py`](../src/fx/ui/tabs/spreadsheet_tab.py)、[`excel_workbook_editor.py`](../src/fx/services/excel_workbook_editor.py)、[`dataframe_table_model.py`](../src/fx/ui/models/dataframe_table_model.py)；公式展示依赖 xlsx 内缓存值，必要时 Excel 重算后保存；排查见 loguru 前缀 `[excel]` |
+| Excel：虚拟 sheet 子行、导入选 sheet、表格式 Tab、**公式展示/编辑/写回** | **已实现** | [`tree_model.py`](../src/fx/ui/tree_model.py)、[`excel_metadata.py`](../src/fx/services/excel_metadata.py)、[`spreadsheet_tab.py`](../src/fx/ui/tabs/spreadsheet_tab.py)、[`spreadsheet_preview_load.py`](../src/fx/ui/tabs/spreadsheet_preview_load.py)、[`spreadsheet_columns.py`](../src/fx/ui/tabs/spreadsheet_columns.py)、[`excel_workbook_editor.py`](../src/fx/services/excel_workbook_editor.py)、[`dataframe_table_model.py`](../src/fx/ui/models/dataframe_table_model.py)；公式展示依赖 xlsx 内缓存值，必要时 Excel 重算后保存；排查见 loguru 前缀 `[excel]` |
 | 欢迎页、`AppSignals` | **已实现** | [`welcome_tab.py`](../src/fx/ui/welcome_tab.py)、[`signals.py`](../src/fx/ui/signals.py) |
-| 文档：PDF/Word 预览、DOCX 转 PDF、合并 Word/PDF | **已实现** | 见 [`document_ops.py`](../src/fx/services/document_ops.py)、[`document_action_providers.py`](../src/fx/ui/document_action_providers.py) |
+| 文档：PDF/Word 预览、DOCX 转 PDF、合并 Word/PDF | **已实现** | 见 [`document_ops.py`](../src/fx/services/document_ops.py)、[`document_actions/`](../src/fx/ui/document_actions/) |
 | Tab：关闭、未保存提示、单例打开同一文件 | **已实现** | `TextEditorTab` |
 | 树与 Tab 联动（双击打开） | **已实现** | — |
 | 外部变更自动刷新 | **未实现** | — |

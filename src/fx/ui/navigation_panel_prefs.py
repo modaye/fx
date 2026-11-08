@@ -17,6 +17,8 @@ NAV_EXPORT_WORKSPACE = "export_workspace"
 NAV_WORD_INTEGRITY = "word_integrity"
 NAV_WORD_TO_PDF = "word_to_pdf"
 NAV_WORD_TO_DOUBLE_PDF = "word_to_double_pdf"
+# 旧版单独的「Excel 转双层 PDF」；读取配置时映射到 NAV_WORD_TO_DOUBLE_PDF
+NAV_EXCEL_TO_DOUBLE_PDF = "excel_to_double_pdf"
 NAV_MERGE_DOCX = "merge_docx"
 NAV_MERGE_PDF = "merge_pdf"
 
@@ -121,18 +123,18 @@ NAVIGATION_ACTION_SPECS: dict[str, NavigationActionSpec] = {
     ),
     NAV_WORD_TO_PDF: NavigationActionSpec(
         NAV_WORD_TO_PDF,
-        "Word 转 PDF",
+        "Word/Excel 转 PDF",
         "📄",
-        "Word 转 PDF",
-        "对本机 Word 文档批量转换为 PDF（输出到源文件同目录）",
+        "转 PDF",
+        "对本机 Word / Excel 批量转换为 PDF（输出到源文件同目录）",
         "word_to_pdf_local_requested",
     ),
     NAV_WORD_TO_DOUBLE_PDF: NavigationActionSpec(
         NAV_WORD_TO_DOUBLE_PDF,
-        "Word 转双层 PDF",
+        "Word/Excel 转双层 PDF",
         "📑",
-        "Word 转双层 PDF",
-        "对本机 Word 文档批量生成可搜索的双层 PDF",
+        "转双层 PDF",
+        "对本机 Word / Excel 批量生成可搜索的双层 PDF",
         "word_to_double_pdf_local_requested",
     ),
     NAV_MERGE_DOCX: NavigationActionSpec(
@@ -154,6 +156,19 @@ NAVIGATION_ACTION_SPECS: dict[str, NavigationActionSpec] = {
 }
 
 
+def _migrate_legacy_action_id(action_id: str) -> str | None:
+    """
+    将历史导航 id 映射到当前有效 id。
+
+    ``excel_to_double_pdf`` 已并入 ``word_to_double_pdf``（Word/Excel 共用一项）。
+    """
+    if action_id == NAV_EXCEL_TO_DOUBLE_PDF:
+        return NAV_WORD_TO_DOUBLE_PDF
+    if action_id in NAVIGATION_ACTION_SPECS:
+        return action_id
+    return None
+
+
 def _normalize_action_ids(raw_ids: object) -> list[str]:
     if raw_ids is None:
         return []
@@ -168,10 +183,13 @@ def _normalize_action_ids(raw_ids: object) -> list[str]:
     seen: set[str] = set()
     for item in items:
         aid = str(item).strip()
-        if not aid or aid not in NAVIGATION_ACTION_SPECS or aid in seen:
+        if not aid:
             continue
-        seen.add(aid)
-        out.append(aid)
+        mapped = _migrate_legacy_action_id(aid)
+        if mapped is None or mapped in seen:
+            continue
+        seen.add(mapped)
+        out.append(mapped)
     return out
 
 
@@ -224,6 +242,7 @@ __all__ = [
     "NAV_WORD_INTEGRITY",
     "NAV_WORD_TO_PDF",
     "NAV_WORD_TO_DOUBLE_PDF",
+    "NAV_EXCEL_TO_DOUBLE_PDF",
     "NAV_MERGE_DOCX",
     "NAV_MERGE_PDF",
     "read_navigation_panel_action_ids",

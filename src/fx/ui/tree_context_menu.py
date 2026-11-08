@@ -1,0 +1,110 @@
+"""左侧树的右键菜单：表头全部展开/折叠，节点菜单交给动作注册表。
+
+节点菜单先按选中行导出 VFS 节点（虚拟 Excel 工作表行解析为其工作簿并去重），
+空白处右键则回退到虚拟根节点。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QMenu, QTreeView
+
+from fx.domain.dtos import NodeDTO
+from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.services.workspace_session import WorkspaceSession
+from fx.ui.action_registry import ActionContext, ActionRegistry
+from fx.ui.host_shell import HostShell
+from fx.ui.tree_model import VfsTreeModel
+
+__all__ = ["TreeContextMenuController"]
+
+
+class TreeContextMenuController:
+    """持有视图/模型引用，按右键位置构造表头菜单与节点菜单。"""
+
+    def __init__(
+        self,
+        *,
+        host: HostShell,
+        view: QTreeView,
+        action_registry: ActionRegistry,
+        workspace: WorkspaceSession,
+    ) -> None:
+        self._host = host
+        self._view = view
+        self._action_registry = action_registry
+        self._workspace = workspace
+        self._model: VfsTreeModel | None = None
+
+    def bind_model(self, model: VfsTreeModel | None) -> None:
+        """工作区首次绑定或切换时更新模型引用。"""
+        self._model = model
+
+    def show_for_header(self, pos) -> None:  # noqa: ANN001
+        """表头（工作空间名）右键：全部展开 / 全部折叠。"""
+        if self._model is None:
+            return
+        hdr = self._view.header()
+        menu = QMenu(self._host.widget())
+        act_expand = QAction("全部展开", self._host.widget())
+        act_expand.triggered.connect(self._expand_all)
+        act_collapse = QAction("全部折叠", self._host.widget())
+        act_collapse.triggered.connect(self._collapse_all)
+        menu.addAction(act_expand)
+        menu.addAction(act_collapse)
+        menu.exec(hdr.mapToGlobal(pos))
+
+    def show_for_index(self, pos) -> None:  # noqa: ANN001
+        index = self._view.indexAt(pos)
+        if self._workspace.catalog is None or self._model is None:
+            return
+        vfs = self._workspace.require_vfs()
+        nodes: list[NodeDTO] = []
+        if index.isValid():
+            selected = list(self._view.selectionModel().selectedRows())
+            nodes = self._context_dtos(vfs, selected)
+            if not nodes:
+                nodes = self._context_dtos(vfs, [index])
+        if not nodes:
+            pnode = vfs.get(ROOT_NODE_ID)
+            if pnode is not None:
+                nodes.append(pnode)
+        menu = QMenu(self._host.widget())
+        ctx = ActionContext(vfs=vfs, host=self._host, selected_nodes=nodes)
+        self._action_registry.populate_menu(menu, ctx)
+        menu.exec(self._view.mapToGlobal(pos))
+
+    def _context_dtos(self, vfs: VirtualFsService, indexes: list) -> list[NodeDTO]:
+        """树索引导出 VFS 节点；虚拟 Excel 工作表行解析为其工作簿（同一工作簿去重）。"""
+        if self._model is None:
+            return []
+        seen: set[str] = set()
+        out: list[NodeDTO] = []
+        for idx in indexes:
+            if not idx.isValid():
+                continue
+            sh = self._model.excel_sheet_from_index(idx)
+            if sh is not None:
+                wb_id, _ = sh
+                if wb_id not in seen:
+                    n = vfs.get(wb_id)
+                    if n is not None:
+                        out.append(n)
+                        seen.add(wb_id)
+                continue
+            nid = self._model.node_id_from_index(idx)
+            if nid is None or nid in seen:
+                continue
+            n = vfs.get(nid)
+            if n is not None:
+                out.append(n)
+                seen.add(nid)
+        return out
+
+    def _expand_all(self) -> None:
+        if self._model is not None:
+            self._view.expandAll()
+
+    def _collapse_all(self) -> None:
+        if self._model is not None:
+            self._view.collapseAll()

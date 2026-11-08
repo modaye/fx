@@ -22,3 +22,8 @@ config.toml
 # PyInstaller / nox 构建产物
 build/pyinstaller/
 dist/
+
+# 工具与测试产生的临时文件（不入库）
+.pyscn/
+_bench_*.xlsx
+*.rar

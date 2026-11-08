@@ -1,4 +1,4 @@
-"""本机 Word / PDF 转换与合并：独立对话框（拖拽选文件 + 参数 + 结果日志）。"""
+"""本机 Word / Excel / PDF 转换与合并：独立对话框（拖拽选文件 + 参数 + 结果日志）。"""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.domain.windows_filename import windows_filename_problem
 from fx.ui.user_preferences import read_layer_double_pdf_dpi
 from fx.ui.widgets.local_file_list_panel import LocalFileListPanel
 from fx.ui.workers.local_document_ops_worker import LocalDocumentOpKind, LocalDocumentOpsWorker
@@ -44,27 +45,47 @@ class _LocalDocOpUiSpec:
     default_output_name: str
 
 
+_OFFICE_PDF_SUFFIXES = (".docx", ".docm", ".xlsx", ".xls", ".xlsm")
+_OFFICE_PDF_FILTER = (
+    "Office 文档 (*.docx *.docm *.xlsx *.xls *.xlsm);;"
+    "Word 文档 (*.docx *.docm);;"
+    "Excel 工作簿 (*.xlsx *.xls *.xlsm);;"
+    "所有文件 (*)"
+)
+
 _SPECS: dict[LocalDocumentOpKind, _LocalDocOpUiSpec] = {
     LocalDocumentOpKind.WORD_TO_PDF: _LocalDocOpUiSpec(
         LocalDocumentOpKind.WORD_TO_PDF,
-        "Word 转 PDF（本机）",
-        "拖拽 Word 文件到此处或点击选择",
-        "支持 .docx / .docm，输出为同目录下的 PDF",
-        "选择 Word 文档",
-        "Word 文档 (*.docx *.docm);;所有文件 (*)",
-        (".docx", ".docm"),
+        "Word/Excel 转 PDF（本机）",
+        "拖拽 Word 或 Excel 文件到此处或点击选择",
+        "支持 .docx / .docm / .xlsx / .xls / .xlsm，输出为同目录下的 PDF",
+        "选择 Word / Excel 文件",
+        _OFFICE_PDF_FILTER,
+        _OFFICE_PDF_SUFFIXES,
         1,
         False,
         "merged.pdf",
     ),
     LocalDocumentOpKind.WORD_TO_DOUBLE_PDF: _LocalDocOpUiSpec(
         LocalDocumentOpKind.WORD_TO_DOUBLE_PDF,
-        "Word 转双层 PDF（本机）",
-        "拖拽 Word 文件到此处或点击选择",
-        "依赖本机 Word 与 layer OCR；输出为同目录下的双层 PDF",
-        "选择 Word 文档",
-        "Word 文档 (*.docx *.docm);;所有文件 (*)",
-        (".docx", ".docm"),
+        "Word/Excel 转双层 PDF（本机）",
+        "拖拽 Word 或 Excel 文件到此处或点击选择",
+        "依赖本机 Office 与 layer OCR；输出为同目录下的双层 PDF",
+        "选择 Word / Excel 文件",
+        _OFFICE_PDF_FILTER,
+        _OFFICE_PDF_SUFFIXES,
+        1,
+        False,
+        "merged.pdf",
+    ),
+    LocalDocumentOpKind.EXCEL_TO_DOUBLE_PDF: _LocalDocOpUiSpec(
+        LocalDocumentOpKind.EXCEL_TO_DOUBLE_PDF,
+        "Word/Excel 转双层 PDF（本机）",
+        "拖拽 Word 或 Excel 文件到此处或点击选择",
+        "依赖本机 Office 与 layer OCR；输出为同目录下的双层 PDF（与「转双层 PDF」相同）",
+        "选择 Word / Excel 文件",
+        _OFFICE_PDF_FILTER,
+        _OFFICE_PDF_SUFFIXES,
         1,
         False,
         "merged.pdf",
@@ -155,7 +176,10 @@ class LocalDocumentOpsDialog(QDialog):
         self._output_dir_edit: QLineEdit | None = None
         self._output_name_edit: QLineEdit | None = None
 
-        if self._kind == LocalDocumentOpKind.WORD_TO_DOUBLE_PDF:
+        if self._kind in (
+            LocalDocumentOpKind.WORD_TO_DOUBLE_PDF,
+            LocalDocumentOpKind.EXCEL_TO_DOUBLE_PDF,
+        ):
             self._dpi_spin = QSpinBox()
             self._dpi_spin.setRange(72, 1200)
             self._dpi_spin.setSingleStep(50)
@@ -254,6 +278,10 @@ class LocalDocumentOpsDialog(QDialog):
         name = self._output_name_edit.text().strip()
         if not name:
             QMessageBox.warning(self, self._spec.title, "请填写输出文件名。")
+            return None
+        problem = windows_filename_problem(Path(name).name)
+        if problem:
+            QMessageBox.warning(self, "无法使用该文件名", problem)
             return None
         if not out_dir.is_dir():
             QMessageBox.warning(self, self._spec.title, f"输出目录不存在：\n{out_dir}")

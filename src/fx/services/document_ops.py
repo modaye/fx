@@ -10,8 +10,6 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from loguru import logger
-
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 from docxcompose.composer import Composer
@@ -115,6 +113,73 @@ def convert_docx_to_pdf_best_available(
         lock.release()
 
 
+_EXCEL_TO_PDF_SUFFIXES = (".xlsx", ".xls", ".xlsm")
+_WORD_TO_PDF_SUFFIXES = (".docx", ".docm")
+
+
+def is_excel_pdf_source(path: Path | str) -> bool:
+    """是否为可导出为普通 PDF 的 Excel 扩展名。"""
+    name = path.name if isinstance(path, Path) else str(path)
+    return name.lower().endswith(_EXCEL_TO_PDF_SUFFIXES)
+
+
+def is_word_pdf_source(path: Path | str) -> bool:
+    """是否为可导出为普通 PDF 的 Word 扩展名。"""
+    name = path.name if isinstance(path, Path) else str(path)
+    return name.lower().endswith(_WORD_TO_PDF_SUFFIXES)
+
+
+def convert_excel_to_pdf(
+    excel_path: Path,
+    pdf_path: Path,
+    *,
+    progress: Callable[[str], None] | None = None,
+) -> Path:
+    """
+    使用本机 Excel COM（``layer.conversion.excel.excel2pdf``）将工作簿导出为 PDF。
+
+    请在后台线程调用；批量场景外层可配合 ``layer.begin_batch`` / ``end_batch``。
+    """
+    excel_path = excel_path.resolve()
+    pdf_path = pdf_path.resolve()
+    if not excel_path.is_file():
+        raise FileNotFoundError(f"找不到 Excel 工作簿: {excel_path}")
+    if not is_excel_pdf_source(excel_path):
+        raise ValueError(f"不支持的 Excel 类型: {excel_path.suffix}")
+
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    if progress:
+        progress("Excel COM：开始导出 PDF…")
+    from layer.conversion.excel import excel2pdf
+
+    excel2pdf(excel_path, pdf_path)
+    if not pdf_path.is_file():
+        raise FileNotFoundError(f"未生成 PDF: {pdf_path}")
+    if progress:
+        progress("Excel COM：导出完成")
+    return pdf_path
+
+
+def convert_office_to_pdf(
+    source_path: Path,
+    pdf_path: Path,
+    *,
+    progress: Callable[[str], None] | None = None,
+) -> Path:
+    """
+    按扩展名将 Word 或 Excel 转为普通 PDF。
+
+    - Word：``docx2pdf``（本机 Word）
+    - Excel：``layer`` Excel COM
+    """
+    source_path = source_path.resolve()
+    if is_excel_pdf_source(source_path):
+        return convert_excel_to_pdf(source_path, pdf_path, progress=progress)
+    if is_word_pdf_source(source_path):
+        return convert_docx_to_pdf_best_available(source_path, pdf_path, progress=progress)
+    raise ValueError(f"不支持转为 PDF 的文件类型: {source_path.suffix}")
+
+
 def recover_after_docx_to_pdf_worker_abort() -> None:
     """
     用户强制终止 Word→PDF 转换线程后调用。
@@ -216,7 +281,11 @@ __all__ = [
     "convert_docx_to_pdf_best_available",
     "convert_docx_to_pdf_docx2pdf",
     "convert_docx_to_pdf_libreoffice",
+    "convert_excel_to_pdf",
+    "convert_office_to_pdf",
     "find_libreoffice",
+    "is_excel_pdf_source",
+    "is_word_pdf_source",
     "merge_docx_files",
     "merge_pdf_files",
     "recover_after_docx_to_pdf_worker_abort",

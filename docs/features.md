@@ -90,9 +90,9 @@
 | 注册表扩展特殊 Tab | ✅ | `SpecialTabRegistry` |
 | 无预览类型：写临时文件并系统默认打开 | ✅ | — |
 | CSV / Parquet / JSON / 整本 xlsx 内置表格 Tab | ✅ | `SpreadsheetTab` + `SpreadsheetTabProvider`（优先于系统打开） |
-| Excel（xlsx/xlsm）表 Tab：**展示**为 pandas 读入 + 剔除隐藏列后，用 `data_only=True` 再读 XML **公式缓存**合并进 DataFrame（与 `read_formula_grid` 行列对齐）；**编辑**时公式格显示 `=...`；**保存**走 `formula_grid` + openpyxl 写回；可选 **Excel 重算**（xlwings）；排查可用 loguru `[excel]` 日志 | ✅ | `excel_workbook_editor.py`、`DataFrameTableModel`、`spreadsheet_tab.py` |
+| Excel（xlsx/xlsm）表 Tab：**展示**为 pandas 读入 + 剔除隐藏列后，用 `data_only=True` 再读 XML **公式缓存**合并进 DataFrame（与 `read_formula_grid` 行列对齐）；**编辑**时公式格显示 `=...`；**保存**走 `formula_grid` + openpyxl 写回；可选 **Excel 重算**（xlwings）；排查可用 loguru `[excel]` 日志 | ✅ | `excel_workbook_editor.py`、`DataFrameTableModel`、`spreadsheet_tab.py`、`spreadsheet_columns.py` |
 | Excel 虚拟 sheet 子行单击 | ✅ | 同 `SpreadsheetTab`；无表切换器；树上点其他 sheet 仍可在同一 Tab 内切换内容 |
-| 数据表 + 约定列批量生成 Word（docxtpl） | ✅ | 列见 `template_generation.py`；`批量生成 Word`、状态栏任务；**任务中心 Tab**（视图菜单 / 工具栏）汇总历史、进度与错误详情 |
+| 数据表 + 约定列批量生成 Word / Excel 模板文档 | ✅ | 列见 `template_generation.py`；模板格式由单元格后缀决定（`.docx` / `.xlsx`），按 `RendererRegistry` 分派；`批量生成文档`、状态栏任务；**任务中心 Tab**（视图菜单 / 工具栏）汇总历史、进度与错误详情 |
 
 ---
 
@@ -111,7 +111,7 @@
 | 功能 | 状态 | 说明 |
 |------|------|------|
 | 内置：打开、另存为、重命名、删除、新建等 | ✅ | `builtin_actions.py` |
-| 单 DOCX → 转换pdf（docx2pdf、QThread + 状态栏任务；VFS 同目录） | ✅ | `document_action_providers.py` + `workers/docx2pdf_worker.py` |
+| 单 DOCX → 转换pdf（docx2pdf、QThread + 状态栏任务；VFS 同目录） | ✅ | `document_actions/pdf_export.py` + `workers/docx2pdf_worker.py` |
 | 多 DOCX → 合并（另存为本机路径） | ✅ | `merge_docx_files`；系统「另存为」 |
 | 多 PDF → 合并（虚拟目录内仅输文件名） | ✅ | `merge_pdf_files` + `OutputFilenameDialog` + `on_tree_node_created` |
 | 树上与文件夹表中均可触发（多选语义一致） | ⚙️ | 依赖各 `ActionProvider` 的 `applies_to` |

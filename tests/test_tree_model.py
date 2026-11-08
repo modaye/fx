@@ -19,7 +19,9 @@ from fx.persistence.session import catalog_engine, init_catalog_db
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.storage.port import StoragePort
 from fx.ui.file_icon_registry import FileIconRegistry
-from fx.ui.tree_model import MIME_NODE_ID, MIME_NODE_IDS, VfsTreeModel
+from fx.ui import tree_node_cache as tree_node_cache_module
+from fx.ui.tree_drag_drop import MIME_NODE_ID, MIME_NODE_IDS
+from fx.ui.tree_model import VfsTreeModel
 
 
 @pytest.fixture
@@ -96,7 +98,7 @@ class TestVfsTreeModelStructure:
         assert folder_id is not None
         assert model.rowCount(folder_idx) == 1
         # 故意破坏父级子列表缓存（模拟漏信号或外部不一致）
-        model._cache[folder_id] = []  # noqa: SLF001
+        model._nodes.assign_children(folder_id, [])  # noqa: SLF001
         assert model.rowCount(folder_idx) == 0
         model.notify_folder_children_resync(folder_id)
         assert model.rowCount(folder_idx) == 1
@@ -240,7 +242,7 @@ class TestVfsTreeModelInvalidation:
     def test_invalidate_and_reset_refreshes_row_count(self, qapp, tree_model_env) -> None:
         model, vfs, _session, _engine, _root = tree_model_env
         _ = model.rowCount(QModelIndex())
-        assert model._cache  # noqa: SLF001
+        assert model._nodes.peek_children(model.root_id())  # noqa: SLF001
         vfs.create_folder(ROOT_NODE_ID, "NewSib")
         model.invalidate_and_reset()
         assert model.rowCount(QModelIndex()) == 2
@@ -279,7 +281,9 @@ class TestVfsTreeModelWorkbookLazy:
     回归：未展开工作簿前不应触发 openpyxl 读字节（原 QAbstractItemModel.hasChildren 会间接 rowCount）。
     """
 
-    def test_workbook_has_children_without_sheet_cache(self, qapp, tmp_path: Path) -> None:  # noqa: ARG001
+    def test_workbook_has_children_without_sheet_cache(
+        self, qapp, monkeypatch, tmp_path: Path
+    ) -> None:  # noqa: ARG001
         root = tmp_path / "ws"
         root.mkdir()
         (root / "data").mkdir()
@@ -287,6 +291,15 @@ class TestVfsTreeModelWorkbookLazy:
         engine = catalog_engine(root)
         session = Session(engine)
         try:
+            sheet_reads: list[str] = []
+
+            def counting_visible_sheet_names(*args, **kwargs):  # noqa: ARG001
+                sheet_reads.append("read")
+                return []
+
+            monkeypatch.setattr(
+                tree_node_cache_module, "visible_sheet_names", counting_visible_sheet_names
+            )
             vfs = VirtualFsService(session, StoragePort(root))
             dto = vfs.create_file(ROOT_NODE_ID, "book.xlsx", b"not-a-real-ooxml")
             model = VfsTreeModel(vfs, FileIconRegistry(), None)
@@ -298,7 +311,9 @@ class TestVfsTreeModelWorkbookLazy:
                     break
             assert wb_idx.isValid()
             assert model.hasChildren(wb_idx) is True
-            assert dto.id not in model._excel_sheet_cache  # noqa: SLF001
+            assert sheet_reads == []
+            assert model.rowCount(wb_idx) == 0
+            assert sheet_reads == ["read"]
         finally:
             session.close()
             engine.dispose()
@@ -324,10 +339,10 @@ class TestVfsTreeModelMetadataRefresh:
         docx_idx = model.index_for_node_id(docx.id)
         assert docx_idx.isValid()
         assert model.node_id_from_index(docx_idx) == docx.id
-        refreshed = model._meta_for(docx.id)  # noqa: SLF001
+        refreshed = model.metadata_for_node(docx.id)
         assert refreshed is not None
         assert refreshed.extra.get(FX_DOCX_INTEGRITY_KEY) == DOCX_INTEGRITY_CORRUPT
-        ptr_meta = model._meta_for(model.node_id_from_index(docx_idx))  # noqa: SLF001
+        ptr_meta = model.metadata_for_node(model.node_id_from_index(docx_idx))
         assert ptr_meta is not None
         assert ptr_meta.extra.get(FX_DOCX_INTEGRITY_KEY) == DOCX_INTEGRITY_CORRUPT
         icon_after = model.data(docx_idx, Qt.ItemDataRole.DecorationRole)
@@ -355,18 +370,27 @@ class TestVfsTreeModelExpandPerformance:
             assert model.node_id_from_index(parent_idx) == parent.id
             _ = model.rowCount(parent_idx)
             list_calls = 0
+            ordered_calls = 0
             orig = vfs.list_children
+            orig_ordered = vfs.list_children_ordered
 
             def counting_list_children(pid: str | None) -> list:
                 nonlocal list_calls
                 list_calls += 1
                 return orig(pid)
 
+            def counting_list_children_ordered(pid: str) -> list:
+                nonlocal ordered_calls
+                ordered_calls += 1
+                return orig_ordered(pid)
+
             vfs.list_children = counting_list_children  # type: ignore[method-assign]
+            vfs.list_children_ordered = counting_list_children_ordered  # type: ignore[method-assign]
             for r in range(model.rowCount(parent_idx)):
                 child_idx = model.index(r, 0, parent_idx)
                 assert model.hasChildren(child_idx) is True
             assert list_calls == 0
+            assert ordered_calls == 0
         finally:
             session.close()
             engine.dispose()

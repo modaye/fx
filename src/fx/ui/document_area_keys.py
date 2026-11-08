@@ -1,0 +1,46 @@
+"""内容区 Tab 的唯一键：文件夹浏览与文件预览共用 ``fx_tab_key`` 属性。
+
+固定功能页（导航、筛选、任务中心）使用常量键；文件夹/预览页以节点 id 拼出键，
+便于重命名、删除与重复打开时定位同一 Tab。
+"""
+
+from __future__ import annotations
+
+__all__ = [
+    "TAB_KEY_NAVIGATION",
+    "TAB_KEY_PROPERTY",
+    "TAB_KEY_TASK_CENTER",
+    "TAB_KEY_WORKSPACE_FILTER",
+    "folder_tab_key",
+    "node_id_for_tab_key",
+    "preview_tab_key",
+]
+
+TAB_KEY_PROPERTY = "fx_tab_key"
+TAB_KEY_NAVIGATION = "fx_navigation_panel"
+TAB_KEY_WORKSPACE_FILTER = "fx_workspace_filter"
+TAB_KEY_TASK_CENTER = "fx_generation_task_center"
+
+_FOLDER_PREFIX = "folder:"
+_PREVIEW_PREFIX = "preview:"
+
+
+def folder_tab_key(folder_id: str) -> str:
+    """文件夹浏览 Tab 的唯一键；同一文件夹只允许一个 Tab。"""
+    return f"{_FOLDER_PREFIX}{folder_id}"
+
+
+def preview_tab_key(node_id: str) -> str:
+    """文件预览 Tab 的唯一键。"""
+    return f"{_PREVIEW_PREFIX}{node_id}"
+
+
+def node_id_for_tab_key(key: object) -> str | None:
+    """从 ``folder:`` / ``preview:`` 键中取出节点 id；固定功能页返回 ``None``。"""
+    if not isinstance(key, str):
+        return None
+    if key.startswith(_FOLDER_PREFIX):
+        return key[len(_FOLDER_PREFIX) :]
+    if key.startswith(_PREVIEW_PREFIX):
+        return key[len(_PREVIEW_PREFIX) :]
+    return None

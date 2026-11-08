@@ -18,7 +18,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.license_gate import activate_license_code, device_fingerprint
+from fx.license_gate import (
+    activate_license_code,
+    current_license_status,
+    device_fingerprint,
+    skip_license_check,
+)
 
 
 class LicenseActivationDialog(QDialog):
@@ -126,4 +131,18 @@ class LicenseActivationDialog(QDialog):
         return int(self.exec())
 
 
-__all__ = ["LicenseActivationDialog"]
+def ensure_license_for_startup() -> bool:
+    """
+    启动门禁：已激活且有效则 ``True``；否则弹出激活对话框。
+
+    用户取消或校验失败时返回 ``False``（调用方应退出进程）。
+    """
+    if skip_license_check():
+        return True
+    if current_license_status().ok:
+        return True
+    dlg = LicenseActivationDialog()
+    return dlg.run() == int(QDialog.DialogCode.Accepted) and dlg.activated
+
+
+__all__ = ["LicenseActivationDialog", "ensure_license_for_startup"]

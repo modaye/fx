@@ -1,4 +1,4 @@
-"""本机 Word / PDF 批量转换与合并（后台线程，避免阻塞对话框）。"""
+"""本机 Word / Excel / PDF 批量转换与合并（后台线程，避免阻塞对话框）。"""
 
 from __future__ import annotations
 
@@ -7,35 +7,36 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from fx.domain.windows_filename import sanitize_windows_filename
 from fx.services.document_ops import (
-    convert_docx_to_pdf_best_available,
+    convert_office_to_pdf,
+    is_excel_pdf_source,
     merge_docx_files,
     merge_pdf_files,
 )
+from fx.ui.system_open import unique_disk_path
 
 
 class LocalDocumentOpKind(Enum):
     """本机文档操作类型。"""
 
     WORD_TO_PDF = "word_to_pdf"
+    """Word / Excel → 普通 PDF（历史 id，导航仍用此键）。"""
+
     WORD_TO_DOUBLE_PDF = "word_to_double_pdf"
+    """Word / Excel → 双层 PDF（历史 id；已合并原 Excel 单独入口）。"""
+
+    EXCEL_TO_DOUBLE_PDF = "excel_to_double_pdf"
+    """兼容旧调用：与 ``WORD_TO_DOUBLE_PDF`` 同义。"""
+
     MERGE_DOCX = "merge_docx"
     MERGE_PDF = "merge_pdf"
 
 
-def _unique_disk_path(out_dir: Path, filename: str) -> Path:
-    p = out_dir / filename
-    if not p.exists():
-        return p
-    stem = Path(filename).stem
-    suf = Path(filename).suffix
-    for i in range(2, 10_000):
-        cand = out_dir / f"{stem} ({i}){suf}"
-        if not cand.exists():
-            return cand
-    import uuid
-
-    return out_dir / f"{stem}_{uuid.uuid4().hex[:8]}{suf}"
+def _pdf_beside(src: Path) -> Path:
+    """同目录 PDF 名。源文件名若含 Windows 非法字符，先换成可创建的名称。"""
+    desired = src.with_suffix(".pdf")
+    return desired.with_name(sanitize_windows_filename(desired.name, fallback="未命名.pdf"))
 
 
 def resolve_local_output_path(
@@ -43,10 +44,11 @@ def resolve_local_output_path(
     *,
     overwrite: bool,
 ) -> Path:
-    """解析输出路径：不覆盖时对已存在文件自动加序号。"""
+    """解析输出路径：文件名先换成 Windows 可创建的形式，不覆盖时对已存在文件自动加序号。"""
+    desired = desired.with_name(sanitize_windows_filename(desired.name, fallback="未命名"))
     if overwrite or not desired.exists():
         return desired
-    return _unique_disk_path(desired.parent, desired.name)
+    return unique_disk_path(desired.parent, desired.name)
 
 
 class LocalDocumentOpsWorker(QThread):
@@ -76,7 +78,13 @@ class LocalDocumentOpsWorker(QThread):
         super().__init__(parent)
         self._kind = kind
         self._sources = [p.resolve() for p in sources]
-        self._output_path = output_path.resolve() if output_path is not None else None
+        if output_path is None:
+            self._output_path = None
+        else:
+            safe_output = output_path.with_name(
+                sanitize_windows_filename(output_path.name, fallback="未命名")
+            )
+            self._output_path = safe_output.resolve()
         self._dpi = dpi
         self._overwrite = overwrite
 
@@ -95,8 +103,13 @@ class LocalDocumentOpsWorker(QThread):
 
     def _run_impl(self) -> list[Path]:
         kind = self._kind
-        if kind in (LocalDocumentOpKind.WORD_TO_PDF, LocalDocumentOpKind.WORD_TO_DOUBLE_PDF):
-            return self._run_convert_batch(double_layer=kind == LocalDocumentOpKind.WORD_TO_DOUBLE_PDF)
+        if kind == LocalDocumentOpKind.WORD_TO_PDF:
+            return self._run_convert_batch(double_layer=False)
+        if kind in (
+            LocalDocumentOpKind.WORD_TO_DOUBLE_PDF,
+            LocalDocumentOpKind.EXCEL_TO_DOUBLE_PDF,
+        ):
+            return self._run_convert_batch(double_layer=True)
         if kind == LocalDocumentOpKind.MERGE_DOCX:
             return self._run_merge_docx()
         if kind == LocalDocumentOpKind.MERGE_PDF:
@@ -106,26 +119,49 @@ class LocalDocumentOpsWorker(QThread):
     def _run_convert_batch(self, *, double_layer: bool) -> list[Path]:
         total = len(self._sources)
         outputs: list[Path] = []
-        for i, src in enumerate(self._sources):
-            self._emit_progress(i + 1, total, f"正在处理：{src.name}")
-            desired = src.with_suffix(".pdf")
-            out = resolve_local_output_path(desired, overwrite=self._overwrite)
-            if double_layer:
-                from layer import main as layer_word_to_double_pdf
+        if double_layer:
+            from layer import begin_batch, end_batch, main as layer_office_to_double_pdf
 
-                self._log(f"双层 PDF：{src.name} → {out.name}")
-                layer_word_to_double_pdf(str(src), dpi=self._dpi, output_path=str(out))
-            else:
-                self._log(f"Word → PDF：{src.name} → {out.name}")
+            begin_batch()
+            try:
+                for i, src in enumerate(self._sources):
+                    self._emit_progress(i + 1, total, f"正在处理：{src.name}")
+                    desired = _pdf_beside(src)
+                    out = resolve_local_output_path(desired, overwrite=self._overwrite)
+                    self._log(f"双层 PDF：{src.name} → {out.name}")
+                    layer_office_to_double_pdf(str(src), dpi=self._dpi, output_path=str(out))
+                    outputs.append(out.resolve())
+                    self._log(f"完成：{out}")
+            finally:
+                end_batch()
+            self._emit_progress(total, total, "全部完成")
+            return outputs
+
+        # 普通 PDF：Word 走 docx2pdf；Excel 走 layer COM（有 Excel 时开批处理会话）
+        need_excel_batch = any(is_excel_pdf_source(s) for s in self._sources)
+        if need_excel_batch:
+            from layer import begin_batch, end_batch
+
+            begin_batch()
+        try:
+            for i, src in enumerate(self._sources):
+                self._emit_progress(i + 1, total, f"正在处理：{src.name}")
+                desired = _pdf_beside(src)
+                out = resolve_local_output_path(desired, overwrite=self._overwrite)
+                kind_label = "Excel → PDF" if is_excel_pdf_source(src) else "Word → PDF"
+                self._log(f"{kind_label}：{src.name} → {out.name}")
 
                 def on_msg(msg: str) -> None:
                     text = (msg or "").strip()
                     if text:
                         self._log(text)
 
-                convert_docx_to_pdf_best_available(src, out, progress=on_msg)
-            outputs.append(out.resolve())
-            self._log(f"完成：{out}")
+                convert_office_to_pdf(src, out, progress=on_msg)
+                outputs.append(out.resolve())
+                self._log(f"完成：{out}")
+        finally:
+            if need_excel_batch:
+                end_batch()
         self._emit_progress(total, total, "全部完成")
         return outputs
 

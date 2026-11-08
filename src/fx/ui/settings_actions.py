@@ -1,0 +1,120 @@
+"""「设置」菜单项及其对话框流程。
+
+主窗口只负责提供标题、导航面板和数据表 Tab 的刷新入口；「打开哪个对话框、保存后刷新什么、
+提示什么文案」集中在这里，避免主窗口积累一批 ``_on_xxx_settings`` 方法。
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Protocol
+
+from PySide6.QtWidgets import QMenu, QWidget
+
+from fx.ui.dialogs.cert_rule_settings_dialog import CertRuleSettingsDialog
+from fx.ui.dialogs.double_pdf_settings_dialog import DoublePdfSettingsDialog
+from fx.ui.dialogs.excel_goal_seek_settings_dialog import ExcelGoalSeekSettingsDialog
+from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
+from fx.ui.dialogs.navigation_panel_settings_dialog import NavigationPanelSettingsDialog
+from fx.ui.dialogs.preferences_dialog import PreferencesDialog
+from fx.ui.dialogs.system_name_settings_dialog import SystemNameSettingsDialog
+from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
+from fx.ui.dialogs.validity_period_settings_dialog import ValidityPeriodSettingsDialog
+
+if TYPE_CHECKING:
+    from fx.ui.components.status_bar import AppStatusBar
+
+_SAVED_TIMEOUT_MS = 2500
+
+
+class SettingsActionHost(Protocol):
+    """设置流程需要的窗口能力。"""
+
+    def widget(self) -> QWidget:
+        """对话框父窗口。"""
+
+    @property
+    def status_bar(self) -> AppStatusBar:
+        """保存成功后的提示。"""
+
+    def apply_main_window_title(self) -> None:
+        """系统名称变更后刷新窗口标题与导航面板。"""
+
+    def refresh_navigation_panel_actions(self) -> None:
+        """导航面板设置变更后重建快捷卡片。"""
+
+    def refresh_all_spreadsheet_validity_highlights(self) -> None:
+        """有效期字符设置变更后重刷已打开的数据表底色。"""
+
+    def refresh_all_spreadsheet_goal_seek_ui(self) -> None:
+        """变量求解规则变更后重刷已打开数据表的求解入口。"""
+
+
+class SettingsActions:
+    """菜单里每一项设置动作的落点。"""
+
+    def __init__(self, host: SettingsActionHost) -> None:
+        self._host = host
+
+    def add_menu_items(self, menu: QMenu) -> None:
+        """把「设置」菜单项绑到本控制器的动作上。"""
+        menu.addAction("系统名称配置", self.open_system_name_settings)
+        menu.addAction("导航面板设置…", self.open_navigation_panel_settings)
+        menu.addSeparator()
+        menu.addAction("文件冲突设置…", self.open_file_conflict_settings)
+        menu.addAction("模板库设置", self.open_template_library)
+        menu.addAction("转换为双层 PDF 设置…", self.open_double_pdf_settings)
+        menu.addAction("有效期标识字符设置", self.open_validity_period_settings)
+        menu.addAction("证件有效期规则…", self.open_cert_rule_settings)
+        menu.addAction("Excel 变量求解规则…", self.open_excel_goal_seek_settings)
+        menu.addSeparator()
+        menu.addAction("导出文件设置…", self.open_preferences)
+
+    def open_system_name_settings(self) -> None:
+        """打开系统显示名称配置。"""
+        if SystemNameSettingsDialog(self._host.widget()).exec():
+            self._host.apply_main_window_title()
+            self._host.status_bar.show_info("已保存系统名称", _SAVED_TIMEOUT_MS)
+
+    def open_navigation_panel_settings(self) -> None:
+        if NavigationPanelSettingsDialog(self._host.widget()).exec():
+            self._host.refresh_navigation_panel_actions()
+            self._host.status_bar.show_info("已保存导航面板设置", _SAVED_TIMEOUT_MS)
+
+    def open_preferences(self) -> None:
+        """打开导出文件设置（本机另存为行为等）。"""
+        if PreferencesDialog(self._host.widget()).exec():
+            self._host.status_bar.show_info("已保存导出文件设置", _SAVED_TIMEOUT_MS)
+
+    def open_file_conflict_settings(self) -> None:
+        """打开单独的文件冲突策略设置。"""
+        if FileConflictSettingsDialog(self._host.widget()).exec():
+            self._host.status_bar.show_info("已保存文件冲突设置", _SAVED_TIMEOUT_MS)
+
+    def open_template_library(self) -> None:
+        """打开应用级模板库管理（增删改模板文件）。"""
+        TemplateLibraryDialog(self._host.widget()).exec()
+
+    def open_double_pdf_settings(self) -> None:
+        """打开转换为双层 PDF 参数设置。"""
+        if DoublePdfSettingsDialog(self._host.widget()).exec():
+            self._host.status_bar.show_info("已保存转换为双层 PDF 设置", _SAVED_TIMEOUT_MS)
+
+    def open_validity_period_settings(self) -> None:
+        """打开数据表「终止日期」整行底色相关全局设置。"""
+        if ValidityPeriodSettingsDialog(self._host.widget()).exec():
+            self._host.refresh_all_spreadsheet_validity_highlights()
+            self._host.status_bar.show_info("已保存数据表有效期行底色设置", _SAVED_TIMEOUT_MS)
+
+    def open_excel_goal_seek_settings(self) -> None:
+        """打开 Excel 单变量求解（Goal Seek）全局正则规则设置。"""
+        if ExcelGoalSeekSettingsDialog(self._host.widget()).exec():
+            self._host.refresh_all_spreadsheet_goal_seek_ui()
+            self._host.status_bar.show_info("已保存 Excel 变量求解规则", _SAVED_TIMEOUT_MS)
+
+    def open_cert_rule_settings(self) -> None:
+        """打开证件图片有效期扫描的全局规则设置。"""
+        if CertRuleSettingsDialog(self._host.widget()).exec():
+            self._host.status_bar.show_info("已保存证件有效期规则", _SAVED_TIMEOUT_MS)
+
+
+__all__ = ["SettingsActionHost", "SettingsActions"]

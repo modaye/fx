@@ -75,7 +75,7 @@ class FxAppSettings(BaseSettings):
         description="按文件夹名称精确匹配的隐藏列表。",
     )
     hidden_directory_patterns: Annotated[list[str], NoDecode] = Field(
-        default=["^001.*"],
+        default=["^隐.*"],
         description="按文件夹名称正则匹配的隐藏规则。",
     )
 

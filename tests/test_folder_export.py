@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fx.domain.dtos import NodeDTO
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.ui.document_action_providers import (
+from fx.ui.document_actions.folder_export import (
     collect_files_for_folder_export,
     folder_export_disk_label,
     normalize_folder_export_roots,

@@ -9,8 +9,10 @@ from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
 from fx.services.virtual_fs import VirtualFsService
+from fx.services.external_edit import ExternalEditCommit
+from fx.ui.external_edit_client import ExternalEditClient
+from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
-from fx.ui.system_open import open_local_default, write_temp_copy
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.widgets.pdf_viewer_panel import PdfViewerPanel
 from fx.ui.workers.pdf_preview_prepare_worker import PdfPreviewPrepareWorker
@@ -27,34 +29,34 @@ class PdfPreviewTab(QWidget):
         self,
         node_id: str,
         vfs: VirtualFsService,
-        parent: QWidget | None = None,
+        host: HostShell,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(None)
         self._node_id = node_id
         self._vfs = vfs
+        self._host = host
         self._local_path: Path | None = None
-        self._signals: AppSignals | None = getattr(parent, "signals", None) if parent else None
+        self._signals: AppSignals = host.signals
 
         node = self._vfs.get(self._node_id)
         self._display_name = node.name if node else f"{self._node_id}.pdf"
 
         self._pdf_prepare_worker: PdfPreviewPrepareWorker | None = None
         self._pdf_load_seq: int = 0
+        self._external_generation = 0
 
         self._setup_ui()
-
-    def _materialize(self) -> Path:
-        if self._local_path is not None:
-            return self._local_path
-        node = self._vfs.get(self._node_id)
-        name = node.name if node else "preview.pdf"
-        data = self._vfs.read_file_bytes(self._node_id)
-        self._local_path = write_temp_copy(name, data, prefix="fx_pdf_")
-        return self._local_path
+        self._external_edit_client = ExternalEditClient(
+            host.external_edits,
+            self._node_id,
+            self.apply_external_commit,
+            self,
+            signals=self._signals,
+            reload_from_vfs=self.reload_from_vfs,
+        )
 
     def _emit_status(self, msg: str, timeout_ms: int = 4000) -> None:
-        if self._signals is not None:
-            self._signals.status_message.emit(msg, timeout_ms)
+        self._signals.status_message.emit(msg, timeout_ms)
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -79,13 +81,14 @@ class PdfPreviewTab(QWidget):
 
         QTimer.singleShot(0, self._begin_pdf_prepare)
 
-    def _begin_pdf_prepare(self) -> None:
-        try:
-            data = self._vfs.read_file_bytes(self._node_id)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "打开失败", f"无法读取 PDF 文件:\n{exc}")
-            self._stack.setCurrentWidget(self._viewer)
-            return
+    def _begin_pdf_prepare(self, data: bytes | None = None) -> None:
+        if data is None:
+            try:
+                data = self._vfs.read_file_bytes(self._node_id)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "打开失败", f"无法读取 PDF 文件:\n{exc}")
+                self._stack.setCurrentWidget(self._viewer)
+                return
 
         self._pdf_load_seq += 1
         seq = self._pdf_load_seq
@@ -93,7 +96,7 @@ class PdfPreviewTab(QWidget):
         self._pdf_prepare_worker = w
         w.finished_ok.connect(lambda path, s=seq: self._on_pdf_temp_ready(path, s))
         w.failed.connect(lambda msg, s=seq: self._on_pdf_prepare_failed(msg, s))
-        w.finished.connect(self._on_pdf_prepare_worker_finished)
+        w.finished.connect(lambda worker=w: self._on_pdf_prepare_worker_finished(worker))
         w.start()
 
     def _on_pdf_temp_ready(self, path_str: str, seq: int) -> None:
@@ -137,18 +140,35 @@ class PdfPreviewTab(QWidget):
         QMessageBox.warning(self, "打开失败", f"无法准备 PDF 临时文件:\n{message}")
         self._stack.setCurrentWidget(self._viewer)
 
-    def _on_pdf_prepare_worker_finished(self) -> None:
+    def _on_pdf_prepare_worker_finished(self, worker: PdfPreviewPrepareWorker) -> None:
+        if worker is not self._pdf_prepare_worker:
+            return
         self._pdf_prepare_worker = None
+
+    def apply_external_commit(self, commit: ExternalEditCommit) -> None:
+        """用已提交的外部保存刷新 PDF。代次更旧的结果直接忽略。"""
+        if commit.generation < self._external_generation:
+            return
+        self._external_generation = commit.generation
+        self._show_pdf_bytes(
+            commit.data,
+            source_path=self._host.find_external_temp_path_for_node(self._node_id),
+        )
 
     def reload_from_vfs(self, *, source_path: Path | None = None) -> None:
         """VFS 已同步后，更新临时 PDF 并重新载入视图。"""
-        self._stack.setCurrentWidget(self._busy_panel)
         try:
             data = self._vfs.read_file_bytes(self._node_id)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "刷新失败", f"无法读取工作区文件:\n{exc}")
             self._stack.setCurrentWidget(self._viewer)
             return
+        if source_path is None:
+            source_path = self._host.find_external_temp_path_for_node(self._node_id)
+        self._show_pdf_bytes(data, source_path=source_path)
+
+    def _show_pdf_bytes(self, data: bytes, *, source_path: Path | None) -> None:
+        self._stack.setCurrentWidget(self._busy_panel)
         if self._local_path is not None and self._local_path.exists():
             try:
                 same_source = source_path is not None and self._local_path.resolve() == source_path.resolve()
@@ -165,31 +185,20 @@ class PdfPreviewTab(QWidget):
             self._emit_status("已从外部编辑更新 PDF", 3500)
             return
         self._local_path = None
-        self._begin_pdf_prepare()
+        self._begin_pdf_prepare(data)
 
     def _open_in_default_app(self) -> None:
-        try:
-            path = self._materialize()
-            open_local_default(path)
-            reg = getattr(self.window(), "register_external_temp_open", None)
-            if callable(reg):
-                reg(self._node_id, path)
-            self._emit_status(f"已在系统默认应用中打开: {self._display_name}")
-        except OSError as exc:
-            QMessageBox.warning(
-                self,
-                "打开失败",
-                f"无法调用系统默认应用打开文件:\n{exc}",
-            )
+        # 统一走宿主的临时副本复用逻辑，避免同一节点落出多份临时文件
+        self._host.open_node_with_system_default(
+            self._node_id, filename=self._display_name, prefix="fx_pdf_"
+        )
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._pdf_load_seq += 1
         if self._pdf_prepare_worker is not None and self._pdf_prepare_worker.isRunning():
             self._pdf_prepare_worker.wait(120_000)
         if self._local_path is not None:
-            unreg = getattr(self.window(), "unregister_external_temp_path", None)
-            if callable(unreg):
-                unreg(self._local_path)
+            self._host.unregister_external_temp_path(self._local_path)
             if self._local_path.exists():
                 try:
                     self._local_path.unlink()

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
-from copy import deepcopy
 from typing import Any
 
 import pandas as pd
@@ -27,6 +26,28 @@ from fx.ui.user_preferences import (
 )
 
 
+_ZEBRA_BACKGROUND = QColor("#FAFAFA")
+_STALE_FORMULA_BACKGROUND = QColor("#FFF4CC")
+
+
+def _sparse_formula_grid(
+    formula_grid: list[list[str | None]] | None,
+    nrows: int,
+    ncols: int,
+) -> dict[tuple[int, int], str]:
+    """只留下有公式文本的坐标。未提供网格，或形状对不上时，返回空映射。"""
+    if formula_grid is None or len(formula_grid) != nrows:
+        return {}
+    found: dict[tuple[int, int], str] = {}
+    for row_index, row in enumerate(formula_grid):
+        if len(row) != ncols:
+            return {}
+        for col_index, cell in enumerate(row):
+            if cell:
+                found[(row_index, col_index)] = str(cell)
+    return found
+
+
 class DataFrameTableModel(QAbstractTableModel):
     """
     表格视图的数据源：支持按列编辑权限、行勾选状态与脏标记。
@@ -46,8 +67,8 @@ class DataFrameTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._read_only = read_only
         self._df = df if df is not None else pd.DataFrame()
-        r, c = len(self._df), len(self._df.columns)
-        self._formula: list[list[str | None]] = [[None for _ in range(c)] for _ in range(r)]
+        # 只记录真正含公式的格子。预览加载不带公式，不再按行×列铺一张空表。
+        self._formula: dict[tuple[int, int], str] = {}
         self._editable_columns = editable_columns or set()
         self._dirty = False
         self._dirty_cells: set[tuple[int, int]] = set()
@@ -112,33 +133,38 @@ class DataFrameTableModel(QAbstractTableModel):
         df: pd.DataFrame,
         *,
         formula_grid: list[list[str | None]] | None = None,
+        preserve_checked_rows: Iterable[int] | None = None,
     ) -> None:
         """
         设置表格数据。Excel 场景下 ``formula_grid`` 与 ``DataFrame`` 形状一致；
         非空项表示该格为公式（编辑时展示 ``=...``，展示仍优先显示 ``DataFrame`` 中的缓存值，直至重算）。
+
+        ``preserve_checked_rows`` 给出仍应保持勾选的行号。未传入时清空勾选。
+        超出新表范围的行号会被丢掉。
         """
         self.beginResetModel()
         self._df = df
         nrows, ncols = len(df), len(df.columns)
-        if (
-            formula_grid is not None
-            and len(formula_grid) == nrows
-            and all(len(row) == ncols for row in formula_grid)
-        ):
-            self._formula = deepcopy(formula_grid)
-        else:
-            self._formula = [[None for _ in range(ncols)] for _ in range(nrows)]
+        self._formula = _sparse_formula_grid(formula_grid, nrows, ncols)
         self._dirty = False
         self._dirty_cells.clear()
         self._stale_formula_cells.clear()
-        self._checked_rows = set()
+        if preserve_checked_rows is None:
+            self._checked_rows = set()
+        else:
+            self._checked_rows = {int(row) for row in preserve_checked_rows if 0 <= int(row) < nrows}
         self._recompute_validity_row_backgrounds()
         self.endResetModel()
 
     @property
     def formula_grid(self) -> list[list[str | None]]:
         """与 ``dataframe`` 同形状的公式网格；非 ``None`` 表示该单元格为公式字符串。"""
-        return self._formula
+        rows, cols = len(self._df), len(self._df.columns)
+        grid: list[list[str | None]] = [[None for _ in range(cols)] for _ in range(rows)]
+        for (row, col), text in self._formula.items():
+            if 0 <= row < rows and 0 <= col < cols:
+                grid[row][col] = text
+        return grid
 
     def dirty_cells(self) -> list[tuple[int, int]]:
         """当前会话中被用户直接编辑过的单元格坐标（0-based 行列）。"""
@@ -156,11 +182,7 @@ class DataFrameTableModel(QAbstractTableModel):
 
         用于 Excel 保存后保留旧缓存展示值，但提醒用户该结果尚未重算。
         """
-        stale: set[tuple[int, int]] = set()
-        for row in range(len(self._formula)):
-            for col in range(len(self._formula[row])):
-                if self._formula[row][col]:
-                    stale.add((row, col))
+        stale = set(self._formula)
         if stale == self._stale_formula_cells:
             return
         changed = stale | self._stale_formula_cells
@@ -203,12 +225,15 @@ class DataFrameTableModel(QAbstractTableModel):
             return None
         row, col = index.row(), index.column()
         if role == Qt.ItemDataRole.EditRole:
-            f_text = self._formula[row][col]
+            f_text = self._formula.get((row, col))
             if f_text:
                 return str(f_text)
-        value = self._df.iloc[row, col]
 
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
+            # ``iat`` 只取一个标量。可见区域才会进来，不扫描整表。
+            value = self._df.iat[row, col]
+            if isinstance(value, str):
+                return value
             try:
                 if pd.isna(value):
                     return ""
@@ -222,7 +247,7 @@ class DataFrameTableModel(QAbstractTableModel):
 
         if role == Qt.ItemDataRole.ToolTipRole:
             tips: list[str] = []
-            f_text = self._formula[row][col]
+            f_text = self._formula.get((row, col))
             if f_text:
                 tips.append(f"公式: {f_text}")
             if (row, col) in self._stale_formula_cells:
@@ -238,9 +263,9 @@ class DataFrameTableModel(QAbstractTableModel):
             if exp is not None:
                 return exp
             if (row, col) in self._stale_formula_cells:
-                return QColor("#FFF4CC")
+                return _STALE_FORMULA_BACKGROUND
             if row % 2 == 1:
-                return QColor("#FAFAFA")
+                return _ZEBRA_BACKGROUND
             return None
 
         return None
@@ -263,10 +288,10 @@ class DataFrameTableModel(QAbstractTableModel):
 
         text = (str(value).strip() if value is not None else "")
         pos = (row, col)
-        had_formula_before = self._formula[row][col] is not None
+        had_formula_before = (row, col) in self._formula
 
         if text.startswith("="):
-            self._formula[row][col] = text
+            self._formula[pos] = text
             cur = self._df.iloc[row, col]
             should_fill_display = False
             if not had_formula_before:
@@ -294,7 +319,7 @@ class DataFrameTableModel(QAbstractTableModel):
             )
             return True
 
-        self._formula[row][col] = None
+        self._formula.pop(pos, None)
         self._stale_formula_cells.discard(pos)
         old_dtype = self._df[col_name].dtype
         coerced: Any = text

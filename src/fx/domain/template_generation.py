@@ -1,9 +1,10 @@
-"""Word 批量模板生成：与 py-tplx 对齐的列名约定与文件名规则。"""
+"""数据表批量生成：与 py-tplx 对齐的列名约定与文件名规则（Word / Excel 模板共用）。"""
 
 from __future__ import annotations
 
-import re
 from pathlib import PurePosixPath
+
+from fx.domain.windows_filename import ILLEGAL_FILENAME_CHARS, sanitize_windows_filename
 
 # 数据中指向 .docx 模板路径或文件名的列（任一路径命中即可）
 TEMPLATE_FILE_COLUMNS: tuple[str, ...] = ("模板文件", "模版文件")
@@ -23,9 +24,9 @@ BUCKET_OUTPUTS = "输出"
 # 未配置「保存文件名」列时的默认命名规则（tplx 同名）
 DEFAULT_OUTPUT_NAME_RULE = "{{行号}}_{{模板名}}"
 
-# 非法文件名字符（Windows / 通用）
-ILLEGAL_FILENAME_CHARS = r'[<>:"/\\|?*]'
-
+# 批量生成可作为模板的受支持后缀（domain 层独立声明，避免依赖 services 的格式枚举）。
+# 与 ``fx.services.template_engine.base.TemplateFormat`` 保持一致，新增格式时两处同步。
+_KNOWN_TEMPLATE_SUFFIXES: tuple[str, ...] = (".docx", ".xlsx")
 
 def pick_template_column(columns: list[str] | tuple[str, ...]) -> str | None:
     """返回数据表中表示模板路径/文件名的列（表头可与常量逐字匹配，忽略首尾空白）。"""
@@ -46,16 +47,20 @@ def pick_output_filename_column(columns: list[str] | tuple[str, ...]) -> str | N
 
 
 def sanitize_filename_segment(segment: str) -> str:
-    """单段路径分量：去除非法字符。"""
-    s = re.sub(ILLEGAL_FILENAME_CHARS, "_", segment.strip())
-    return s if s else "_"
+    """单段路径分量：去掉 Windows 不允许出现在文件名中的字符，并保留扩展名。"""
+    return sanitize_windows_filename(segment, fallback="_")
 
 
-def parse_output_relative_path(raw: str) -> tuple[list[str], str]:
+def parse_output_relative_path(
+    raw: str,
+    suffix: str = ".docx",
+) -> tuple[list[str], str]:
     """
     将单元格内容解析为（相对目录段, 文件名）。
 
     禁止盘符绝对路径；仅支持 POSIX 式相对路径。
+    ``suffix`` 为最终输出格式的后缀（默认 Word），未以该后缀结尾时自动补上；
+    若已带受支持的模板后缀（例如用户在 `` .xlsx`` 模板里写了 ``报告.xlsx``），则原样保留。
     """
     text = str(raw).strip()
     if not text:
@@ -70,9 +75,33 @@ def parse_output_relative_path(raw: str) -> tuple[list[str], str]:
         msg = "输出文件名不合法"
         raise ValueError(msg)
     *dirs, fname = parts
-    if not fname.lower().endswith(".docx"):
-        fname = f"{fname}.docx"
+    fname = align_output_suffix(fname, suffix)
     return list(dirs), fname
+
+
+def _normalize_suffix(suffix: str) -> str:
+    """把后缀规范成带前导点的小写形式；空值时回退到 Word 后缀。"""
+    text = str(suffix or "").strip().lower()
+    if not text:
+        return ".docx"
+    return text if text.startswith(".") else f".{text}"
+
+
+def align_output_suffix(fname: str, suffix: str) -> str:
+    """
+    让输出文件名以目标后缀结尾。
+
+    若用户写的后缀是另一种受支持的模板后缀（例如 Excel 模板里写了 ``报告.docx``），
+    直接替换成目标后缀，避免产出 ``报告.docx.xlsx`` 这类双后缀文件名。
+    """
+    wanted = _normalize_suffix(suffix)
+    lower = fname.lower()
+    if lower.endswith(wanted):
+        return fname
+    for other in (_normalize_suffix(s) for s in _KNOWN_TEMPLATE_SUFFIXES):
+        if other != wanted and lower.endswith(other):
+            return f"{fname[: -len(other)]}{wanted}"
+    return f"{fname}{wanted}"
 
 
 def image_column_candidates(columns: list[str] | tuple[str, ...]) -> list[str]:

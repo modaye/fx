@@ -13,12 +13,9 @@ from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.services.workspace_search_catalog import WorkspaceSearchCatalog
 from fx.ui.action_registry import ActionRegistry
 from fx.ui.file_icon_registry import FileIconRegistry
-from fx.ui.tabs.folder_browse_tab import (
-    FolderBrowseTab,
-    _format_local_datetime,
-    _human_size,
-    _type_label,
-)
+from fx.ui.host_shell import HostShell
+from fx.ui.node_display import format_local_datetime, human_size, type_label
+from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 
 
 class _WorkspaceSearchTableModel(QAbstractTableModel):
@@ -128,7 +125,7 @@ class _WorkspaceSearchTableModel(QAbstractTableModel):
         if column == 1:
             return (folder_label.lower(), name_lower)
         if column == 2:
-            return (_type_label(node).lower(), name_lower)
+            return (type_label(node).lower(), name_lower)
         if column == 3:
             size = node.size_bytes if node.is_file and node.size_bytes is not None else -1
             return (size, name_lower)
@@ -185,11 +182,11 @@ class _WorkspaceSearchTableModel(QAbstractTableModel):
             if col == 1:
                 return self._catalog.folder_labels.get(node.id, "")
             if col == 2:
-                return _type_label(node)
+                return type_label(node)
             if col == 3:
-                return _human_size(node.size_bytes) if node.is_file else ""
+                return human_size(node.size_bytes) if node.is_file else ""
             if col == 4:
-                return _format_local_datetime(node.updated_at)
+                return format_local_datetime(node.updated_at)
         if role == Qt.ItemDataRole.DecorationRole and col == 0:
             return self._icons.icon_for_node(
                 name=node.name,
@@ -229,7 +226,7 @@ class WorkspaceFilterTab(FolderBrowseTab):
         self,
         vfs: VirtualFsService,
         icons: FileIconRegistry,
-        host: QWidget,
+        host: HostShell,
         parent: QWidget | None = None,
         *,
         action_registry: ActionRegistry | None = None,
@@ -246,7 +243,7 @@ class WorkspaceFilterTab(FolderBrowseTab):
         )
         self.setObjectName("WorkspaceFilterTab")
         self._up_btn.hide()
-        self._crumb_scroll.hide()
+        self._crumbs.scroll.hide()
 
         self._search_model = _WorkspaceSearchTableModel(
             vfs,
@@ -315,9 +312,7 @@ class WorkspaceFilterTab(FolderBrowseTab):
             return
         if extended_select:
             return
-        opener = getattr(self._host, "open_tree_node", None)
-        if callable(opener):
-            opener(node.id)
+        self._host.open_tree_node(node.id)
 
 
 __all__ = ["WorkspaceFilterTab"]

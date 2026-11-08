@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QMenu, QWidget
 
 from fx.domain.dtos import NodeDTO
 from fx.services.virtual_fs import VirtualFsService
+from fx.ui.host_shell import HostShell
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +19,7 @@ class ActionContext:
     """注入到 ActionProvider 的只读上下文。"""
 
     vfs: VirtualFsService
-    host: QWidget
+    host: HostShell
     selected_nodes: Sequence[NodeDTO]
 
 

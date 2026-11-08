@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.services.excel.service import SpreadsheetService
 from fx.services.excel_metadata import EXCEL_VISIBLE_SHEETS_KEY, is_workbook_filename
-from fx.services.spreadsheet_service import SpreadsheetService
 from fx.services.virtual_fs import VirtualFsService
 from fx.ui.user_preferences import read_file_conflict_strategy
 

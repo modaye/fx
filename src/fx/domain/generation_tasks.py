@@ -11,7 +11,7 @@ class BatchGenerationTaskRecord:
     """
     单次「从数据表批量生成 Word」任务在任务中心中的一条记录。
 
-    与 :class:`~fx.services.batch_docx_generation.BatchDocxBatchResult` 在完成时关联。
+    与 :class:`~fx.services.batch_docx.service.BatchDocxBatchResult` 在完成时关联。
 
     ``row_details``：每项为 ``(数据表行号 0-based, 状态, 说明)``；UI 展示为 1-based 行号。
     「成功」行的说明在完成时由任务中心解析为**相对工作区根的完整虚拟路径**（``文件夹 / … / 文件名``），
@@ -39,7 +39,11 @@ class BatchGenerationTaskRecord:
     output_display_path: str = ""
     """相对工作区的展示路径（``名称 / 子文件夹 / 文件``）；无输出时为 ``—``。"""
     task_kind: str = "batch_generate"
-    """``batch_generate``：数据表批量生成 Word；``docx_integrity``：文件夹 Word 校验。"""
+    """
+    ``batch_generate``：数据表批量生成 Word；
+    ``docx_integrity``：文件夹 Word 校验；
+    ``template_marker_validate``：模板 Jinja 标记与数据列对齐校验。
+    """
 
 
 __all__ = ["BatchGenerationTaskRecord"]

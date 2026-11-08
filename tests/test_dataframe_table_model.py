@@ -15,8 +15,22 @@ def test_new_model_has_no_rows_checked_by_default() -> None:
 
 def test_set_dataframe_clears_checked_rows() -> None:
     model = DataFrameTableModel()
-    model.set_dataframe(pd.DataFrame([["a"]], columns=["c"]))
+    model.set_dataframe(pd.DataFrame([["a"], ["b"]], columns=["c"]))
+    model.setHeaderData(0, Qt.Orientation.Vertical, Qt.CheckState.Checked, Qt.ItemDataRole.CheckStateRole)
+    model.set_dataframe(pd.DataFrame([["a"], ["b"]], columns=["c"]))
     assert model.checked_count() == 0
+
+
+def test_set_dataframe_can_keep_checks_inside_new_table() -> None:
+    model = DataFrameTableModel()
+    model.set_dataframe(pd.DataFrame([["a"], ["b"], ["c"]], columns=["c"]))
+    model.setHeaderData(0, Qt.Orientation.Vertical, Qt.CheckState.Checked, Qt.ItemDataRole.CheckStateRole)
+    model.setHeaderData(2, Qt.Orientation.Vertical, Qt.CheckState.Checked, Qt.ItemDataRole.CheckStateRole)
+    model.set_dataframe(
+        pd.DataFrame([["a"], ["b"]], columns=["c"]),
+        preserve_checked_rows=model.checked_rows(),
+    )
+    assert model.checked_rows() == [0]
 
 
 def test_formula_edit_tracks_dirty_cell_and_stale_state() -> None:

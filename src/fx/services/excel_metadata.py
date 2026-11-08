@@ -22,6 +22,11 @@ def is_workbook_filename(name: str) -> bool:
     return any(lower.endswith(s) for s in _WORKBOOK_SUFFIXES)
 
 
+def is_workbook_extension(extension: str) -> bool:
+    """扩展名（含点、大小写不限）是否指向 Open XML 电子表格。"""
+    return extension.lower() in _WORKBOOK_SUFFIXES
+
+
 def is_workbook_node(node: NodeDTO) -> bool:
     """文件节点且扩展名像 Excel 工作簿。"""
     return node.is_file and is_workbook_filename(node.name)
@@ -67,8 +72,17 @@ def visible_sheet_names(node: NodeDTO, data: bytes) -> list[str]:
     return [n for n in all_names if n in chosen_set]
 
 
+def excel_import_file_extra(filename: str, sheet_names: list[str] | None) -> dict[str, list[str]] | None:
+    """把用户勾选的工作表写成节点 extra。不是工作簿，或没有选择时，返回 None。"""
+    if sheet_names is None or not is_workbook_filename(filename):
+        return None
+    return {EXCEL_VISIBLE_SHEETS_KEY: list(sheet_names)}
+
+
 __all__ = [
     "EXCEL_VISIBLE_SHEETS_KEY",
+    "excel_import_file_extra",
+    "is_workbook_extension",
     "is_workbook_filename",
     "is_workbook_node",
     "list_sheet_names_from_bytes",

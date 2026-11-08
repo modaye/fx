@@ -10,10 +10,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlmodel import Session, select
+from sqlmodel import select
 
 from fx.domain.dtos import WorkspaceSummaryDTO
-from fx.persistence.session import catalog_db_path, init_catalog_db, init_registry_db, registry_db_path
+from fx.persistence.session import (
+    catalog_db_path,
+    init_catalog_db,
+    init_registry_db,
+    registry_db_path,
+    registry_session,
+)
 from fx.persistence.tables import WorkspaceRow
 
 # 工作空间备份专用扩展名（内容仍为标准 ZIP，便于与任意 .zip 区分并强制校验元数据）。
@@ -23,6 +29,15 @@ WORKSPACE_ARCHIVE_FILE_FILTER = "FX 工作空间备份 (*.tplx);;ZIP 档案 (*.z
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _to_summary(row: WorkspaceRow) -> WorkspaceSummaryDTO:
+    return WorkspaceSummaryDTO(
+        id=row.id,
+        name=row.name,
+        root_path=row.root_path,
+        created_at=row.created_at,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,40 +69,53 @@ class WorkspaceRegistryService:
     def ensure_schema(self) -> None:
         init_registry_db(self._app_paths.app_data_dir)
 
-    def list_workspaces(self, session: Session) -> list[WorkspaceSummaryDTO]:
-        rows = list(session.scalars(select(WorkspaceRow).order_by(WorkspaceRow.created_at)))
-        return [
-            WorkspaceSummaryDTO(id=r.id, name=r.name, root_path=r.root_path, created_at=r.created_at)
-            for r in rows
-        ]
+    def list_workspaces(self) -> list[WorkspaceSummaryDTO]:
+        with registry_session(self._app_paths.app_data_dir) as session:
+            rows = list(session.scalars(select(WorkspaceRow).order_by(WorkspaceRow.created_at)))
+            return [_to_summary(r) for r in rows]
 
-    def create_workspace(self, session: Session, display_name: str) -> WorkspaceSummaryDTO:
+    def create_workspace(self, display_name: str) -> WorkspaceSummaryDTO:
         wid = str(uuid.uuid4())
         root = self._app_paths.app_data_dir / "workspaces" / wid
         root.mkdir(parents=True, exist_ok=True)
         (root / "data").mkdir(parents=True, exist_ok=True)
         init_catalog_db(root)
-        row = WorkspaceRow(id=wid, name=display_name, root_path=str(root.resolve()))
-        session.add(row)
-        session.commit()
-        session.refresh(row)
-        return WorkspaceSummaryDTO(id=row.id, name=row.name, root_path=row.root_path, created_at=row.created_at)
+        with registry_session(self._app_paths.app_data_dir) as session:
+            row = WorkspaceRow(id=wid, name=display_name, root_path=str(root.resolve()))
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return _to_summary(row)
 
-    def get(self, session: Session, workspace_id: str) -> WorkspaceSummaryDTO | None:
-        row = session.get(WorkspaceRow, workspace_id)
-        if row is None:
-            return None
-        return WorkspaceSummaryDTO(id=row.id, name=row.name, root_path=row.root_path, created_at=row.created_at)
+    def get(self, workspace_id: str) -> WorkspaceSummaryDTO | None:
+        with registry_session(self._app_paths.app_data_dir) as session:
+            row = session.get(WorkspaceRow, workspace_id)
+            return _to_summary(row) if row is not None else None
 
-    def delete_workspace_record(self, session: Session, workspace_id: str) -> Path | None:
+    def delete_workspace(self, workspace_id: str) -> Path | None:
         """删除注册表记录并返回磁盘根路径（由调用方负责删目录）。"""
-        row = session.get(WorkspaceRow, workspace_id)
-        if row is None:
-            return None
-        root = Path(row.root_path)
-        session.delete(row)
-        session.commit()
-        return root
+        with registry_session(self._app_paths.app_data_dir) as session:
+            row = session.get(WorkspaceRow, workspace_id)
+            if row is None:
+                return None
+            root = Path(row.root_path)
+            session.delete(row)
+            session.commit()
+            return root
+
+    def ensure_active_workspace(self, default_name: str) -> str:
+        """确保注册表可用并返回应打开的工作空间 id；无可用项时创建默认工作空间。"""
+        self.ensure_schema()
+        active = self.load_active_workspace_id()
+        items = self.list_workspaces()
+        if active and any(item.id == active for item in items):
+            return active
+        if items:
+            self.save_active_workspace_id(items[0].id)
+            return items[0].id
+        created = self.create_workspace(default_name)
+        self.save_active_workspace_id(created.id)
+        return created.id
 
     def save_active_workspace_id(self, workspace_id: str | None) -> None:
         self._app_paths.app_data_dir.mkdir(parents=True, exist_ok=True)
@@ -162,7 +190,7 @@ def export_workspace_to_zip(workspace_root: Path, archive_path: Path) -> None:
                 pass
 
 
-def import_workspace_from_zip(app_data_dir: Path, session: Session, zip_path: Path, display_name: str) -> WorkspaceSummaryDTO:
+def import_workspace_from_zip(app_data_dir: Path, zip_path: Path, display_name: str) -> WorkspaceSummaryDTO:
     """
     从 ZIP 归档（``.tplx`` 或 ``.zip``）导入为新工作空间：解压到新 uuid 目录并注册。
 
@@ -189,8 +217,9 @@ def import_workspace_from_zip(app_data_dir: Path, session: Session, zip_path: Pa
         dest = app_data_dir / "workspaces" / wid
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copytree(extracted, dest, dirs_exist_ok=True)
-        row = WorkspaceRow(id=wid, name=display_name, root_path=str(dest.resolve()))
-        session.add(row)
-        session.commit()
-        session.refresh(row)
-        return WorkspaceSummaryDTO(id=row.id, name=row.name, root_path=row.root_path, created_at=row.created_at)
+        with registry_session(app_data_dir) as session:
+            row = WorkspaceRow(id=wid, name=display_name, root_path=str(dest.resolve()))
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return _to_summary(row)

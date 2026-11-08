@@ -21,15 +21,24 @@ def _reset_settings_cache() -> None:
 
 
 class TestFxAppSettings:
-    def test_defaults_no_hiding(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def test_defaults_hide_only_the_shipped_pattern(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.chdir(tmp_path)
         monkeypatch.delenv("FX_DEBUG", raising=False)
         monkeypatch.delenv("FX_HIDDEN_FOLDERS", raising=False)
-        reload_app_settings()
+        monkeypatch.delenv("FX_HIDDEN_DIRECTORY_PATTERNS", raising=False)
         cfg = reload_app_settings()
         assert cfg.debug is False
         assert cfg.hidden_folders == []
-        assert cfg.hidden_directory_patterns == []
+        assert cfg.hidden_directory_patterns == ["^隐.*"]
+
+    def test_default_pattern_can_be_cleared_by_env(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("FX_HIDDEN_DIRECTORY_PATTERNS", "")
+        assert reload_app_settings().hidden_directory_patterns == []
 
     def test_load_from_config_toml(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.chdir(tmp_path)
