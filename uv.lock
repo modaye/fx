@@ -82,6 +82,40 @@ wheels = [
 ]
 
 [[package]]
+name = "cad-editor"
+version = "0.1.0"
+source = { path = "thirdparty/cad_editor-0.1.0-py3-none-any.whl" }
+dependencies = [
+    { name = "cadcore" },
+    { name = "numpy" },
+    { name = "pyside6" },
+]
+wheels = [
+    { filename = "cad_editor-0.1.0-py3-none-any.whl", hash = "sha256:60970c9321a719af096ac4a117b81cf7b63194415d8a27995910a2db9c974157" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cadcore" },
+    { name = "numpy", specifier = ">=2.0" },
+    { name = "pyside6", specifier = ">=6.9" },
+]
+
+[[package]]
+name = "cadcore"
+version = "0.1.0"
+source = { path = "thirdparty/cadcore-0.1.0-cp310-abi3-win_amd64.whl" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { filename = "cadcore-0.1.0-cp310-abi3-win_amd64.whl", hash = "sha256:a67d92ddfb5a35fc7e1f7f34fe652f197b8a16fe0626f56c11bfe0ca83324f09" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "numpy", specifier = ">=2.0" }]
+
+[[package]]
 name = "cobble"
 version = "0.1.4"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
@@ -206,6 +240,8 @@ name = "fx"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cad-editor" },
+    { name = "cadcore" },
     { name = "docx2pdf" },
     { name = "docxcompose" },
     { name = "docxtpl" },
@@ -242,6 +278,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cad-editor", path = "thirdparty/cad_editor-0.1.0-py3-none-any.whl" },
+    { name = "cadcore", path = "thirdparty/cadcore-0.1.0-cp310-abi3-win_amd64.whl" },
     { name = "docx2pdf", specifier = ">=0.1.8" },
     { name = "docxcompose", specifier = ">=1.4.0" },
     { name = "docxtpl", specifier = ">=0.20.2" },

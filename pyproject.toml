@@ -33,6 +33,8 @@ dependencies = [
     "python-dateutil>=2.9.0",
     "pywin32>=308; sys_platform == 'win32'",
     "pillow>=12.2.0",
+    "cadcore",
+    "cad-editor",
 ]
 
 [project.scripts]
@@ -67,3 +69,8 @@ members = [
 layer = { workspace = true }
 fx-license = { workspace = true }
 fx-certscan = { workspace = true }
+# cadcore 是 Rust 编译扩展（DWG 读写），不在 PyPI 上，随仓库放在 thirdparty/。
+# 必须用 wheel 而非源码目录：wheel 内带 86 个 SHX 工程字体，源码安装没有，
+# 缺字体会让工程图文字静默退回系统字体（方块字 vs 单线工程字，很难被发现）。
+cadcore = { path = "thirdparty/cadcore-0.1.0-cp310-abi3-win_amd64.whl" }
+cad-editor = { path = "thirdparty/cad_editor-0.1.0-py3-none-any.whl" }

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from loguru import logger
+
+from fx.services.cad import CAD_MIME_TYPES, CAD_SUFFIX_SET
+from fx.services.cad import is_available as cad_available
 from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
+from fx.ui.tabs.dwg_preview_tab import DwgPreviewTab
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
 from fx.ui.tabs.pdf_preview_tab import PdfPreviewTab
@@ -67,7 +72,6 @@ class SpreadsheetTabProvider(SpecialTabProvider):
     @property
     def priority(self) -> int:
         return 85
-
     def __init__(self) -> None:
         self._match = build_mime_extension_predicate(
             frozenset({".csv", ".parquet", ".json", ".xlsx", ".xlsm"}),
@@ -89,11 +93,45 @@ class SpreadsheetTabProvider(SpecialTabProvider):
         return SpreadsheetTab(ctx.node_id, ctx.vfs, ctx.host)
 
 
+class DwgPreviewTabProvider(SpecialTabProvider):
+    """
+    内置 DWG/DXF 预览与编辑（cad-editor 画布 + 浮动命令面板）。
+
+    依赖 ``cadcore``（Rust 扩展）。能力不可用时**不注册本 Provider**，
+    让双击图纸回落到系统默认程序，而不是打开一个空白页签。
+    """
+
+    @property
+    def priority(self) -> int:
+        return 88
+
+    def __init__(self) -> None:
+        self._match = build_mime_extension_predicate(
+            frozenset(CAD_SUFFIX_SET),
+            CAD_MIME_TYPES,
+        )
+
+    def applies_to(self, ctx: TabOpenContext) -> bool:
+        return self._match(ctx)
+
+    def create_tab(self, ctx: TabOpenContext) -> DwgPreviewTab:
+        return DwgPreviewTab(ctx.node_id, ctx.vfs, ctx.host)
+
+
 def build_default_special_tab_registry() -> SpecialTabRegistry:
-    """默认注册 PDF、Word、表格编辑预览；可继续 ``register`` 覆盖或扩展。"""
+    """
+    默认注册 PDF、Word、CAD、表格编辑预览；可继续 ``register`` 覆盖或扩展。
+
+    CAD 预览仅在 ``cadcore`` 可用时注册——缺少 Rust 扩展时双击图纸应走系统程序，
+    而不是打开空白页签。
+    """
     reg = SpecialTabRegistry()
     reg.register(PdfPreviewTabProvider())
     reg.register(DocxPreviewTabProvider())
+    if cad_available():
+        reg.register(DwgPreviewTabProvider())
+    else:
+        logger.debug("cadcore 不可用，跳过 DWG/DXF 预览页签注册")
     reg.register(SpreadsheetTabProvider())
     return reg
 
@@ -101,6 +139,8 @@ def build_default_special_tab_registry() -> SpecialTabRegistry:
 __all__ = [
     "DocxPreviewTab",
     "DocxPreviewTabProvider",
+    "DwgPreviewTab",
+    "DwgPreviewTabProvider",
     "FolderBrowseTab",
     "GenerationTaskCenterTab",
     "PdfPreviewTab",

@@ -88,6 +88,7 @@
 | PDF 内置预览 Tab（与 py-tplx 同款工具条：翻页、跳转、缩放、适合宽度/页、单/多页） | ✅ | `PdfPreviewTab` / QtPdf；`preview_toolbar_styles` |
 | DOCX HTML 预览（工具条 + 模板变量摘要；WebEngine 优先） | ✅ | `DocxHtmlPreview.extract_variables` + `DocxPreviewTab` |
 | 注册表扩展特殊 Tab | ✅ | `SpecialTabRegistry` |
+| **DWG/DXF 内置预览与编辑**（缩放、平移、拾取、32 个绘图/修改命令、撤销重做；编辑后可写回工作区） | ✅ | `DwgPreviewTab` + `DwgPreviewTabProvider`（优先级 88）；画布来自 `cad_editor`，DWG 读写来自 `cadcore`（Rust 扩展，随仓库 `thirdparty/`）；`cadcore` 不可用时自动跳过注册，回落系统程序 |
 | 无预览类型：写临时文件并系统默认打开 | ✅ | — |
 | CSV / Parquet / JSON / 整本 xlsx 内置表格 Tab | ✅ | `SpreadsheetTab` + `SpreadsheetTabProvider`（优先于系统打开） |
 | Excel（xlsx/xlsm）表 Tab：**展示**为 pandas 读入 + 剔除隐藏列后，用 `data_only=True` 再读 XML **公式缓存**合并进 DataFrame（与 `read_formula_grid` 行列对齐）；**编辑**时公式格显示 `=...`；**保存**走 `formula_grid` + openpyxl 写回；可选 **Excel 重算**（xlwings）；排查可用 loguru `[excel]` 日志 | ✅ | `excel_workbook_editor.py`、`DataFrameTableModel`、`spreadsheet_tab.py`、`spreadsheet_columns.py` |
