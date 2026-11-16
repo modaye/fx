@@ -88,7 +88,9 @@ class SpreadsheetTab(QWidget):
         )
         self._generation = SpreadsheetBatchGenerationController(
             self,
-            self._gen_btn,
+            self._generation_actions,
+            self._generation_actions_layout,
+            self._more_generation_btn,
             self._validate_tpl_btn,
         )
         self._columns = SpreadsheetColumnConfigController(self, self._table, self._model, self._proxy)
@@ -128,7 +130,9 @@ class SpreadsheetTab(QWidget):
         self._goal_seek_actions_layout = ui.goal_seek_actions_layout
         self._excel_open_btn = ui.excel_open_btn
         self._config_btn = ui.config_btn
-        self._gen_btn = ui.gen_btn
+        self._generation_actions = ui.generation_actions
+        self._generation_actions_layout = ui.generation_actions_layout
+        self._more_generation_btn = ui.more_generation_btn
         self._validate_tpl_btn = ui.validate_tpl_btn
         self._model = ui.model
         self._proxy = ui.proxy
@@ -248,6 +252,10 @@ class SpreadsheetTab(QWidget):
     def refresh_goal_seek_ui(self) -> None:
         """全局变量求解规则保存后，由主窗口调用以刷新工具栏求解按钮。"""
         self._goal_seek.refresh_current()
+
+    def refresh_generation_ui(self) -> None:
+        """全局生成文档规则保存后，由主窗口调用以刷新工具栏生成按钮。"""
+        self._generation.refresh_actions()
 
     def _load_file(self) -> None:
         try:

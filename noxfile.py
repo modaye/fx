@@ -84,6 +84,10 @@ PYINSTALLER_BASE_ARGS: tuple[str, ...] = (
     "win32com.client",
     "--hidden-import",
     "docx2pdf",
+    "--hidden-import",
+    "rapidocr",
+    "--collect-data",
+    "rapidocr",
 )
 
 

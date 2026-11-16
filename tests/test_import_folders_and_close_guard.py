@@ -70,18 +70,84 @@ def test_multi_selection_must_be_set_after_set_file_mode() -> None:
     assert calls == ["findChild:treeView", "findChild:listView"]
 
 
-def test_pick_local_folders_sets_multi_selection_after_file_mode() -> None:
+def test_qt_fallback_sets_multi_selection_after_file_mode() -> None:
     """装配顺序：``setFileMode`` 之后才开启多选，否则会被重置为单选。"""
     import inspect
 
     from fx.ui.dialogs import local_path_picker
 
-    source = inspect.getsource(local_path_picker.pick_local_folders)
+    source = inspect.getsource(local_path_picker._pick_folders_qt)
     assert source.index("setFileMode") < source.index("_enable_multi_selection"), (
         "多选必须在 setFileMode 之后开启，否则 QFileDialog 会重置为 SingleSelection"
     )
-    # 必须使用非原生对话框，否则 Qt 侧的选择模式设置全部被忽略
+    # 回退实现必须用非原生对话框，否则 Qt 侧的选择模式设置全部被忽略
     assert "DontUseNativeDialog" in source
+
+
+def test_pick_local_folders_prefers_native_picker() -> None:
+    """原生对话框优先；只有它返回 ``None``（不支持）时才回退到 Qt 实现。"""
+    import inspect
+
+    from fx.ui.dialogs import local_path_picker
+
+    source = inspect.getsource(local_path_picker.pick_local_folders)
+    assert source.index("_pick_folders_native") < source.index("_pick_folders_qt")
+    assert "NativeFolderPicker" in inspect.getsource(
+        local_path_picker._pick_folders_native
+    )
+
+
+def test_pick_local_folders_returns_native_result_without_fallback() -> None:
+    """原生成功时不应再打开第二个（Qt）对话框。"""
+    from fx.ui.dialogs import local_path_picker
+
+    calls: list[str] = []
+
+    def _fake_native(parent, title, start_dir):  # noqa: ANN001, ANN202
+        calls.append("native")
+        return [Path("C:/ws/a"), Path("C:/ws/b")]
+
+    def _fake_qt(parent, title, start_dir):  # noqa: ANN001, ANN202
+        calls.append("qt")
+        return []
+
+    original_native = local_path_picker._pick_folders_native
+    original_qt = local_path_picker._pick_folders_qt
+    local_path_picker._pick_folders_native = _fake_native
+    local_path_picker._pick_folders_qt = _fake_qt
+    try:
+        result = local_path_picker.pick_local_folders(None, "选择文件夹")
+    finally:
+        local_path_picker._pick_folders_native = original_native
+        local_path_picker._pick_folders_qt = original_qt
+
+    assert calls == ["native"]
+    assert result == [Path("C:/ws/a"), Path("C:/ws/b")]
+
+
+def test_pick_local_folders_falls_back_when_native_reports_unsupported() -> None:
+    """``None`` 表示原生不可用，此时必须回退，且取消时返回空列表。"""
+    from fx.ui.dialogs import local_path_picker
+
+    calls: list[str] = []
+
+    original_native = local_path_picker._pick_folders_native
+    original_qt = local_path_picker._pick_folders_qt
+    local_path_picker._pick_folders_native = lambda *a, **k: calls.append("native") or None
+
+    def _fake_qt(parent, title, start_dir):  # noqa: ANN001, ANN202
+        calls.append("qt")
+        return []
+
+    local_path_picker._pick_folders_qt = _fake_qt
+    try:
+        result = local_path_picker.pick_local_folders(None, "选择文件夹")
+    finally:
+        local_path_picker._pick_folders_native = original_native
+        local_path_picker._pick_folders_qt = original_qt
+
+    assert calls == ["native", "qt"]
+    assert result == []
 
 
 class _FakeIndex:

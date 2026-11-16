@@ -5,9 +5,11 @@
 
 1. 按 ``priority`` 降序匹配，先命中先得；
 2. ``PERMANENT`` 命中即短路 —— 该证件不看纸面日期（场景②「工程师」）；
-3. ``OFFSET_FROM_TODAY`` 覆盖纸面日期（场景④「基本养老保险」要求近三个月）；
-4. ``OFFSET_FROM_ISSUE`` 以签发日为基准加偏移（场景③「质量检查员」5 年）；
-5. 默认 ``EXTRACT_DATE`` 走日期抽取，多候选取**最近失效日**（场景⑤双重有效期）。
+3. ``RECENT_PAYMENTS`` 先看纸面有效期（验证码日期除外），再按规则上的
+   「缴费窗口」核对最近 N 个月（场景④「参保证明」）；
+4. ``OFFSET_FROM_TODAY`` 覆盖纸面日期（今天 + N 天，无缴费明细的材料适用）；
+5. ``OFFSET_FROM_ISSUE`` 以签发日为基准加偏移（场景③「质量检查员」5 年）；
+6. 默认 ``EXTRACT_DATE`` 走日期抽取，多候选取**最近失效日**（场景⑤双重有效期）。
 """
 
 from __future__ import annotations
@@ -25,15 +27,28 @@ from loguru import logger
 from fx_certscan.dates import (
     DateHit,
     extract_date_hits,
+    find_stated_expiry,
     has_long_term_marker,
     normalize_text,
     pick_expiry_candidate,
+)
+from fx_certscan.payments import (
+    DEFAULT_INCLUDE_CURRENT_MONTH,
+    DEFAULT_PAYMENT_BASE,
+    DEFAULT_REQUIRED_MONTHS,
+    PaymentBase,
+    PaymentWindow,
+    YearMonth,
+    check_recent_payments,
+    mentions_payment_section,
 )
 from fx_certscan.types import CertStatus, OcrLine, Verdict
 
 __all__ = [
     "DEFAULT_WARN_DAYS",
     "MatchMode",
+    "PaymentBase",
+    "PaymentWindow",
     "RuleSet",
     "Strategy",
     "ValidityRule",
@@ -76,6 +91,9 @@ class Strategy(str, Enum):
     OFFSET_FROM_ISSUE = "offset_from_issue"
     """签发日 + 偏移（年/天）。"""
 
+    RECENT_PAYMENTS = "recent_payments"
+    """核对缴费月份是否覆盖最近 N 个月（社保参保证明类材料）。"""
+
     OFFSET_FROM_TODAY = "offset_from_today"
     """今天 + 偏移（天），忽略证件上的日期。"""
 
@@ -90,6 +108,27 @@ class ValidityRule:
     strategy: Strategy = Strategy.EXTRACT_DATE
     offset_years: int = 0
     offset_days: int = 0
+    required_months: int = DEFAULT_REQUIRED_MONTHS
+    """``RECENT_PAYMENTS`` 策略要求覆盖的月数（默认 3 个月）。"""
+
+    payment_base: PaymentBase = DEFAULT_PAYMENT_BASE
+    """``RECENT_PAYMENTS`` 的基准月：扫描当天，或证明上的打印/开具月。"""
+
+    include_current_month: bool = DEFAULT_INCLUDE_CURRENT_MONTH
+    """
+    是否把基准月当月算进「近 N 个月」窗口，默认**不包含**。
+
+    当月社保通常尚未入账，把当月算进去会把正常证明误判成缺缴。
+    """
+
+    payment_window: PaymentWindow | None = None
+    """
+    兼容旧的「四选一」写法（旧规则文件与旧调用方）。
+
+    给出时覆盖 :attr:`payment_base` 与 :attr:`include_current_month`；
+    新代码请直接用那两个字段表达，两个轴各自可读、可测。
+    """
+
     warn_days: int | None = None
     """该规则下「即将过期」的提前天数；``None`` 表示用全局默认。"""
 
@@ -97,6 +136,19 @@ class ValidityRule:
     enabled: bool = True
     note: str = ""
     """给用户看的说明，例如「仅用于长期有效证件」。"""
+
+    def __post_init__(self) -> None:
+        # 旧口径优先：旧配置文件与旧调用方只认识 payment_window。
+        window = self.payment_window
+        if window is not None:
+            base, include_current = window.to_parts()
+            object.__setattr__(self, "payment_base", base)
+            object.__setattr__(self, "include_current_month", include_current)
+
+    @property
+    def effective_window(self) -> PaymentWindow:
+        """由两个轴还原出的旧口径，便于写回兼容字段与旧版读取。"""
+        return PaymentWindow.from_parts(self.payment_base, self.include_current_month)
 
     def matches(self, text: str) -> bool:
         """该规则的文本条件是否命中 ``text``（应为已归一化文本）。"""
@@ -122,6 +174,12 @@ class ValidityRule:
         return needle in text
 
     def to_dict(self) -> dict[str, Any]:
+        """
+        序列化为 JSON 友好的字典。
+
+        同时写「两个轴」的新字段与旧的 ``payment_window``：新版本读新字段，
+        旧版本仍能按原口径还原，不会因为升级配置而改变判定。
+        """
         return {
             "name": self.name,
             "match_substring": self.match_substring,
@@ -129,6 +187,10 @@ class ValidityRule:
             "strategy": self.strategy.value,
             "offset_years": self.offset_years,
             "offset_days": self.offset_days,
+            "required_months": self.required_months,
+            "payment_base": self.payment_base.value,
+            "include_current_month": self.include_current_month,
+            "payment_window": self.effective_window.value,
             "warn_days": self.warn_days,
             "priority": self.priority,
             "enabled": self.enabled,
@@ -137,7 +199,24 @@ class ValidityRule:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ValidityRule:
-        """从字典构造；无法识别的枚举值退回默认，避免一条坏规则拖垮整套配置。"""
+        """
+        从字典构造；无法识别的枚举值退回默认，避免一条坏规则拖垮整套配置。
+
+        读取顺序：新字段 ``payment_base`` / ``include_current_month`` 优先；
+        只有旧配置才回落 ``payment_window``，且**按旧值原样还原**，
+        不擅自把用户原先的「含当月」改成默认的「不含当月」。
+        """
+        window = _optional_enum(PaymentWindow, raw.get("payment_window"))
+        has_new_fields = "payment_base" in raw or "include_current_month" in raw
+        if window is not None and not has_new_fields:
+            base, include_current = window.to_parts()
+        else:
+            base = _coerce_enum(
+                PaymentBase, raw.get("payment_base"), DEFAULT_PAYMENT_BASE
+            )
+            include_current = _coerce_bool(
+                raw.get("include_current_month"), DEFAULT_INCLUDE_CURRENT_MONTH
+            )
         return cls(
             name=str(raw.get("name", "")).strip() or "未命名规则",
             match_substring=str(raw.get("match_substring", "")),
@@ -145,6 +224,12 @@ class ValidityRule:
             strategy=_coerce_enum(Strategy, raw.get("strategy"), Strategy.EXTRACT_DATE),
             offset_years=int(raw.get("offset_years", 0) or 0),
             offset_days=int(raw.get("offset_days", 0) or 0),
+            required_months=int(
+                raw.get("required_months", DEFAULT_REQUIRED_MONTHS)
+                or DEFAULT_REQUIRED_MONTHS
+            ),
+            payment_base=base,
+            include_current_month=include_current,
             warn_days=_optional_int(raw.get("warn_days")),
             priority=int(raw.get("priority", 0) or 0),
             enabled=bool(raw.get("enabled", True)),
@@ -157,6 +242,31 @@ def _coerce_enum(enum_cls: type[Enum], value: Any, default: Any) -> Any:
         return enum_cls(str(value))
     except (ValueError, TypeError):
         return default
+
+
+def _optional_enum(enum_cls: type[Enum], value: Any) -> Any | None:
+    """把配置值转成枚举；缺失或非法时返回 ``None``（交给调用方决定默认）。"""
+    if value is None or value == "":
+        return None
+    try:
+        return enum_cls(str(value))
+    except (ValueError, TypeError):
+        return None
+
+
+def _coerce_bool(value: Any, default: bool) -> bool:
+    """配置里的布尔：兼容 JSON 布尔与旧配置可能出现的字符串。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "是", "包含"):
+        return True
+    if text in ("0", "false", "no", "off", "否", "不包含"):
+        return False
+    return default
+
 
 
 def _optional_int(value: Any) -> int | None:
@@ -260,13 +370,22 @@ def default_rules() -> RuleSet:
                 note="示例：无有效期字样，按发证日期推算 5 年。",
             ),
             ValidityRule(
-                name="基本养老保险（近 3 个月）",
-                match_substring="基本养老保险",
-                strategy=Strategy.OFFSET_FROM_TODAY,
-                offset_days=90,
+                name="参保证明（近 3 个月缴费）",
+                match_substring=(
+                    "参保证明|社会保险|参保缴费|养老保险|医疗保险|缴费记录|参保记录"
+                ),
+                match_mode=MatchMode.ANY_OF,
+                strategy=Strategy.RECENT_PAYMENTS,
+                required_months=3,
+                payment_base=PaymentBase.TODAY,
+                include_current_month=False,
                 warn_days=15,
-                priority=95,
-                note="示例：忽略纸面有效期，要求为近 3 个月内开具。",
+                priority=110,
+                note=(
+                    "默认以扫描当天所在月为基准、不包含当月，核对近 3 个月缴费。"
+                    "纸面「本证明有效期」已过则直接判过期；验证码上的日期不算。"
+                    "确实需要覆盖到本月时，把「包含本月」勾上。"
+                ),
             ),
         ],
     )
@@ -283,22 +402,28 @@ def evaluate(
     *,
     today: date | None = None,
     extra_text: str = "",
+    structured_months: Sequence[YearMonth] | None = None,
+    image_texts: Sequence[str] | None = None,
 ) -> Verdict:
     """
-    对一张图片的 OCR 结果求值。
+    对一份材料的识别结果求值。材料可以是一张图片，也可以是合并后的 Word。
 
     Args:
-        lines: OCR 行（含坐标）。
+        lines: OCR 行或正文行（含坐标；纯文本行坐标可为 0）。
         rule_set: 规则集合。
         today: 用于计算的「今天」，默认取系统日期；测试可注入。
         extra_text: 额外参与匹配的文本（如文件名），可为空。
+        structured_months: Word 表格「缴费月份」列中已经抽好的月份。
+        image_texts: 图片 OCR 原文。与全文分开传入，缴费月份才能标出来源。
 
     Returns:
         包含状态、到期日、剩余天数与判定依据的 :class:`Verdict`。
     """
     reference = today or date.today()
     flat = "".join(line.text for line in lines)
-    match_text = normalize_text(flat + "\n" + extra_text)
+    # 匹配用「换行分隔」的文本：OCR 行拼接若不留分隔，跨行数字会粘连
+    # （如金额 1835.04 与月份 202609 拼成 1835.04202609），导致月份/日期漏读。
+    match_text = normalize_text("\n".join(line.text for line in lines) + "\n" + extra_text)
 
     if not match_text.strip():
         return Verdict(
@@ -310,7 +435,15 @@ def evaluate(
     hits, has_long_term = extract_date_hits(lines, flat_text=flat)
 
     if rule is not None:
-        verdict = _apply_rule(rule, hits, has_long_term, reference)
+        verdict = _apply_rule(
+            rule,
+            hits,
+            has_long_term,
+            reference,
+            match_text,
+            structured_months=structured_months,
+            image_texts=image_texts,
+        )
         if verdict is not None:
             return verdict
 
@@ -322,6 +455,10 @@ def _apply_rule(
     hits: Sequence[DateHit],
     has_long_term: bool,
     today: date,
+    match_text: str = "",
+    *,
+    structured_months: Sequence[YearMonth] | None = None,
+    image_texts: Sequence[str] | None = None,
 ) -> Verdict | None:
     """按规则策略计算结论；无法得出时返回 ``None`` 交给默认流程。"""
     if rule.strategy is Strategy.PERMANENT:
@@ -329,6 +466,15 @@ def _apply_rule(
             status=CertStatus.PERMANENT,
             reason=f"命中规则「{rule.name}」：该证件长期有效，不参与过期判断。",
             rule_name=rule.name,
+        )
+
+    if rule.strategy is Strategy.RECENT_PAYMENTS:
+        return _evaluate_recent_payments(
+            rule,
+            match_text,
+            today,
+            structured_months=structured_months,
+            image_texts=image_texts,
         )
 
     if rule.strategy is Strategy.OFFSET_FROM_TODAY:
@@ -369,6 +515,99 @@ def _apply_rule(
 
     # EXTRACT_DATE：交给通用的日期流程，但记住规则名
     return None
+
+
+def _format_months(months: Sequence[YearMonth]) -> str:
+    """``2026-09、2026-10``。空序列记为「无」，方便直接写进报告。"""
+    return "、".join(str(month) for month in months) if months else "无"
+
+
+def _evaluate_recent_payments(
+    rule: ValidityRule,
+    match_text: str,
+    today: date,
+    *,
+    structured_months: Sequence[YearMonth] | None = None,
+    image_texts: Sequence[str] | None = None,
+) -> Verdict:
+    """
+    核对参保证明：纸面有效期优先，其次按规则上的缴费窗口核对月份。
+
+    判定顺序：
+    - 纸面「本证明有效期 / 有效期至」早于今天 → ``EXPIRED``。验证码日期不算；
+    - 窗口内缺任何一个月 → ``NOT_QUALIFIED``；
+    - 完全读不出缴费月份 → ``NEEDS_REVIEW``，不能把识别失败写成缺缴；
+    - 有效期未过（或没有纸面有效期）且月份覆盖 → ``VALID``。
+
+    窗口由 :attr:`ValidityRule.payment_base`（今天 / 打印月）与
+    :attr:`ValidityRule.include_current_month`（是否含当月）两个轴决定。
+    没有纸面有效期时不虚构到期日。
+    """
+    stated = find_stated_expiry(match_text)
+    if stated is not None and stated < today:
+        days_left = (stated - today).days
+        return Verdict(
+            status=CertStatus.EXPIRED,
+            expires_on=stated,
+            days_left=days_left,
+            reason=(
+                f"命中规则「{rule.name}」：纸面有效期已过（{stated.isoformat()}）。"
+            ),
+            rule_name=rule.name,
+            source_text=stated.isoformat(),
+        )
+
+    coverage = check_recent_payments(
+        match_text,
+        today=today,
+        required_months=rule.required_months,
+        base=rule.payment_base,
+        include_current=rule.include_current_month,
+        structured_months=structured_months,
+        image_texts=image_texts,
+    )
+    stated_note = f"纸面有效期至 {stated.isoformat()}。" if stated is not None else ""
+    expires_on = stated
+    days_left = (stated - today).days if stated is not None else None
+
+    if coverage is None:
+        hint = "未在文本中找到缴费月份（如 202609 形式）。"
+        if mentions_payment_section(match_text):
+            hint = "识别到「缴费月份」表头，但未能读出具体月份，请人工核对。"
+        return Verdict(
+            status=CertStatus.NEEDS_REVIEW,
+            expires_on=expires_on,
+            days_left=days_left,
+            reason=f"命中规则「{rule.name}」：{stated_note}{hint}",
+            rule_name=rule.name,
+            covered_months="无",
+            months_source="未识别",
+        )
+
+    if coverage.satisfied:
+        return Verdict(
+            status=CertStatus.VALID,
+            expires_on=expires_on,
+            days_left=days_left,
+            reason=f"命中规则「{rule.name}」：{stated_note}{coverage.describe()}",
+            rule_name=rule.name,
+            source_text="、".join(month.code for month in coverage.required),
+            covered_months=_format_months(coverage.found),
+            missing_months="无",
+            months_source=coverage.source,
+        )
+
+    return Verdict(
+        status=CertStatus.NOT_QUALIFIED,
+        expires_on=expires_on,
+        days_left=days_left,
+        reason=f"命中规则「{rule.name}」：{stated_note}{coverage.describe()}",
+        rule_name=rule.name,
+        source_text="、".join(month.code for month in coverage.missing),
+        covered_months=_format_months(coverage.found),
+        missing_months=_format_months(coverage.missing),
+        months_source=coverage.source,
+    )
 
 
 def _pick_issue_date(hits: Sequence[DateHit]) -> date | None:

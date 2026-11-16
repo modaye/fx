@@ -51,6 +51,9 @@ class _FakeHost:
     def refresh_all_spreadsheet_goal_seek_ui(self) -> None:
         self.calls.append("goal_seek")
 
+    def refresh_all_spreadsheet_generation_ui(self) -> None:
+        self.calls.append("generation")
+
 
 class _FakeDialog:
     """替换真实对话框：``exec`` 返回预设结果并记录是否被打开。"""
@@ -95,6 +98,14 @@ def test_open_excel_goal_seek_settings_refreshes_tables(monkeypatch: pytest.Monk
     host = _FakeHost()
     SettingsActions(host).open_excel_goal_seek_settings()
     assert host.calls == ["goal_seek"]
+
+
+def test_open_document_generation_settings_refreshes_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    _dialog_stub(monkeypatch, "DocumentGenerationSettingsDialog", accepted=True)
+    host = _FakeHost()
+    SettingsActions(host).open_document_generation_settings()
+    assert host.calls == ["generation"]
+    assert host.status_bar.messages == ["已保存生成文档规则"]
 
 
 def test_open_template_library_never_shows_saved_hint(monkeypatch: pytest.MonkeyPatch) -> None:

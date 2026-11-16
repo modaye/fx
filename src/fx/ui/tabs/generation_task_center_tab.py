@@ -314,7 +314,7 @@ class GenerationTaskCenterTab(QWidget):
             self._detail_caption.setText("模板标记校验（与数据表行号一致，从 1 起计）：")
             self._detail_table.setHorizontalHeaderLabels(["数据行", "状态", "说明"])
         elif is_cert:
-            self._detail_caption.setText("过期与临期证件（含判定依据）：")
+            self._detail_caption.setText("需处理的证件（含判定依据）：")
             self._detail_table.setHorizontalHeaderLabels(["序号", "状态", "文件与依据"])
         else:
             self._detail_caption.setText("逐行结果（与数据表行号一致，从 1 起计）：")
@@ -346,7 +346,7 @@ class GenerationTaskCenterTab(QWidget):
             elif is_marker:
                 bad = status not in {"通过"}
             elif is_cert:
-                bad = status in {"已过期", "即将过期"}
+                bad = status in {"已过期", "即将过期", "不合格", "待核对"}
             else:
                 bad = status not in {"成功", "跳过"}
             self._detail_table.setItem(i, 0, ditem(str(row_index0 + 1), bad=bad))

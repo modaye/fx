@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 from openpyxl import load_workbook
 
-from fx_certscan.report import REPORT_NAME_TEMPLATE, default_report_path, write_report
+from fx_certscan.report import (
+    REPORT_NAME_TEMPLATE,
+    RESULT_FOLDER_NAME,
+    default_report_path,
+    write_report,
+)
+from fx_certscan.sheet_style import CONTENT_ROW_HEIGHT
 from fx_certscan.types import CertStatus, ImageScanResult, ScanSummary, Verdict
 
 
@@ -30,13 +36,13 @@ def make_result(name: str, status: CertStatus, **kwargs) -> ImageScanResult:  # 
 
 
 def test_default_report_path_is_sibling_with_timestamp(tmp_path: Path) -> None:
-    """报告放在扫描目录的同级，文件名带时间戳。"""
+    """报告放在扫描目录同级的「证件扫描结果」里，文件名带时间戳。"""
     folder = tmp_path / "证件照片"
     folder.mkdir()
 
     path = default_report_path(folder, now=datetime(2026, 11, 7, 22, 30, 15))
 
-    assert path.parent == folder.parent
+    assert path.parent == folder.parent / RESULT_FOLDER_NAME
     assert path.name == REPORT_NAME_TEMPLATE.format(folder="证件照片", stamp="20261107_223015")
     assert path.suffix == ".xlsx"
 
@@ -53,7 +59,7 @@ def test_default_report_path_avoids_overwrite(tmp_path: Path) -> None:
 
 
 def test_write_report_creates_file_with_headers(tmp_path: Path) -> None:
-    """报告含表头、数据行与汇总行。"""
+    """报告含表头和数据行，不含底部汇总文字。"""
     summary = ScanSummary(
         results=[
             make_result("过期.png", CertStatus.EXPIRED, expires_on=date(2025, 1, 1), days_left=-30),
@@ -70,12 +76,16 @@ def test_write_report_creates_file_with_headers(tmp_path: Path) -> None:
     workbook = load_workbook(out)
     sheet = workbook["有效期扫描"]
     assert sheet["A1"].value == "序号"
-    assert sheet["B1"].value == "文件名"
-    assert sheet["C1"].value == "状态"
-    assert sheet["B2"].value == "过期.png"
-    assert sheet["C2"].value == "已过期"
-    assert sheet["D2"].value == "2025-01-01"
-    assert sheet["B3"].value == "有效.png"
+    assert sheet["B1"].value == "工作区内路径"
+    assert sheet["C1"].value == "来源"
+    assert sheet["D1"].value == "状态"
+    assert sheet["L1"].value == "OCR 摘要"
+    assert sheet["M1"].value is None
+    assert sheet["B2"].value == "D:/证件/过期.png"
+    assert sheet["C2"].value == "图片文件"
+    assert sheet["D2"].value == "已过期"
+    assert sheet["E2"].value == "2025-01-01"
+    assert sheet["B3"].value == "D:/证件/有效.png"
     workbook.close()
 
 
@@ -101,40 +111,18 @@ def test_write_report_colors_by_status(tmp_path: Path) -> None:
     workbook.close()
 
 
-def test_write_report_includes_summary_row(tmp_path: Path) -> None:
-    """底部汇总行统计各状态数量。"""
+def test_write_report_has_no_summary_text(tmp_path: Path) -> None:
+    """结果表只保留数据行，不在末尾写「扫描合计」之类的总结。"""
     summary = ScanSummary(
         results=[
             make_result("a.png", CertStatus.EXPIRED, days_left=-1),
             make_result("b.png", CertStatus.URGENT, days_left=5),
             make_result("c.png", CertStatus.PERMANENT),
-        ]
+        ],
+        cancelled=True,
+        duplicate_skipped=2,
     )
     out = tmp_path / "summary.xlsx"
-    write_report(summary, out)
-
-    workbook = load_workbook(out)
-    sheet = workbook["有效期扫描"]
-    texts = [
-        str(cell.value)
-        for row in sheet.iter_rows(min_col=1, max_col=1)
-        for cell in row
-        if cell.value and "扫描合计" in str(cell.value)
-    ]
-
-    assert texts
-    summary_text = texts[0]
-    assert "扫描合计：3 张" in summary_text
-    assert "已过期：1 张" in summary_text
-    assert "即将过期：1 张" in summary_text
-    assert "永久有效：1 张" in summary_text
-    workbook.close()
-
-
-def test_write_report_marks_cancelled_scan(tmp_path: Path) -> None:
-    """被取消的扫描要在汇总里注明。"""
-    summary = ScanSummary(results=[make_result("x.png", CertStatus.VALID)], cancelled=True)
-    out = tmp_path / "cancelled.xlsx"
     write_report(summary, out)
 
     workbook = load_workbook(out)
@@ -142,8 +130,24 @@ def test_write_report_marks_cancelled_scan(tmp_path: Path) -> None:
     joined = " ".join(
         str(cell.value) for row in sheet.iter_rows() for cell in row if cell.value
     )
+    workbook.close()
 
-    assert "中止" in joined
+    assert "扫描合计" not in joined
+    assert "中止" not in joined
+    assert sheet.max_row == 4
+
+
+def test_write_report_sets_row_height_and_border(tmp_path: Path) -> None:
+    """数据行高 20，内容单元格带边框。"""
+    summary = ScanSummary(results=[make_result("a.png", CertStatus.VALID)])
+    out = tmp_path / "style.xlsx"
+    write_report(summary, out)
+
+    workbook = load_workbook(out)
+    sheet = workbook["有效期扫描"]
+    assert sheet.row_dimensions[2].height == CONTENT_ROW_HEIGHT
+    assert sheet["B2"].border.left.style == "thin"
+    assert sheet["D2"].border.bottom.style == "thin"
     workbook.close()
 
 
@@ -176,7 +180,7 @@ def test_write_report_truncates_long_ocr_text(tmp_path: Path) -> None:
     write_report(summary, out)
 
     workbook = load_workbook(out)
-    snippet = workbook["有效期扫描"]["H2"].value
+    snippet = workbook["有效期扫描"]["L2"].value
 
     assert len(snippet) <= 301
     assert snippet.endswith("…")
@@ -202,8 +206,8 @@ def test_report_path_column_uses_full_workspace_path(tmp_path: Path) -> None:
     workbook = load_workbook(out)
     sheet = workbook["有效期扫描"]
 
-    assert sheet["I1"].value == "工作区内路径"
-    assert sheet["I2"].value == "证件测试 / 2024年度 / 过期.png"
+    assert sheet["B1"].value == "工作区内路径"
+    assert sheet["B2"].value == "证件测试 / 2024年度 / 过期.png"
     workbook.close()
 
 
@@ -217,8 +221,136 @@ def test_report_path_normalizes_backslashes(tmp_path: Path) -> None:
     write_report(summary, out)
 
     workbook = load_workbook(out)
-    value = workbook["有效期扫描"]["I2"].value
+    value = workbook["有效期扫描"]["B2"].value
 
     assert "\\" not in value
     assert value == "证件测试/2024年度/a.png"
     workbook.close()
+
+
+# --------------------------------------------------------------------------- #
+# Word 内嵌图片：来源列与「按文件汇总」表
+# --------------------------------------------------------------------------- #
+
+
+def make_docx_result(
+    doc_name: str,
+    status: CertStatus,
+    *,
+    index: int,
+    total: int,
+    path: str | None = None,
+) -> ImageScanResult:
+    return ImageScanResult(
+        path=Path(path or r"D:\证件") / doc_name,
+        filename=doc_name,
+        verdict=Verdict(status=status, reason="测试原因"),
+        ocr_text="有效期至：2025年12月31日",
+        line_count=2,
+        doc_name=doc_name,
+        image_index=index,
+        image_total=total,
+    )
+
+
+def test_item_label_shows_docx_image_index() -> None:
+    """Word 内嵌图片的标识要能定位到具体第几张。"""
+    result = make_docx_result("身份证.docx", CertStatus.VALID, index=2, total=3)
+
+    assert result.item_label == "身份证.docx [图片 2/3]"
+    assert result.source_label == "Word 内嵌"
+    assert result.from_docx is True
+
+
+def test_plain_image_label_is_filename() -> None:
+    """独立图片的标识就是文件名，来源列标为「图片文件」。"""
+    result = make_result("a.png", CertStatus.VALID)
+
+    assert result.item_label == "a.png"
+    assert result.source_label == "图片文件"
+    assert result.from_docx is False
+
+
+def test_report_has_no_file_sheet_without_docx(tmp_path: Path) -> None:
+    """纯图片场景不生成额外的汇总表，避免多一个空表。"""
+    summary = ScanSummary(results=[make_result("a.png", CertStatus.VALID)])
+    out = tmp_path / "no_docx.xlsx"
+    write_report(summary, out)
+
+    workbook = load_workbook(out)
+    assert workbook.sheetnames == ["有效期扫描"]
+    workbook.close()
+
+
+def test_report_file_sheet_groups_by_document(tmp_path: Path) -> None:
+    """
+    「按文件汇总」表：一个文档一行，给出图片数、最差状态与状态分布。
+
+    这样用户既能逐张核对，也能一眼看出「这份材料整体能不能用」。
+    """
+    summary = ScanSummary(
+        results=[
+            make_docx_result("张三.docx", CertStatus.VALID, index=1, total=2),
+            make_docx_result("张三.docx", CertStatus.EXPIRED, index=2, total=2),
+            make_result("李四.png", CertStatus.VALID),
+        ]
+    )
+    out = tmp_path / "by_file.xlsx"
+    write_report(summary, out)
+
+    workbook = load_workbook(out)
+    sheet = workbook["按文件汇总"]
+
+    assert sheet["A1"].value == "序号"
+    assert sheet["B1"].value == "文件名"
+    assert sheet["D1"].value == "图片数"
+    assert sheet["E1"].value == "最差状态"
+
+    # 张三.docx：2 张，最差状态为已过期
+    assert sheet["B2"].value == "张三.docx"
+    assert sheet["C2"].value == "Word 文档"
+    assert sheet["D2"].value == 2
+    assert sheet["E2"].value == "已过期"
+    assert "有效 1" in sheet["F2"].value and "已过期 1" in sheet["F2"].value
+
+    # 李四.png：独立图片
+    assert sheet["B3"].value == "李四.png"
+    assert sheet["C3"].value == "图片文件"
+    assert sheet["D3"].value == 1
+    workbook.close()
+
+
+def test_file_sheet_worst_status_prioritizes_actionable(tmp_path: Path) -> None:
+    """不合格应压过「有效」，让汇总行直接显示需要处理的那一项。"""
+    summary = ScanSummary(
+        results=[
+            make_docx_result("参保.docx", CertStatus.VALID, index=1, total=2),
+            make_docx_result("参保.docx", CertStatus.NOT_QUALIFIED, index=2, total=2),
+        ]
+    )
+    out = tmp_path / "worst.xlsx"
+    write_report(summary, out)
+
+    workbook = load_workbook(out)
+    assert workbook["按文件汇总"]["E2"].value == "不合格"
+    workbook.close()
+
+
+def test_detail_sheet_does_not_repeat_scope_summary(tmp_path: Path) -> None:
+    """Word 数量和重复跳过只留在任务提示里，不写进明细表末尾。"""
+    summary = ScanSummary(
+        results=[make_docx_result("a.docx", CertStatus.VALID, index=1, total=1)],
+        duplicate_skipped=3,
+    )
+    out = tmp_path / "scope.xlsx"
+    write_report(summary, out)
+
+    workbook = load_workbook(out)
+    sheet = workbook["有效期扫描"]
+    joined = " ".join(
+        str(cell.value) for row in sheet.iter_rows(min_row=2) for cell in row if cell.value
+    )
+    workbook.close()
+
+    assert "Word 内嵌图片" not in joined
+    assert "已跳过重复图片" not in joined

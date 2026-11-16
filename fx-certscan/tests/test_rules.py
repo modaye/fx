@@ -6,6 +6,7 @@ from datetime import date
 
 import pytest
 
+from fx_certscan.payments import PaymentBase, PaymentWindow
 from fx_certscan.rules import (
     MatchMode,
     RuleSet,
@@ -198,30 +199,177 @@ def test_offset_years_handles_leap_day() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 场景 ④：含「基本养老保险」→ 今天 + 90 天，忽略纸面日期
+# 场景 ④：含「养老保险」→ 核对最近 3 个月是否有缴费记录
 # --------------------------------------------------------------------------- #
 
 
-def test_scenario_4_offset_from_today_overrides_printed_date() -> None:
-    """纸面上写着很久以后才到期，但按业务口径应是「今天 + 90 天」。"""
+def _payment_text(months: list[str], *, print_date: str = "2026年10月10日") -> list[OcrLine]:
+    """构造一份参保证明的 OCR 结果：表头 + 缴费月份行 + 打印时间。"""
+    body = ["四川省社会保险个人参保证明", "企业职工基本养老保险 参保缴费"]
+    body.append("缴费月份 缴费基数 单位金额 个人金额")
+    body += [f"{code} 22938 3670.08 1835.04" for code in months]
+    if print_date:
+        body.append(f"打印时间：{print_date}")
+    return lines(*body)
+
+
+def test_scenario_4_recent_payments_satisfied() -> None:
+    """
+    默认口径是「基准 = 扫描当天所在月，且不包含当月」。
+
+    今天是 2026-11-07，窗口为 8/9/10 月；明细覆盖这三个月 → 有效，且不虚构到期日。
+    证明上的打印时间不参与这个默认窗口。
+    """
     verdict = evaluate(
-        lines(
-            "基本养老保险参保缴费证明",
-            "开具日期：2026年01月01日",
-            "有效期至：2028年12月31日",
-        ),
+        _payment_text(["202608", "202609", "202610"]),
         default_rules(),
         today=TODAY,
     )
 
     assert verdict.status is CertStatus.VALID
-    assert verdict.expires_on == date(2026, 11, 7) + __import__("datetime").timedelta(days=90)
-    # 明确说明是规则覆盖，而不是采用纸面日期
-    assert "最近 90 天" in verdict.reason
+    assert verdict.expires_on is None
+    assert "2026-08、2026-09、2026-10" in verdict.reason
+    assert "不含当月" in verdict.reason
+    assert verdict.months_source == "全文泛匹配"
 
 
-def test_scenario_4_can_be_expired_by_rule_warn_days() -> None:
-    """规则自定义 warn_days 时，用规则的天数判断「即将过期」。"""
+def test_scenario_4_stated_expiry_overrides_payments() -> None:
+    """纸面「本证明有效期」已过 → 已过期，不再用缴费月份把材料救回来。"""
+    verdict = evaluate(
+        _payment_text(["202608", "202609", "202610"])
+        + lines("本证明有效期至2025年12月31日"),
+        default_rules(),
+        today=TODAY,
+    )
+
+    assert verdict.status is CertStatus.EXPIRED
+    assert verdict.expires_on == date(2025, 12, 31)
+
+
+def test_scenario_4_ignores_captcha_validity_date() -> None:
+    """验证码上的「有效期至」不是证件有效期，月份覆盖时仍为有效。"""
+    verdict = evaluate(
+        _payment_text(["202608", "202609", "202610"])
+        + lines("验证码的有效期至2020年01月10日"),
+        default_rules(),
+        today=TODAY,
+    )
+
+    assert verdict.status is CertStatus.VALID
+    assert verdict.expires_on is None
+    assert "缴费" in verdict.reason
+
+
+def test_scenario_4_future_stated_expiry_stays_valid_when_months_cover() -> None:
+    """纸面有效期还没到，且窗口内月份都有缴费 → 有效，并带上那个日期。"""
+    verdict = evaluate(
+        _payment_text(["202608", "202609", "202610"])
+        + lines("本证明有效期至2027年06月30日"),
+        default_rules(),
+        today=TODAY,
+    )
+
+    assert verdict.status is CertStatus.VALID
+    assert verdict.expires_on == date(2027, 6, 30)
+
+
+def test_scenario_4_missing_month_is_not_qualified() -> None:
+    """默认窗口是 8/9/10 月，只有 9 月 → 不合格，并点名缺失月份。"""
+    verdict = evaluate(
+        _payment_text(["202606", "202607", "202609"]),
+        default_rules(),
+        today=TODAY,
+    )
+
+    assert verdict.status is CertStatus.NOT_QUALIFIED
+    assert "2026-08" in verdict.reason
+    assert "2026-10" in verdict.reason
+    assert "缺少" in verdict.reason
+
+
+def test_scenario_4_without_payment_months_needs_review() -> None:
+    """命中规则但没有缴费月份明细 → 待核对，不能凭猜测定性。"""
+    verdict = evaluate(
+        lines("基本养老保险参保缴费证明", "打印时间：2026年10月10日"),
+        default_rules(),
+        today=TODAY,
+    )
+
+    assert verdict.status is CertStatus.NEEDS_REVIEW
+    assert "缴费月份" in verdict.reason
+
+
+def test_print_month_excluding_current_is_available() -> None:
+    """
+    可选口径：基准取打印/开具月，且不含当月。
+
+    打印月为 10 月、明细覆盖 7/8/9 月时，这个口径判有效。
+    默认口径（今天 + 不含当月，窗口 8/9/10）会因为缺 8 月和 10 月而判不合格。
+    """
+    rule = ValidityRule(
+        name="打印月之前",
+        match_substring="养老保险",
+        strategy=Strategy.RECENT_PAYMENTS,
+        required_months=3,
+        payment_base=PaymentBase.PRINT_MONTH,
+        include_current_month=False,
+    )
+    verdict = evaluate(
+        _payment_text(["202607", "202608", "202609"]),
+        rule_set_of(rule),
+        today=TODAY,
+    )
+
+    assert verdict.status is CertStatus.VALID
+    assert "2026-07、2026-08、2026-09" in verdict.reason
+
+
+def test_legacy_payment_window_still_works() -> None:
+    """旧写法 ``payment_window=`` 仍可用，且两个轴按它还原。"""
+    rule = ValidityRule(
+        name="旧口径",
+        match_substring="养老保险",
+        strategy=Strategy.RECENT_PAYMENTS,
+        payment_window=PaymentWindow.PRINT_EXCLUDING,
+    )
+
+    assert rule.payment_base is PaymentBase.PRINT_MONTH
+    assert rule.include_current_month is False
+    assert rule.effective_window is PaymentWindow.PRINT_EXCLUDING
+
+
+def test_medical_insurance_keyword_uses_payment_rule() -> None:
+    """只有「医疗保险」时也走缴费核对，不再掉进普通日期逻辑。"""
+    verdict = evaluate(
+        lines("医疗保险参保缴费证明", "202608", "202609", "202610"),
+        default_rules(),
+        today=TODAY,
+    )
+
+    assert verdict.status is CertStatus.VALID
+    assert verdict.rule_name.startswith("参保证明")
+
+
+def test_recent_payments_uses_today_even_without_print_date() -> None:
+    """默认基准就是扫描当天，不依赖证明上有没有打印日期。"""
+    verdict = evaluate(
+        lines(
+            "基本养老保险参保缴费证明",
+            "缴费月份 缴费基数",
+            "202608 22938",
+            "202609 22938",
+            "202610 22938",
+        ),
+        default_rules(),
+        today=date(2026, 11, 5),
+    )
+
+    assert verdict.status is CertStatus.VALID
+    assert "2026-08、2026-09、2026-10" in verdict.reason
+
+
+def test_scenario_4_offset_from_today_still_available_for_other_rules() -> None:
+    """「今天 + N 天」策略仍可用于没有缴费明细的材料。"""
     rule = ValidityRule(
         name="近 15 天证明",
         match_substring="近15天证明",
@@ -358,6 +506,68 @@ def test_rule_set_json_roundtrip() -> None:
     assert [r.name for r in restored.rules] == [r.name for r in original.rules]
     assert restored.rules[1].strategy is Strategy.OFFSET_FROM_ISSUE
     assert restored.rules[1].offset_years == 5
+
+
+def test_rule_json_writes_both_new_and_legacy_window() -> None:
+    """导出的 JSON 同时带两个轴与旧口径，旧版本读回也不会改变判定。"""
+    rule = ValidityRule(
+        name="参保",
+        match_substring="养老",
+        strategy=Strategy.RECENT_PAYMENTS,
+        payment_base=PaymentBase.PRINT_MONTH,
+        include_current_month=True,
+    )
+
+    raw = rule.to_dict()
+
+    assert raw["payment_base"] == "print_month"
+    assert raw["include_current_month"] is True
+    assert raw["payment_window"] == "print_including"
+
+
+def test_legacy_rule_json_keeps_original_window() -> None:
+    """
+    只有旧 ``payment_window`` 的配置按原值还原。
+
+    历史配置里存的是「含当月」，升级后不能擅自改成新的默认「不含当月」。
+    """
+    rule = ValidityRule.from_dict(
+        {
+            "name": "旧规则",
+            "match_substring": "养老",
+            "strategy": "recent_payments",
+            "payment_window": "today_including",
+        }
+    )
+
+    assert rule.payment_base is PaymentBase.TODAY
+    assert rule.include_current_month is True
+
+
+def test_new_fields_win_over_legacy_window() -> None:
+    """同时存在新旧字段时以新字段为准，避免旧字段把用户的修改盖回去。"""
+    rule = ValidityRule.from_dict(
+        {
+            "name": "混合",
+            "match_substring": "养老",
+            "strategy": "recent_payments",
+            "payment_window": "today_including",
+            "payment_base": "today",
+            "include_current_month": False,
+        }
+    )
+
+    assert rule.include_current_month is False
+
+
+def test_default_rules_exclude_current_month() -> None:
+    """内置默认规则按「不包含本月」，与界面默认一致。"""
+    payment_rule = next(
+        r for r in default_rules().rules if r.strategy is Strategy.RECENT_PAYMENTS
+    )
+
+    assert payment_rule.payment_base is PaymentBase.TODAY
+    assert payment_rule.include_current_month is False
 
 
 def test_rule_from_bad_dict_falls_back_to_defaults() -> None:

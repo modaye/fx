@@ -1,4 +1,4 @@
-"""后台线程批量渲染 Word 模板，避免阻塞 UI。"""
+"""后台线程批量渲染模板（Word / Excel），避免阻塞 UI。"""
 
 from __future__ import annotations
 
@@ -9,14 +9,20 @@ from pathlib import Path
 import pandas as pd
 from PySide6.QtCore import QThread, Signal
 
+from fx.services.batch_docx.row_selection import rows_for_template_format
 from fx.services.batch_docx.service import BatchDocxBatchResult, BatchDocxGenerationService
 from fx.services.excel.service import SpreadsheetService
+from fx.services.template_engine.base import TemplateFormat
 from fx.services.virtual_fs import VirtualFsService
 from fx.services.workspace_catalog import open_workspace_vfs
 
 
 class GenerationSourceError(ValueError):
     """更新后的数据表已经盖不住本次勾选的行。"""
+
+
+class GenerationRowsEmptyError(ValueError):
+    """勾选（或刷新后的）数据行中没有使用该格式模板的行。"""
 
 
 def resolve_generation_dataframe(
@@ -55,7 +61,11 @@ def resolve_generation_dataframe(
 
 
 class BatchDocxGenerationWorker(QThread):
-    """在工作空间专用 catalog 会话中执行 :class:`BatchDocxGenerationService`。"""
+    """在工作空间专用 catalog 会话中执行 :class:`BatchDocxGenerationService`。
+
+    ``template_format`` 指定本次只生成哪一种格式：Word 与 Excel 按钮各自成批，
+    勾选行中模板后缀不匹配的行会被跳过（数据文件在此期间被改过时也不会混生成）。
+    """
 
     progress = Signal(int, int, str)
     """当前序号、总数、状态文案。"""
@@ -76,6 +86,7 @@ class BatchDocxGenerationWorker(QThread):
         output_parent_id: str,
         conflict_strategy: str,
         *,
+        template_format: TemplateFormat,
         file_name: str = "",
         sheet_name: str = "",
         file_format: str = "",
@@ -91,10 +102,16 @@ class BatchDocxGenerationWorker(QThread):
         self._out_col = output_filename_column
         self._out_parent = output_parent_id
         self._conflict = conflict_strategy
+        self._template_format = template_format
         self._file_name = file_name
         self._sheet_name = sheet_name
         self._file_format = file_format
         self._source_sha256 = source_sha256
+
+    @property
+    def template_format(self) -> TemplateFormat:
+        """本次任务生成的文档格式。"""
+        return self._template_format
 
     def _load_latest_dataframe(self, vfs: VirtualFsService) -> pd.DataFrame:
         """
@@ -122,6 +139,22 @@ class BatchDocxGenerationWorker(QThread):
             ),
         )
 
+    def _select_rows(self, df: pd.DataFrame) -> list[int]:
+        """只保留模板后缀等于本次格式的行；一行都没有时给出明确错误。"""
+        rows = rows_for_template_format(
+            df,
+            self._rows,
+            self._tpl_stg_col,
+            self._template_format,
+        )
+        if not rows:
+            display = self._template_format.display_name
+            raise GenerationRowsEmptyError(
+                f"没有可用于生成 {display} 文档的数据行："
+                f"「模板文件」列需以 {self._template_format.suffix} 结尾。",
+            )
+        return rows
+
     def run(self) -> None:  # type: ignore[override]
         try:
             with open_workspace_vfs(self._root) as vfs:
@@ -134,6 +167,7 @@ class BatchDocxGenerationWorker(QThread):
 
     def _run_with_vfs(self, vfs: VirtualFsService) -> None:
         df = self._load_latest_dataframe(vfs)
+        rows = self._select_rows(df)
         svc = BatchDocxGenerationService(self._root)
 
         def cb(cur: int, total: int, msg: str) -> None:
@@ -143,7 +177,7 @@ class BatchDocxGenerationWorker(QThread):
             vfs,
             data_node_id=self._data_node_id,
             df=df,
-            row_indices=self._rows,
+            row_indices=rows,
             template_column=self._tpl_stg_col,
             output_filename_column=self._out_col,
             output_parent_id=self._out_parent,
@@ -154,4 +188,9 @@ class BatchDocxGenerationWorker(QThread):
         self.finished_ok.emit(result)
 
 
-__all__ = ["BatchDocxGenerationWorker"]
+__all__ = [
+    "BatchDocxGenerationWorker",
+    "GenerationRowsEmptyError",
+    "GenerationSourceError",
+    "resolve_generation_dataframe",
+]

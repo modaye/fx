@@ -32,7 +32,6 @@ class ChromeDeps:
     settings: SettingsActions
     document_area: DocumentAreaController
     refresh_tree: Callable[[], None]
-    save_active_tab: Callable[[], None]
     show_about: Callable[[], None]
     open_navigation_tab: Callable[[], None]
 
@@ -47,7 +46,6 @@ class MainWindowChrome:
         self._settings = deps.settings
         self._docs = deps.document_area
         self._refresh_tree = deps.refresh_tree
-        self._save_active_tab = deps.save_active_tab
         self._show_about = deps.show_about
         self._open_navigation_tab = deps.open_navigation_tab
 
@@ -74,14 +72,6 @@ class MainWindowChrome:
         act_import_folder.setStatusTip("将本机文件夹内容递归导入到当前树选中文件夹；未选文件夹时导入到工作空间根目录")
         act_import_folder.triggered.connect(self._imports.import_folder)
         file_menu.addAction(act_import_folder)
-
-        file_menu.addSeparator()
-
-        act_save_tab = QAction("保存当前编辑页到工作区", self._window)
-        act_save_tab.setShortcut(QKeySequence("Ctrl+S"))
-        act_save_tab.setStatusTip("保存当前打开的文本或表格编辑页到工作区")
-        act_save_tab.triggered.connect(self._save_active_tab)
-        file_menu.addAction(act_save_tab)
 
         file_menu.addSeparator()
 

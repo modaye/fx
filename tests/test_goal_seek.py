@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from openpyxl import Workbook
 from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from fx.domain.goal_seek import (
     GoalSeekPreset,
+    match_preset_to_headers,
     match_presets_to_headers,
     preset_from_dict,
     preset_to_dict,
@@ -21,7 +25,7 @@ from fx.ui.user_preferences import read_goal_seek_presets, write_goal_seek_prese
 
 
 @pytest.fixture
-def isolated_qsettings(tmp_path, qapp):  # noqa: ARG001
+def isolated_qsettings(tmp_path, qapp):
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path))
     yield
@@ -147,7 +151,7 @@ def test_preset_roundtrip_dict() -> None:
     assert back == p
 
 
-def test_write_read_goal_seek_presets_roundtrip(isolated_qsettings) -> None:  # noqa: ARG001
+def test_write_read_goal_seek_presets_roundtrip(isolated_qsettings) -> None:
     custom = [
         GoalSeekPreset(
             id="custom-1",
@@ -162,6 +166,116 @@ def test_write_read_goal_seek_presets_roundtrip(isolated_qsettings) -> None:  # 
     assert len(loaded) == 1
     assert loaded[0].label == "自定义"
     assert loaded[0].goal_value == 1.0
+
+
+def test_match_preset_unique_headers() -> None:
+    """公式列和变量列都只命中一列时可以求解。"""
+    fit = match_preset_to_headers(
+        ["导则落线后-方程A", "导则落线后H2-变量A", "备注"],
+        GoalSeekPreset(
+            id="luoxian",
+            label="落线",
+            goal_header_pattern=r".*方程A",
+            var_header_pattern=r".*变量A",
+        ),
+    )
+    assert fit.matched is not None
+    assert fit.matched.goal_header == "导则落线后-方程A"
+    assert fit.matched.var_header == "导则落线后H2-变量A"
+
+
+def test_match_preset_explains_when_headers_are_ambiguous() -> None:
+    """命中多列时不求解，并说明是哪些表头撞在一起。"""
+    fit = match_preset_to_headers(
+        ["方程A1", "方程A2", "变量A"],
+        GoalSeekPreset(
+            id="wide",
+            label="落线",
+            goal_header_pattern="方程A",
+            var_header_pattern="变量A",
+        ),
+    )
+    assert fit.matched is None
+    assert "公式列：匹配到多列" in fit.explanation
+    assert "变量列：变量A" in fit.explanation
+
+
+class _HeaderSheet:
+    """只提供求解按钮刷新需要的表头和文件类型。"""
+
+    def __init__(self, headers: list[str]) -> None:
+        self._headers = headers
+        self.file_format = ".xlsx"
+        self.raw_bytes = b"workbook"
+
+    def preview_headers(self) -> list[str]:
+        return list(self._headers)
+
+    def anchor(self) -> QWidget:
+        return QWidget()
+
+
+def test_rule_button_hidden_when_headers_do_not_match(
+    isolated_qsettings,
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """表头对不上时不显示求解按钮。"""
+    from fx.ui.tabs.spreadsheet_goal_seek import SpreadsheetGoalSeekController
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    write_goal_seek_presets(
+        [
+            GoalSeekPreset(
+                id="luoxian",
+                label="落线",
+                goal_header_pattern=r".*方程A",
+                var_header_pattern=r".*变量A",
+            ),
+        ]
+    )
+    actions = QWidget()
+    layout = QHBoxLayout(actions)
+    controller = SpreadsheetGoalSeekController(_HeaderSheet(["姓名", "数量"]), actions, layout)
+    controller.refresh("sj")
+
+    assert not actions.isVisible()
+    assert layout.count() == 0
+
+
+def test_rule_button_visible_when_headers_match_once(
+    isolated_qsettings,
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """公式列和变量列都只命中一列时，右上角出现对应按钮。"""
+    from fx.ui.tabs.spreadsheet_goal_seek import SpreadsheetGoalSeekController
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    write_goal_seek_presets(
+        [
+            GoalSeekPreset(
+                id="luoxian",
+                label="落线",
+                goal_header_pattern=r".*方程A",
+                var_header_pattern=r".*变量A",
+            ),
+        ]
+    )
+    actions = QWidget()
+    layout = QHBoxLayout(actions)
+    controller = SpreadsheetGoalSeekController(
+        _HeaderSheet(["导则落线后-方程A", "导则落线后H2-变量A"]),
+        actions,
+        layout,
+    )
+    controller.refresh("落线后")
+
+    assert actions.isVisible()
+    assert layout.count() == 1
+    button = layout.itemAt(0).widget()
+    assert button is not None
+    assert button.text() == "落线(变量)求解"
 
 
 def test_preset_from_dict_invalid_regex() -> None:

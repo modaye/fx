@@ -28,7 +28,6 @@ class _Rig:
                 settings=self,  # type: ignore[arg-type]
                 document_area=self,  # type: ignore[arg-type]
                 refresh_tree=lambda: self.events.append("refresh_tree"),
-                save_active_tab=lambda: self.events.append("save_active_tab"),
                 show_about=lambda: self.events.append("show_about"),
                 open_navigation_tab=lambda: self.events.append("open_navigation_tab"),
             )
@@ -111,14 +110,11 @@ class TestMenus:
             "导入数据…",
             "导入文件夹…",
             "",
-            "保存当前编辑页到工作区",
-            "",
             "退出",
         ]
         assert _action(menu, "导入文件…").shortcut().toString() == "Ctrl+Alt+I"
         assert _action(menu, "导入数据…").shortcut().toString() == "Ctrl+Alt+D"
         assert _action(menu, "导入文件夹…").shortcut().toString() == "Ctrl+Alt+F"
-        assert _action(menu, "保存当前编辑页到工作区").shortcut().toString() == "Ctrl+S"
 
     def test_file_menu_import_actions_call_import_controller(self, rig: _Rig) -> None:
         menu = rig.menu("文件")
@@ -127,11 +123,10 @@ class TestMenus:
         _action(menu, "导入文件夹…").trigger()
         assert rig.imports == ["import_files", "import_data_files", "import_folder"]
 
-    def test_save_and_about_and_settings_menu(self, rig: _Rig) -> None:
-        _action(rig.menu("文件"), "保存当前编辑页到工作区").trigger()
+    def test_about_and_settings_menu(self, rig: _Rig) -> None:
         _action(rig.menu("帮助"), "关于 FX…").trigger()
         assert [m.title() for m in rig.settings_menus] == ["设置"]
-        assert rig.events == ["save_active_tab", "show_about"]
+        assert rig.events == ["show_about"]
 
     def test_workspace_menu_calls_registry_actions_in_order(self, rig: _Rig) -> None:
         menu = rig.menu("工作空间")

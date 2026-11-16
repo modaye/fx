@@ -6,9 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from fx_certscan.payments import PaymentBase
+from fx_certscan.rules import MatchMode, RuleSet, Strategy, ValidityRule
 from PySide6.QtWidgets import QApplication
 
-from fx_certscan.rules import MatchMode, RuleSet, Strategy, ValidityRule
 from fx.ui.dialogs import cert_rule_settings_dialog as dlg_mod
 
 
@@ -20,7 +21,17 @@ def _isolate_rules_file(tmp_path: Path):
         yield rules_path
 
 
-def _make_dialog(qapp: QApplication):  # noqa: ANN202
+@pytest.fixture(autouse=True)
+def _isolate_docx_preference():
+    """打开对话框和点确定都不要改到本机「同时检查 Word」设置。"""
+    with (
+        patch.object(dlg_mod, "read_cert_scan_include_docx_images", return_value=True),
+        patch.object(dlg_mod, "write_cert_scan_include_docx_images") as write_docx,
+    ):
+        yield write_docx
+
+
+def _make_dialog(qapp: QApplication):
     return dlg_mod.CertRuleSettingsDialog()
 
 
@@ -48,6 +59,10 @@ def test_collect_roundtrips_table_to_ruleset(qapp: QApplication) -> None:
         assert first.name
         assert isinstance(first.strategy, Strategy)
         assert isinstance(first.match_mode, MatchMode)
+        payment = next(rule for rule in collected.rules if rule.strategy is Strategy.RECENT_PAYMENTS)
+        assert payment.payment_base is PaymentBase.TODAY
+        assert payment.include_current_month is False
+        assert payment.match_mode is MatchMode.ANY_OF
     finally:
         dialog.deleteLater()
 
@@ -112,6 +127,82 @@ def test_accept_saves_rules(qapp: QApplication, _isolate_rules_file: Path) -> No
         dialog.deleteLater()
 
 
+def test_priority_column_is_hidden_and_row_order_is_saved(qapp: QApplication) -> None:
+    """优先级不再单独成列；表格越靠上的规则，保存后越先匹配。"""
+    dialog = _make_dialog(qapp)
+    try:
+        headers = [
+            dialog._table.horizontalHeaderItem(column).text()
+            for column in range(dialog._table.columnCount())
+        ]
+        assert "优先级" not in headers
+        dialog._load(
+            RuleSet(
+                rules=[
+                    ValidityRule(name="靠后", match_substring="后", priority=1),
+                    ValidityRule(name="靠前", match_substring="前", priority=20),
+                ]
+            )
+        )
+        assert dialog._table.item(0, 1).text() == "靠前"
+        collected = dialog._collect()
+        assert [rule.name for rule in collected.rules] == ["靠前", "靠后"]
+        assert collected.rules[0].priority > collected.rules[1].priority
+    finally:
+        dialog.deleteLater()
+
+
+def test_word_option_is_beside_reset_and_saved_on_accept(
+    qapp: QApplication,
+    _isolate_rules_file: Path,
+    _isolate_docx_preference,
+) -> None:
+    """「同时检查 Word」在恢复默认右侧，点确定后写入设置。"""
+    dialog = _make_dialog(qapp)
+    try:
+        labels = _button_row_labels(dialog)
+        reset_at = labels.index("恢复默认")
+        assert labels[reset_at + 1].startswith("同时检查 Word 文档")
+        dialog._include_docx.setChecked(False)
+        dialog._table.setRowCount(0)
+        dialog._append_rule(
+            ValidityRule(
+                name="有效规则",
+                match_substring="质量检查员",
+                strategy=Strategy.OFFSET_FROM_ISSUE,
+                offset_years=5,
+            )
+        )
+        dialog._accept()
+        _isolate_docx_preference.assert_called_once_with(False)
+        assert _isolate_rules_file.is_file()
+    finally:
+        dialog.deleteLater()
+
+
+def _button_row_labels(dialog: dlg_mod.CertRuleSettingsDialog) -> list[str]:
+    """取出规则表格下方那一行按钮和选项的文字。"""
+    root = dialog.layout()
+    assert root is not None
+    for index in range(root.count()):
+        nested = root.itemAt(index).layout()
+        if nested is None:
+            continue
+        labels = [widget.text() for widget in _widgets(nested) if hasattr(widget, "text")]
+        if "恢复默认" in labels:
+            return labels
+    raise AssertionError("没有找到规则操作按钮行")
+
+
+def _widgets(layout) -> list:
+    found = []
+    for index in range(layout.count()):
+        widget = layout.itemAt(index).widget()
+        if widget is not None:
+            found.append(widget)
+    return found
+
+
 def test_load_cert_rules_falls_back_to_defaults(tmp_path: Path) -> None:
     """规则文件不存在时返回内置默认规则。"""
     missing = tmp_path / "none.json"
@@ -134,3 +225,172 @@ def test_load_cert_rules_reads_saved_file(tmp_path: Path) -> None:
         rules = dlg_mod.load_cert_rules()
 
     assert [r.name for r in rules.rules] == ["自定义"]
+
+
+# --------------------------------------------------------------------------- #
+# 导入 / 导出改为 Excel
+# --------------------------------------------------------------------------- #
+
+
+def test_export_writes_xlsx_with_rules(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """「导出…」写出 Excel 工作簿，内容与表格一致。"""
+    from fx_certscan.rule_excel import read_rule_set
+
+    dialog = _make_dialog(qapp)
+    target = tmp_path / "导出规则.xlsx"
+    try:
+        dialog._table.setRowCount(0)
+        dialog._append_rule(
+            ValidityRule(
+                name="质检员",
+                match_substring="质量检查员",
+                strategy=Strategy.OFFSET_FROM_ISSUE,
+                offset_years=5,
+            )
+        )
+        with patch.object(
+            dlg_mod.QFileDialog, "getSaveFileName", return_value=(str(target), "")
+        ), patch.object(dlg_mod.QMessageBox, "information"):
+            dialog._export_rules()
+
+        assert target.is_file()
+        restored = read_rule_set(target)
+        assert [rule.name for rule in restored.rule_set.rules] == ["质检员"]
+        assert restored.rule_set.rules[0].offset_years == 5
+    finally:
+        dialog.deleteLater()
+
+
+def test_export_appends_xlsx_suffix_when_missing(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """用户在保存框里没写后缀时补成 .xlsx，避免导出一个 Excel 打不开的文件。"""
+    dialog = _make_dialog(qapp)
+    target = tmp_path / "没后缀"
+    try:
+        with patch.object(
+            dlg_mod.QFileDialog, "getSaveFileName", return_value=(str(target), "")
+        ), patch.object(dlg_mod.QMessageBox, "information"):
+            dialog._export_rules()
+
+        assert (tmp_path / "没后缀.xlsx").is_file()
+        assert not target.is_file()
+    finally:
+        dialog.deleteLater()
+
+
+def test_import_reads_xlsx_into_table(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """「导入…」把 Excel 里的规则填回表格（不落盘，等用户点确定）。"""
+    from fx_certscan.rule_excel import write_rule_set
+
+    source = tmp_path / "导入.xlsx"
+    write_rule_set(
+        RuleSet(
+            rules=[
+                ValidityRule(
+                    name="来自Excel",
+                    match_substring="养老保险",
+                    strategy=Strategy.RECENT_PAYMENTS,
+                    payment_base=PaymentBase.PRINT_MONTH,
+                    include_current_month=True,
+                )
+            ],
+            default_warn_days=20,
+        ),
+        source,
+    )
+
+    dialog = _make_dialog(qapp)
+    try:
+        with patch.object(
+            dlg_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
+        ):
+            dialog._import_rules()
+
+        assert dialog._table.rowCount() == 1
+        assert dialog._table.item(0, 1).text() == "来自Excel"
+        assert dialog._warn_days.value() == 20
+        collected = dialog._collect()
+        rule = collected.rules[0]
+        assert rule.payment_base is PaymentBase.PRINT_MONTH
+        assert rule.include_current_month is True
+    finally:
+        dialog.deleteLater()
+
+
+def test_import_of_bad_file_warns_and_keeps_table(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """导入坏文件时提示，并且不清空用户当前的表格。"""
+    broken = tmp_path / "坏.xlsx"
+    broken.write_bytes(b"not an excel file")
+
+    dialog = _make_dialog(qapp)
+    before = dialog._table.rowCount()
+    try:
+        with patch.object(
+            dlg_mod.QFileDialog, "getOpenFileName", return_value=(str(broken), "")
+        ), patch.object(dlg_mod.QMessageBox, "warning") as warn:
+            dialog._import_rules()
+
+        assert warn.called
+        assert dialog._table.rowCount() == before
+    finally:
+        dialog.deleteLater()
+
+
+def test_import_reports_issues_once(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """导入有瑕疵时只弹一次汇总提示，不逐条打断。"""
+    from openpyxl import Workbook
+
+    source = tmp_path / "缺列.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "规则"
+    sheet.append(["规则名称", "匹配字符", "未知列"])
+    sheet.append(["只有三列", "测试", "随便写"])
+    workbook.save(source)
+
+    dialog = _make_dialog(qapp)
+    try:
+        with patch.object(
+            dlg_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
+        ), patch.object(dlg_mod.QMessageBox, "information") as info:
+            dialog._import_rules()
+
+        assert info.called
+        text = info.call_args[0][2]
+        assert "未出现" in text or "忽略" in text
+    finally:
+        dialog.deleteLater()
+
+
+def test_import_legacy_json_still_works(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """历史导出的 JSON 仍可导入，不让用户手里的文件失效。"""
+    source = tmp_path / "旧规则.json"
+    source.write_text(
+        RuleSet(
+            rules=[ValidityRule(name="旧JSON", match_substring="测试", strategy=Strategy.PERMANENT)]
+        ).to_json(),
+        encoding="utf-8",
+    )
+
+    dialog = _make_dialog(qapp)
+    try:
+        with patch.object(
+            dlg_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
+        ):
+            dialog._import_rules()
+
+        assert dialog._table.item(0, 1).text() == "旧JSON"
+    finally:
+        dialog.deleteLater()
+

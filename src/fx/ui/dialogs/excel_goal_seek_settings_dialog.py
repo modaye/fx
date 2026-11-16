@@ -29,7 +29,8 @@ class ExcelGoalSeekSettingsDialog(QDialog):
     """
     配置多条求解规则：显示名、公式列表头正则、变量列表头正则、目标值。
 
-    当数据表当前工作表完整表头能**唯一**匹配公式列与变量列时，工具栏显示对应求解按钮。
+    保存后，当前工作表的公式列与变量列都能唯一对上表头时，
+    Excel 数据表右上角才会出现对应的求解按钮。
     """
 
     _COL_LABEL = 0
@@ -44,9 +45,10 @@ class ExcelGoalSeekSettingsDialog(QDialog):
 
         root = QVBoxLayout(self)
         hint = QLabel(
-            "每条规则用正则匹配工作表第 1 行表头（含隐藏列）。"
-            "仅当公式列与变量列各匹配到唯一列名时，在 Excel 数据表 Tab 显示「显示名(变量)求解」按钮。"
-            "需要 Windows 与本机 Microsoft Excel。"
+            "每条规则用正则匹配工作表表头（含隐藏列）。"
+            "公式列与变量列都只匹配到唯一列名时，"
+            "Excel 数据表右上角才会出现「显示名(变量)求解」按钮。"
+            "对不上的规则不显示按钮。需要 Windows 与本机 Microsoft Excel。"
         )
         hint.setWordWrap(True)
         root.addWidget(hint)

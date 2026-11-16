@@ -141,11 +141,24 @@ class FolderBasicContextMenuProvider(ActionProvider):
 
         act_cert = QAction("检查证件有效期…", w)
         act_cert.setToolTip(
-            "递归识别本子树内的证件图片，判定已过期/即将过期；"
+            "递归识别本子树内的证件图片，判定已过期/即将过期/不合格；"
             "结果表与 Excel 报告（存放在被扫描目录同级），明细可在「任务中心」查看"
         )
         act_cert.triggered.connect(_cert_validity)  # type: ignore[arg-type]
         menu.addAction(act_cert)
+
+        def _cert_info() -> None:
+            from fx.ui.cert_info_extract_ui import run_cert_info_extract_for_folder
+
+            run_cert_info_extract_for_folder(w, ctx.vfs, parent.id)
+
+        act_cert_info = QAction("提取证件信息…", w)
+        act_cert_info.setToolTip(
+            "递归识别本子树内的证件，把姓名、身份证号、证书编号、单位、有效期等"
+            "分列提取成 Excel（按证件类型各生成一个文件，存放在被扫描目录同级）"
+        )
+        act_cert_info.triggered.connect(_cert_info)  # type: ignore[arg-type]
+        menu.addAction(act_cert_info)
 
         if parent.id != ROOT_NODE_ID:
             is_recycle_root = ctx.vfs.is_recycle_bin_root_folder(parent.id)

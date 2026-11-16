@@ -12,7 +12,12 @@ from loguru import logger
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
-from fx.domain.goal_seek import GoalSeekPreset, MatchedGoalSeek, match_presets_to_headers
+from fx.domain.goal_seek import (
+    GoalSeekCellRole,
+    GoalSeekPreset,
+    MatchedGoalSeek,
+    match_presets_to_headers,
+)
 from fx.services.excel.header import detect_excel_header_layout
 
 
@@ -160,6 +165,73 @@ def resolve_goal_seek_range(
         bio.close()
 
 
+def inspect_goal_seek_cell_roles(
+    path: Path,
+    sheet_name: str,
+    *,
+    goal_col: str,
+    var_col: str,
+    sample_row: int,
+) -> GoalSeekCellRole:
+    """
+    检查「公式列 / 变量列」是否指向了正确角色的单元格。
+
+    Excel 的 Goal Seek 要求目标单元格是公式、可变单元格是常量。规则填反时 Excel 会抛
+    「引用无效」，调用方只能看到每行都失败，因此这里先读出两列的真实单元格类型，
+    好把「规则填反」和「真的不收敛」区分开。
+
+    Args:
+        path: 工作簿路径。
+        sheet_name: 工作表名。
+        goal_col: 公式列字母（用户配置的「公式列表头」落到的列）。
+        var_col: 变量列字母（用户配置的「变量列表头」落到的列）。
+        sample_row: 用来判定角色的样例行（通常取第一条待求解行）。
+
+    Returns:
+        :class:`GoalSeekCellRole`；读取失败时按「无法判定」处理，不打断求解。
+    """
+    goal_is_formula = True
+    var_is_formula = False
+    bio = BytesIO(path.read_bytes())
+    try:
+        wb = load_workbook(bio, read_only=True, data_only=False)
+        try:
+            if sheet_name not in wb.sheetnames:
+                return GoalSeekCellRole(True, False, goal_col, var_col)
+            ws = wb[sheet_name]
+            goal_value = ws[f"{goal_col}{sample_row}"].value
+            var_value = ws[f"{var_col}{sample_row}"].value
+        finally:
+            wb.close()
+    except Exception:  # noqa: BLE001
+        logger.warning("[goal_seek] 单元格角色检查失败，按可执行继续: {}", path)
+        return GoalSeekCellRole(True, False, goal_col, var_col)
+
+    goal_is_formula = _cell_looks_like_formula(goal_value)
+    var_is_formula = _cell_looks_like_formula(var_value)
+    return GoalSeekCellRole(
+        goal_is_formula=goal_is_formula,
+        var_is_formula=var_is_formula,
+        goal_sample=f"{goal_col}{sample_row} {_cell_preview(goal_value)}",
+        var_sample=f"{var_col}{sample_row} {_cell_preview(var_value)}",
+    )
+
+
+def _cell_looks_like_formula(value: object) -> bool:
+    """单元格内容是否是公式（openpyxl 以 ``=`` 开头的字符串返回公式原文）。"""
+    return isinstance(value, str) and value.startswith("=")
+
+
+def _cell_preview(value: object, limit: int = 40) -> str:
+    """把单元格内容压成一句可读摘要，供报错回显。"""
+    if value is None:
+        return "（空）"
+    text = str(value).strip()
+    if not text:
+        return "（空）"
+    return text if len(text) <= limit else f"{text[:limit]}…"
+
+
 def run_goal_seek_on_workbook(
     path: Path,
     sheet_name: str,
@@ -294,13 +366,38 @@ def run_matched_goal_seek(
     progress: Callable[[int, int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[int, int]:
-    """对一条匹配规则解析列范围并执行 Goal Seek。"""
+    """
+    对一条匹配规则解析列范围并执行 Goal Seek。
+
+    执行前先体检两列角色：目标单元格必须是公式、可变单元格必须是常量。
+    规则填反（把变量列当公式列）时直接抛出带修改指引的 ``ValueError``，
+    避免 Excel 逐行抛「引用无效」后只留下「全部失败」的笼统结果。
+    """
     goal_col, var_col, start_row, end_row = resolve_goal_seek_range(
         path,
         sheet_name,
         matched.goal_header,
         matched.var_header,
     )
+    sample_row = min(excel_rows) if excel_rows else start_row
+    role = inspect_goal_seek_cell_roles(
+        path,
+        sheet_name,
+        goal_col=goal_col,
+        var_col=var_col,
+        sample_row=sample_row,
+    )
+    problem = role.problem_text()
+    if problem is not None:
+        logger.warning(
+            "[goal_seek] 规则角色不匹配 sheet={!r} goal={} var={} goal_is_formula={} var_is_formula={}",
+            sheet_name,
+            matched.goal_header,
+            matched.var_header,
+            role.goal_is_formula,
+            role.var_is_formula,
+        )
+        raise ValueError(problem)
     logger.info(
         "[goal_seek] 列定位 sheet={!r} goal={}{} var={}{} rows={}..{} excel_rows={}",
         sheet_name,
@@ -327,6 +424,8 @@ def run_matched_goal_seek(
 
 
 __all__ = [
+    "GoalSeekCellRole",
+    "inspect_goal_seek_cell_roles",
     "list_sheet_header_names_from_bytes",
     "match_presets_on_sheet",
     "model_row_indices_to_excel_rows",

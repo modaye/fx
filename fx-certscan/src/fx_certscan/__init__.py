@@ -7,6 +7,19 @@
 from __future__ import annotations
 
 from fx_certscan.dates import DateHit, extract_date_hits, pick_expiry_candidate
+from fx_certscan.payments import (
+    DEFAULT_INCLUDE_CURRENT_MONTH,
+    DEFAULT_PAYMENT_BASE,
+    DEFAULT_REQUIRED_MONTHS,
+    PaymentBase,
+    PaymentCoverage,
+    PaymentWindow,
+    YearMonth,
+    check_recent_payments,
+    extract_payment_months,
+    extract_print_month,
+    months_before,
+)
 from fx_certscan.rules import (
     MatchMode,
     RuleSet,
@@ -24,18 +37,29 @@ from fx_certscan.types import (
 
 __all__ = [
     "CertStatus",
+    "DEFAULT_INCLUDE_CURRENT_MONTH",
+    "DEFAULT_PAYMENT_BASE",
+    "DEFAULT_REQUIRED_MONTHS",
     "DateHit",
     "ImageScanResult",
     "MatchMode",
     "OcrLine",
+    "PaymentBase",
+    "PaymentCoverage",
+    "PaymentWindow",
     "RuleSet",
     "ScanOptions",
     "ScanSummary",
     "Strategy",
     "ValidityRule",
     "Verdict",
+    "YearMonth",
+    "check_recent_payments",
     "default_rules",
     "extract_date_hits",
+    "extract_payment_months",
+    "extract_print_month",
+    "months_before",
     "pick_expiry_candidate",
     "scan_folder",
 ]

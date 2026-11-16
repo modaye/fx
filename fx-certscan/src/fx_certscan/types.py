@@ -30,6 +30,10 @@ class Rect:
     bottom: float
 
     @property
+    def center_x(self) -> float:
+        return (self.left + self.right) / 2.0
+
+    @property
     def center_y(self) -> float:
         return (self.top + self.bottom) / 2.0
 
@@ -65,13 +69,24 @@ class CertStatus(Enum):
     URGENT = "即将过期"
     VALID = "有效"
     PERMANENT = "永久有效"
+    NOT_QUALIFIED = "不合格"
+    """规则可判定但不满足：如社保缴费记录未覆盖最近三个月。"""
+
+    NEEDS_REVIEW = "待核对"
+    """命中规则却缺少判定所需的数据（如找不到缴费月份），必须人工复核。"""
+
     UNRECOGNIZED = "未识别"
     ERROR = "识别失败"
 
     @property
     def is_bad(self) -> bool:
         """需要用户关注的状态。"""
-        return self in (CertStatus.EXPIRED, CertStatus.URGENT)
+        return self in (
+            CertStatus.EXPIRED,
+            CertStatus.URGENT,
+            CertStatus.NOT_QUALIFIED,
+            CertStatus.NEEDS_REVIEW,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,10 +105,24 @@ class Verdict:
     source_text: str = ""
     """用于判定的关键文本片段（OCR 原文），便于人工复核。"""
 
+    covered_months: str = ""
+    """识别到的缴费月份，多项用顿号连接。非缴费类结论为空串。"""
+
+    missing_months: str = ""
+    """窗口内缺失的月份。缴费已覆盖时为「无」。"""
+
+    months_source: str = ""
+    """缴费月份的来源，例如「Word表格列」「图片OCR」「全文泛匹配」。"""
+
 
 @dataclass
 class ImageScanResult:
-    """一张图片的扫描结果。"""
+    """一张图片的扫描结果。
+
+    图片可能来自两种情况：工作区里的独立图片文件，或 Word 文档内嵌的图片。
+    后者用 :attr:`doc_name` / :attr:`image_index` / :attr:`image_total` 标注来源，
+    报告与任务中心据此区分「一个文件一张图」与「一个文件多张图」。
+    """
 
     path: Path
     filename: str
@@ -104,9 +133,49 @@ class ImageScanResult:
     line_count: int = 0
     error: str = ""
 
+    doc_name: str = ""
+    """图片所在 Word 文档名；独立图片文件时为空串。"""
+
+    image_index: int = 0
+    """Word 内图片序号（1 基）；独立图片为 0。"""
+
+    image_total: int = 0
+    """Word 内图片总数；独立图片为 0。"""
+
     @property
     def status(self) -> CertStatus:
         return self.verdict.status
+
+    @property
+    def from_docx(self) -> bool:
+        """是否取自 Word 文档内嵌图片。"""
+        return bool(self.doc_name)
+
+    @property
+    def image_label(self) -> str:
+        """``图片 2/3`` 形式的标识。整份 Word 或独立图片为空串。"""
+        if not self.from_docx:
+            return ""
+        if self.image_index and self.image_total:
+            return f"图片 {self.image_index}/{self.image_total}"
+        return ""
+
+    @property
+    def item_label(self) -> str:
+        """报告里标识「这一行是什么」的文本（文件名 / 文档名 + 图片序号）。"""
+        if not self.from_docx:
+            return self.filename
+        label = self.image_label
+        return f"{self.doc_name} [{label}]" if label else self.doc_name
+
+    @property
+    def source_label(self) -> str:
+        """报告「来源」列：独立图片、整份 Word，或仍按张展开的内嵌图片。"""
+        if not self.from_docx:
+            return "图片文件"
+        if self.image_index:
+            return "Word 内嵌"
+        return "Word 文档"
 
     @property
     def expires_text(self) -> str:
@@ -127,6 +196,9 @@ class ScanSummary:
     report_path: Path | None = None
     cancelled: bool = False
 
+    duplicate_skipped: int = 0
+    """因内容完全相同被跳过的图片数（如证件既存图片又插进 Word）。"""
+
     def count(self, status: CertStatus) -> int:
         return sum(1 for r in self.results if r.status is status)
 
@@ -136,5 +208,20 @@ class ScanSummary:
 
     @property
     def bad_count(self) -> int:
-        """过期 + 即将过期的张数。"""
+        """需要关注（过期 / 临期 / 不合格 / 待核对）的张数。"""
         return sum(1 for r in self.results if r.status.is_bad)
+
+    @property
+    def docx_image_count(self) -> int:
+        """来自 Word 文档内嵌图片的张数。"""
+        return sum(1 for r in self.results if r.from_docx)
+
+    @property
+    def docx_file_count(self) -> int:
+        """含内嵌图片的 Word 文档个数（去重）。"""
+        return len({r.doc_name for r in self.results if r.from_docx})
+
+    @property
+    def image_file_count(self) -> int:
+        """独立图片文件的张数。"""
+        return sum(1 for r in self.results if not r.from_docx)

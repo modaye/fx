@@ -25,6 +25,7 @@ __all__ = [
     "DateHit",
     "LONG_TERM_KEYWORDS",
     "extract_date_hits",
+    "find_stated_expiry",
     "has_long_term_marker",
     "normalize_text",
     "pick_expiry_candidate",
@@ -126,6 +127,12 @@ _NUM_DATE_RES: tuple[re.Pattern[str], ...] = (
 _CODE_PREFIX_RE = re.compile(r"[A-Za-z]{1,8}\s*$")
 
 _RANGE_SEPARATOR_RE = re.compile(r"[至到\-—–－~～]+")
+
+# 参保证明上要当真的「本证明有效期」。长的写法放前面，避免被短的截断。
+_STATED_EXPIRY_RE = re.compile(r"有效期至|有效期限|本证明有效期|截止日期|有效至|有效期")
+
+# 验证码、查询码上的「有效期」不是证件本身的有效期。
+_CAPTCHA_CONTEXT_RE = re.compile(r"验证码|查询码|校验码|二维码")
 
 
 @dataclass
@@ -429,6 +436,30 @@ def has_long_term_marker(lines: Sequence[OcrLine], *, flat_text: str | None = No
     text = flat_text if flat_text is not None else "".join(line.text for line in lines)
     normalized = normalize_text(text)
     return any(kw in normalized for kw in LONG_TERM_KEYWORDS)
+
+
+def find_stated_expiry(text: str) -> date | None:
+    """
+    在「有效期至 / 本证明有效期 / 截止日期」后 40 个字符内取日期。
+
+    多处命中时取最晚的那个，与使用者脚本一致。关键词前面紧挨着
+    「验证码 / 查询码 / 校验码 / 二维码」的命中被丢掉，避免把查询码的
+    有效期当成证件有效期。
+
+    Returns:
+        纸面有效期；没有可用日期时返回 ``None``。
+    """
+    source = normalize_text(text or "")
+    found: list[date] = []
+    for match in _STATED_EXPIRY_RE.finditer(source):
+        prefix = source[max(0, match.start() - 8) : match.start()]
+        if _CAPTCHA_CONTEXT_RE.search(prefix):
+            continue
+        window = source[match.end() : match.end() + 40]
+        hits, _spans = _iter_date_hits(window)
+        if hits:
+            found.append(hits[0].value)
+    return max(found) if found else None
 
 
 def pick_expiry_candidate(hits: Sequence[DateHit]) -> DateHit | None:

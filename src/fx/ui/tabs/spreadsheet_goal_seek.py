@@ -11,8 +11,8 @@ from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QPushButton, QWidget
 
 from fx.domain.goal_seek import MatchedGoalSeek, match_presets_to_headers
 from fx.services.excel.header import detect_excel_header_layout
-from fx.services.excel_metadata import is_workbook_extension
 from fx.services.excel_goal_seek_service import model_row_indices_to_excel_rows
+from fx.services.excel_metadata import is_workbook_extension
 from fx.services.virtual_fs import VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.host_shell import HostShell
@@ -72,9 +72,14 @@ class GoalSeekSheet(Protocol):
 
 def goal_seek_button_label(matched: MatchedGoalSeek) -> str:
     """工具栏按钮文案。规则有名称时带上名称。"""
-    label = matched.preset.label.strip()
-    if label:
-        return f"{label}(变量)求解"
+    return preset_button_label(matched.preset.label)
+
+
+def preset_button_label(label: str) -> str:
+    """由规则显示名得到工具栏按钮文案。"""
+    text = label.strip()
+    if text:
+        return f"{text}(变量)求解"
     return "(变量)求解"
 
 
@@ -103,7 +108,10 @@ class SpreadsheetGoalSeekController:
         self._actions.setVisible(False)
 
     def refresh(self, _sheet_name: str) -> None:
-        """按当前列名和全局规则重建按钮。正在求解时按钮保持禁用。"""
+        """按当前列名和全局规则重建按钮。正在求解时按钮保持禁用。
+
+        只有公式列和变量列都唯一对上表头的规则才会出现按钮。
+        """
         self.clear()
         sheet = self._sheet
         if not is_workbook_extension(sheet.file_format) or not sheet.raw_bytes:
@@ -114,28 +122,30 @@ class SpreadsheetGoalSeekController:
         if not presets:
             return
         try:
-            matches = match_presets_to_headers(sheet.preview_headers(), presets)
+            headers = sheet.preview_headers()
         except Exception as exc:  # noqa: BLE001
             from loguru import logger
 
-            logger.warning("[goal_seek] 表头匹配失败: {}", exc)
+            logger.warning("[goal_seek] 读取表头失败: {}", exc)
             return
-        if not matches:
+        matched = match_presets_to_headers(headers, presets)
+        if not matched:
             return
         busy = self.is_running()
-        for matched in matches:
-            button = QPushButton(goal_seek_button_label(matched))
+        for item in matched:
+            button = QPushButton(goal_seek_button_label(item), self._actions)
             button.setToolTip(
-                f"公式列：{matched.goal_header}\n"
-                f"变量列：{matched.var_header}\n"
-                f"目标值：{matched.preset.goal_value}\n"
+                f"公式列：{item.goal_header}\n"
+                f"变量列：{item.var_header}\n"
+                f"目标值：{item.preset.goal_value}\n"
                 "仅对左侧行头已勾选的数据行执行求解。"
             )
             button.setEnabled(not busy)
-            button.clicked.connect(lambda _checked=False, item=matched: self.start(item))
-            self._buttons[matched.preset.id] = button
+            button.clicked.connect(lambda _checked=False, current=item: self.start(current))
+            self._buttons[item.preset.id] = button
             self._layout.addWidget(button)
         self._actions.setVisible(True)
+        self._actions.adjustSize()
 
     def refresh_current(self) -> None:
         """设置对话框保存规则后，按当前工作表重画按钮。"""

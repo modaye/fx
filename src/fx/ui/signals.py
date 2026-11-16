@@ -60,6 +60,12 @@ class AppSignals(QObject):
     merge_pdf_local_requested = Signal()
     """合并本机多个 PDF（独立对话框）。"""
 
+    cert_scan_local_requested = Signal()
+    """选择本机文件夹，检查证件有效期。"""
+
+    cert_info_local_requested = Signal()
+    """选择本机文件夹，提取证件信息。"""
+
     # —— 批量 Word 生成任务中心（与状态栏任务进度并行）——
     generation_task_started = Signal(str, str, str, int)
     """``task_id, title, data_source_file_name, total_rows``"""

@@ -71,8 +71,9 @@ def test_toolbar_labels_and_default_visibility(qtbot) -> None:  # noqa: ANN001
     assert ui.config_btn.toolTip() == "配置表格中显示的列（只读预览下不可编辑单元格）"
     assert ui.excel_open_btn.text() == "Excel打开"
     assert ui.excel_open_btn.isHidden()
-    assert ui.gen_btn.text() == "生成文档"
-    assert ui.gen_btn.isHidden()
+    assert ui.generation_actions.isHidden()
+    assert ui.more_generation_btn.text() == "更多生成"
+    assert ui.more_generation_btn.isHidden()
     assert ui.validate_tpl_btn.text() == "校验模板标记"
     assert ui.validate_tpl_btn.isHidden()
     assert ui.goal_seek_actions.isHidden()

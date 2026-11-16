@@ -30,7 +30,10 @@ finally:
 
 ## OCR 资源
 
-需本机提供 `PaddleOCR-json.exe`，或通过环境变量指定：
+默认识别使用 RapidOCR（PP-OCRv6 medium）。首次识别会下载模型。
+设置 `LAYER_OCR_BACKEND=paddle` 可改用 PaddleOCR-json 1.4.1；RapidOCR 失败时也会退回它。
+
+PaddleOCR-json 需本机提供 `PaddleOCR-json.exe`，或通过环境变量指定：
 
 - `LAYER_PADDLEOCR_EXE`
 - `FX_LAYER_PADDLEOCR_EXE`

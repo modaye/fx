@@ -2,6 +2,10 @@
 
 控件全部以传入的父控件构造，构建完成后由 :class:`~fx.ui.tabs.spreadsheet_tab.SpreadsheetTab`
 持有并继续绑定模型与协作者；本模块不保存任何状态。
+
+批量生成入口按规则动态生成按钮：一条规则唯一对上一列模板时，
+Word 与 Excel 各出现一个「生成…文档」按钮。直接显示的按钮最多 3 个，
+其余放在「更多生成」菜单里。
 """
 
 from __future__ import annotations
@@ -53,7 +57,9 @@ class SpreadsheetTabUi:
     goal_seek_actions_layout: QHBoxLayout
     excel_open_btn: QPushButton
     config_btn: QPushButton
-    gen_btn: QPushButton
+    generation_actions: QWidget
+    generation_actions_layout: QHBoxLayout
+    more_generation_btn: QPushButton
     validate_tpl_btn: QPushButton
     model: DataFrameTableModel
     proxy: QSortFilterProxyModel
@@ -119,9 +125,17 @@ def build_spreadsheet_tab_ui(tab: QWidget, hooks: SpreadsheetTabUiHooks) -> Spre
     config_btn.clicked.connect(hooks.configure_columns)
     top.addWidget(config_btn)
 
-    gen_btn = QPushButton("生成文档")
-    gen_btn.setVisible(False)
-    top.addWidget(gen_btn)
+    generation_actions = QWidget(content)
+    generation_actions_layout = QHBoxLayout(generation_actions)
+    generation_actions_layout.setContentsMargins(0, 0, 0, 0)
+    generation_actions_layout.setSpacing(6)
+    generation_actions.setVisible(False)
+    top.addWidget(generation_actions)
+
+    more_generation_btn = QPushButton("更多生成")
+    more_generation_btn.setToolTip("当前表对上的生成入口较多，其余放在这里。")
+    more_generation_btn.setVisible(False)
+    top.addWidget(more_generation_btn)
 
     validate_tpl_btn = QPushButton("校验模板标记")
     validate_tpl_btn.setVisible(False)
@@ -177,7 +191,9 @@ def build_spreadsheet_tab_ui(tab: QWidget, hooks: SpreadsheetTabUiHooks) -> Spre
         goal_seek_actions_layout=goal_seek_actions_layout,
         excel_open_btn=excel_open_btn,
         config_btn=config_btn,
-        gen_btn=gen_btn,
+        generation_actions=generation_actions,
+        generation_actions_layout=generation_actions_layout,
+        more_generation_btn=more_generation_btn,
         validate_tpl_btn=validate_tpl_btn,
         model=model,
         proxy=proxy,

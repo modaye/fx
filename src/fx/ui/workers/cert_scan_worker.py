@@ -9,10 +9,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
 from loguru import logger
+from PySide6.QtCore import QThread, Signal
 
-from fx.services.cert_scan import run_cert_scan
+from fx.services.cert_scan import CertScanOptions, run_cert_scan
 from fx.services.workspace_catalog import open_workspace_vfs
 from fx_certscan.rules import RuleSet
 
@@ -55,6 +55,7 @@ class CertScanWorker(QThread):
         *,
         ocr: Callable[[bytes], list[dict]] | None = None,
         display_path: Callable[[str], str] | None = None,
+        include_docx_images: bool = True,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -63,8 +64,9 @@ class CertScanWorker(QThread):
         self._rule_set = rule_set
         self._ocr = ocr or default_ocr_engine
         self._display_path = display_path
+        self._options = CertScanOptions(scan_docx_images=include_docx_images)
 
-    def run(self) -> None:  # noqa: D102 - QThread 入口
+    def run(self) -> None:
         try:
             with open_workspace_vfs(self._workspace_root) as vfs:
                 result = run_cert_scan(
@@ -75,6 +77,7 @@ class CertScanWorker(QThread):
                     progress=self._emit_progress,
                     should_stop=self.isInterruptionRequested,
                     display_path=self._display_path,
+                    options=self._options,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.exception("证件有效期扫描失败: folder_id={}", self._folder_id)

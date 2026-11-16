@@ -226,10 +226,16 @@ def paragraph_ends_page(paragraph: Paragraph) -> bool:
 
 
 def is_page_break_only_paragraph(paragraph: Paragraph) -> bool:
-    """段落无可见文本且仅含分页符（易形成空白页）；含 Word 域则不视为可删空白页。"""
+    """
+    段落无可见文本且仅含分页符（易形成空白页）；含 Word 域或分节符则不视为可删空白页。
+
+    分节符段落往往同时带分页符（「下一页」分节），删掉它等同于删掉该节的页面设置。
+    """
     if paragraph.text.strip():
         return False
     if _paragraph_has_word_field(paragraph):
+        return False
+    if _paragraph_carries_section_properties(paragraph):
         return False
     return _has_page_break_in_paragraph(paragraph)
 
@@ -258,8 +264,10 @@ def is_heading_paragraph(paragraph: Paragraph) -> bool:
 
 
 def _should_remove_as_empty_heading(paragraph: Paragraph) -> bool:
-    """是否应按空标题删除；目录/域段落一律保留。"""
+    """是否应按空标题删除；目录/域段落与承载分节符的段落一律保留。"""
     if is_toc_or_field_paragraph(paragraph):
+        return False
+    if _paragraph_carries_section_properties(paragraph):
         return False
     if not is_heading_paragraph(paragraph):
         return False
@@ -278,6 +286,9 @@ def _is_empty_paragraph(paragraph: Paragraph) -> bool:
       塞进外层 ``<w:t>`` 时，``paragraph.text`` 只读直接子级 ``w:r/w:t``，
       会返回空串。若按文本判空删除，整段子文档正文随之消失；
     - 含图片 / 文本框 / OLE 对象：同样没有可见文本。
+    - 承载分节符（``w:pPr/w:sectPr``）：段落本身没有文本，但分节符记录着该节的
+      纸张方向（横向/纵向）、纸张大小、页边距与页眉页脚引用。删掉它，其后所有页面
+      会退回模板默认方向，表现为「横向页变成纵向」。
 
     判定顺序先走最便宜的文本检查，再退回 XML 结构检查。
     """
@@ -285,9 +296,21 @@ def _is_empty_paragraph(paragraph: Paragraph) -> bool:
         return False
     if _paragraph_has_word_field(paragraph):
         return False
+    if _paragraph_carries_section_properties(paragraph):
+        return False
     if paragraph.text.strip():
         return False
     return not _paragraph_has_embedded_content(paragraph)
+
+
+def _paragraph_carries_section_properties(paragraph: Paragraph) -> bool:
+    """
+    段落是否承载分节符（``w:pPr/w:sectPr``）。
+
+    这样的段落即使没有任何文字，也是页面设置的唯一载体：删除它会让该节的横向排版、
+    页边距与页眉页脚关系一并消失，所以清洗阶段必须视同「非空」保留。
+    """
+    return bool(paragraph._element.xpath("./w:pPr/w:sectPr"))
 
 
 def _paragraph_has_embedded_content(paragraph: Paragraph) -> bool:

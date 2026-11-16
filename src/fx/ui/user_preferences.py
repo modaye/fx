@@ -7,8 +7,23 @@ import json
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor
 
-from fx.domain.file_conflict import FileConflictStrategy, normalize_file_conflict_strategy
-from fx.domain.goal_seek import GoalSeekPreset, new_preset_id, preset_from_dict, preset_to_dict
+from fx.domain.file_conflict import (
+    FileConflictStrategy,
+    normalize_file_conflict_strategy,
+)
+from fx.domain.generation_rules import (
+    DocumentGenerationRule,
+    default_generation_rules,
+    new_generation_rule_id,
+    rule_from_dict,
+    rule_to_dict,
+)
+from fx.domain.goal_seek import (
+    GoalSeekPreset,
+    new_preset_id,
+    preset_from_dict,
+    preset_to_dict,
+)
 
 DEFAULT_SYSTEM_TITLE = "FX 文件资源管理"
 DEFAULT_NAVIGATION_SUBTITLE = "工作空间 · 目录树 · 预览与导入"
@@ -36,20 +51,24 @@ _DEFAULT_VALIDITY_URGENT_BG = "#FFE0B2"
 _DEFAULT_VALIDITY_WARN_BG = "#FFF9C4"
 
 _SETTINGS_KEY_GOAL_SEEK_PRESETS = "preferences/excel_goal_seek_presets"
+_SETTINGS_KEY_GENERATION_RULES = "preferences/document_generation_rules"
+
+_SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES = "preferences/cert_scan_include_docx_images"
+"""证件有效期扫描是否包含 Word 文档内嵌图片（默认开启）。"""
 
 _DEFAULT_GOAL_SEEK_PRESETS: tuple[GoalSeekPreset, ...] = (
     GoalSeekPreset(
         id="default-fengwang",
         label="封网后",
-        goal_header_pattern=r"封网后-状态方程",
-        var_header_pattern=r"封网后δn",
+        goal_header_pattern=r"设计手册封网后方程式",
+        var_header_pattern=r"设计手册封网后δn",
         goal_value=0.0,
     ),
     GoalSeekPreset(
         id="default-luoxian",
-        label="落线",
-        goal_header_pattern=r"落线-状态方程",
-        var_header_pattern=r"落线δn",
+        label="落线后",
+        goal_header_pattern=r"设计手册落线后状态-方程B",
+        var_header_pattern=r"设计手册落线后δn-变量B",
         goal_value=0.0,
     ),
 )
@@ -264,6 +283,23 @@ def write_validity_warn_bg_color(value: QColor) -> None:
     settings.setValue(_SETTINGS_KEY_VALIDITY_WARN_BG, value.name(QColor.NameFormat.HexRgb))
 
 
+def read_cert_scan_include_docx_images() -> bool:
+    """
+    证件有效期扫描是否同时检查 Word 文档中插入的证件图片（默认开启）。
+
+    很多证件以「拍照后插入 Word」的方式归档，只扫独立图片会漏掉这类材料。
+    """
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES, True)
+    return _bool_from_settings(raw, True)
+
+
+def write_cert_scan_include_docx_images(value: bool) -> None:
+    """持久化「扫描 Word 内嵌证件图片」开关。"""
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES, bool(value))
+
+
 def read_goal_seek_presets() -> list[GoalSeekPreset]:
     """读取全局 Excel 单变量求解规则列表（正则匹配表头）。"""
     settings = QSettings()
@@ -321,16 +357,75 @@ def write_goal_seek_presets(presets: list[GoalSeekPreset]) -> None:
     settings.setValue(_SETTINGS_KEY_GOAL_SEEK_PRESETS, payload)
 
 
+def read_document_generation_rules() -> list[DocumentGenerationRule]:
+    """读取全局生成文档规则。还没保存过时返回内置的「模板文件」规则。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_GENERATION_RULES)
+    if raw is None or raw == "":
+        return default_generation_rules()
+    try:
+        if isinstance(raw, str):
+            data = json.loads(raw)
+        elif isinstance(raw, (list, tuple)):
+            data = list(raw)
+        else:
+            return default_generation_rules()
+    except (json.JSONDecodeError, TypeError):
+        return default_generation_rules()
+    if not isinstance(data, list):
+        return default_generation_rules()
+    out: list[DocumentGenerationRule] = []
+    seen: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        rule = rule_from_dict(item)
+        if rule is None or rule.id in seen:
+            continue
+        seen.add(rule.id)
+        out.append(rule)
+    return out if out else default_generation_rules()
+
+
+def write_document_generation_rules(rules: list[DocumentGenerationRule]) -> None:
+    """持久化生成规则。空列表时恢复为内置的「模板文件」规则。"""
+    settings = QSettings()
+    cleaned: list[DocumentGenerationRule] = []
+    seen: set[str] = set()
+    for rule in rules:
+        pattern = rule.header_pattern.strip()
+        if not pattern:
+            continue
+        rule_id = rule.id.strip() or new_generation_rule_id()
+        if rule_id in seen:
+            continue
+        seen.add(rule_id)
+        cleaned.append(
+            DocumentGenerationRule(
+                id=rule_id,
+                label=rule.label.strip(),
+                header_pattern=pattern,
+                filename_header_pattern=rule.filename_header_pattern.strip(),
+            ),
+        )
+    if not cleaned:
+        cleaned = default_generation_rules()
+    payload = json.dumps([rule_to_dict(rule) for rule in cleaned], ensure_ascii=False)
+    settings.setValue(_SETTINGS_KEY_GENERATION_RULES, payload)
+
+
 __all__ = [
     "DEFAULT_NAVIGATION_SUBTITLE",
     "DEFAULT_SYSTEM_TITLE",
     "format_main_window_title",
+    "read_cert_scan_include_docx_images",
+    "read_document_generation_rules",
     "read_file_conflict_strategy",
     "read_goal_seek_presets",
-    "read_navigation_subtitle",
-    "read_system_title",
     "read_layer_double_pdf_dpi",
+    "read_navigation_subtitle",
     "read_save_as_reveal_in_explorer",
+    "read_system_title",
     "read_validity_column_substring",
     "read_validity_expired_bg_color",
     "read_validity_highlight_enabled",
@@ -338,12 +433,14 @@ __all__ = [
     "read_validity_urgent_within_days",
     "read_validity_warn_bg_color",
     "read_validity_warn_within_days",
+    "write_cert_scan_include_docx_images",
+    "write_document_generation_rules",
     "write_file_conflict_strategy",
     "write_goal_seek_presets",
-    "write_navigation_subtitle",
-    "write_system_title",
     "write_layer_double_pdf_dpi",
+    "write_navigation_subtitle",
     "write_save_as_reveal_in_explorer",
+    "write_system_title",
     "write_validity_column_substring",
     "write_validity_expired_bg_color",
     "write_validity_highlight_enabled",

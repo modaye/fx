@@ -36,7 +36,11 @@ from fx.services.workspace_catalog import WorkspaceCatalog
 from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
 from fx.services.workspace_session import WorkspaceSession
 from fx.ui.actions.registry import build_default_action_registry
-from fx.ui.cert_scan_ui import CertScanController
+from fx.ui.cert_info_extract_ui import (
+    CertInfoExtractController,
+    run_cert_info_extract_for_local_folder,
+)
+from fx.ui.cert_scan_ui import CertScanController, run_cert_scan_for_local_folder
 from fx.services.external_edit import ExternalEditCommit, ExternalEditService
 from fx.ui.background_tasks import BackgroundTaskBoard
 from fx.ui.dialogs.cert_rule_settings_dialog import load_cert_rules
@@ -57,7 +61,6 @@ from fx.ui.settings_actions import SettingsActions
 from fx.ui.docx_integrity_progress import DocxIntegrityProgress
 from fx.ui.external_open import NodeSystemOpener, NodeSystemOpenerDeps
 from fx.ui.tabs import SpecialTabRegistry, SpreadsheetTab, build_default_special_tab_registry
-from fx.ui.tabs.text_editor_tab import TextEditorTab
 from fx.ui.theme import apply_light_stylesheet, suppress_selection_accent
 from fx.ui.tree_area import TreeAreaController, TreeAreaDeps
 from fx.ui.tree_model import VfsTreeModel
@@ -120,6 +123,13 @@ class MainWindow(QMainWindow):
             run_rules_provider=load_cert_rules,
             refresh_host=self,
         )
+        self._cert_info_extract = CertInfoExtractController(
+            status_bar=self._status_bar,
+            signals=self._signals,
+            task_center=self._generation_task_center,
+            run_rules_provider=load_cert_rules,
+            refresh_host=self,
+        )
         self.background_tasks = BackgroundTaskBoard()
         install_document_export_tasks(self.background_tasks)
         self._imports = LocalImportController(self, self.background_tasks)
@@ -175,7 +185,6 @@ class MainWindow(QMainWindow):
                 settings=self._settings,
                 document_area=self._docs,
                 refresh_tree=self.refresh_tree,
-                save_active_tab=self._on_save_active_tab,
                 show_about=self._on_about,
                 open_navigation_tab=self._open_navigation_panel_tab,
             )
@@ -251,6 +260,12 @@ class MainWindow(QMainWindow):
         self._signals.merge_pdf_local_requested.connect(
             lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.MERGE_PDF)
         )
+        self._signals.cert_scan_local_requested.connect(
+            lambda: run_cert_scan_for_local_folder(self)
+        )
+        self._signals.cert_info_local_requested.connect(
+            lambda: run_cert_info_extract_for_local_folder(self)
+        )
         c = self._generation_task_center
         self._signals.generation_task_started.connect(c.on_task_started)
         self._signals.generation_task_progress.connect(c.on_task_progress)
@@ -283,6 +298,11 @@ class MainWindow(QMainWindow):
     def cert_scan_controller(self) -> CertScanController:
         """证件有效期扫描控制器（右键菜单等入口使用）。"""
         return self._cert_scan
+
+    @property
+    def cert_info_extract_controller(self) -> CertInfoExtractController:
+        """证件信息提取控制器（右键菜单等入口使用）。"""
+        return self._cert_info_extract
 
     def vfs_tree_model(self) -> VfsTreeModel | None:
         return self._tree_area.model
@@ -469,6 +489,10 @@ class MainWindow(QMainWindow):
         """变量求解规则保存后，重刷已打开数据表的求解入口。"""
         self._docs.refresh_spreadsheet_tabs(SpreadsheetTab.refresh_goal_seek_ui)
 
+    def refresh_all_spreadsheet_generation_ui(self) -> None:
+        """生成文档规则保存后，重刷已打开数据表的生成入口。"""
+        self._docs.refresh_spreadsheet_tabs(SpreadsheetTab.refresh_generation_ui)
+
     def open_workspace_filter_tab(self, query: str) -> None:
         """单例 Tab：列出工作空间内名称匹配的文件与文件夹。"""
         self._docs.open_workspace_filter_tab(query)
@@ -568,27 +592,6 @@ class MainWindow(QMainWindow):
         编排实现在 :class:`fx.ui.external_open.NodeSystemOpener`。
         """
         return self._node_opener.open_node(node_id, data=data, filename=filename, prefix=prefix)
-
-    def _on_save_active_tab(self) -> None:
-        w = self._docs.current_tab()
-        if isinstance(w, TextEditorTab):
-            try:
-                w.save()
-                self._after_file_maybe_workbook_refresh(w.node_id)
-                self._status_bar.show_info("已保存当前编辑页到工作区", 2500)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "保存失败", str(e))
-            return
-        if isinstance(w, SpreadsheetTab):
-            try:
-                w.save()
-                self._after_file_maybe_workbook_refresh(w.node_id)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "保存失败", str(e))
-
-    def _after_file_maybe_workbook_refresh(self, node_id: str) -> None:
-        """保存文本后若节点为 Excel 工作簿，刷新树中虚拟 sheet 列表缓存。"""
-        self._tree_area.notify_workbook_saved(node_id)
 
     def register_external_temp_open(self, node_id: str, path: Path) -> None:
         """登记通过临时文件从系统关联程序打开的文件；保存后监听器将字节写回对应虚拟节点。"""

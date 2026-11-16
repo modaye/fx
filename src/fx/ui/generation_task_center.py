@@ -371,17 +371,25 @@ class GenerationTaskCenter(QObject):
         rec.total_rows = int(getattr(result, "total", 0))
         rec.current = int(getattr(result, "processed", 0))
         rec.row_details = list(getattr(result, "row_details", []) or [])
-        # 证件扫描的每个明细行都对应一个 VFS 图片节点，任务中心据此支持点击定位
+        # 证件扫描的每个明细行都对应一个 VFS 文件节点（图片或含图的 Word 文档），
+        # 任务中心据此支持点击定位
         node_ids = list(getattr(result, "row_detail_node_ids", []) or [])
         if len(node_ids) != len(rec.row_details):
             node_ids = [None] * len(rec.row_details)
         rec.row_detail_output_node_ids = node_ids
         rec.output_display_path = getattr(result, "report_display_path", "") or "—"
         rec.output_anchor_node_id = getattr(result, "report_node_id", "") or None
-        rec.error_detail = None
         report_tip = getattr(result, "report_display_path", "")
-        if report_tip:
-            rec.error_detail = f"报告文件：{report_tip}"
+        rec.error_detail = f"报告文件：{report_tip}" if report_tip else None
+        # 扫描范围（是否含 Word 内嵌图片）写进状态说明，避免用户误以为漏扫了 Word
+        scope_tip = ""
+        scope_text = getattr(result, "scope_text", None)
+        if callable(scope_text):
+            try:
+                scope_tip = str(scope_text())
+            except Exception:  # noqa: BLE001
+                scope_tip = ""
+        rec.status_message = scope_tip or rec.status_message
         self._persist(task_id)
         self.changed.emit()
 

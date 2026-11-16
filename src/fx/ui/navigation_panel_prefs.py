@@ -21,8 +21,11 @@ NAV_WORD_TO_DOUBLE_PDF = "word_to_double_pdf"
 NAV_EXCEL_TO_DOUBLE_PDF = "excel_to_double_pdf"
 NAV_MERGE_DOCX = "merge_docx"
 NAV_MERGE_PDF = "merge_pdf"
+NAV_CERT_SCAN = "cert_scan"
+NAV_CERT_INFO = "cert_info"
 
 _SETTINGS_KEY_NAV_ACTIONS = "preferences/navigation_panel_actions"
+_SETTINGS_KEY_CERT_NAV_PROMOTED = "preferences/navigation_panel_cert_promoted"
 
 NAVIGATION_PANEL_COLUMNS_PER_ROW = 4
 """导航面板快捷卡片每行最多显示数量；超出自动换到下一行。"""
@@ -35,6 +38,21 @@ DEFAULT_NAVIGATION_ACTION_IDS: tuple[str, ...] = (
     NAV_WORD_TO_DOUBLE_PDF,
     NAV_MERGE_DOCX,
     NAV_MERGE_PDF,
+    NAV_CERT_SCAN,
+    NAV_CERT_INFO,
+)
+
+# 加上证件两项之前的默认集合。已保存成这一套的用户，下次读取时补上新入口。
+_LEGACY_DEFAULT_ACTION_IDS = frozenset(
+    {
+        NAV_IMPORT_FILES,
+        NAV_IMPORT_FOLDER,
+        NAV_REFRESH_TREE,
+        NAV_WORD_TO_PDF,
+        NAV_WORD_TO_DOUBLE_PDF,
+        NAV_MERGE_DOCX,
+        NAV_MERGE_PDF,
+    }
 )
 
 ALL_NAVIGATION_ACTION_IDS: tuple[str, ...] = (
@@ -49,6 +67,8 @@ ALL_NAVIGATION_ACTION_IDS: tuple[str, ...] = (
     NAV_WORD_TO_DOUBLE_PDF,
     NAV_MERGE_DOCX,
     NAV_MERGE_PDF,
+    NAV_CERT_SCAN,
+    NAV_CERT_INFO,
 )
 
 
@@ -153,6 +173,22 @@ NAVIGATION_ACTION_SPECS: dict[str, NavigationActionSpec] = {
         "将多个本机 PDF 按顺序合并为一个文件",
         "merge_pdf_local_requested",
     ),
+    NAV_CERT_SCAN: NavigationActionSpec(
+        NAV_CERT_SCAN,
+        "检查证件有效期",
+        "🔍",
+        "检查证件有效期",
+        "选择本机文件夹，识别证件是否过期并生成 Excel",
+        "cert_scan_local_requested",
+    ),
+    NAV_CERT_INFO: NavigationActionSpec(
+        NAV_CERT_INFO,
+        "提取证件信息",
+        "🧾",
+        "提取证件信息",
+        "选择本机文件夹，按证件类型抽出字段并生成 Excel",
+        "cert_info_local_requested",
+    ),
 }
 
 
@@ -212,9 +248,31 @@ def read_navigation_panel_action_ids() -> list[str]:
     settings = QSettings()
     raw = settings.value(_SETTINGS_KEY_NAV_ACTIONS)
     ids = _ids_from_settings_raw(raw)
-    if ids:
+    if not ids:
+        return list(DEFAULT_NAVIGATION_ACTION_IDS)
+    return _promote_legacy_defaults(settings, ids)
+
+
+def _promote_legacy_defaults(settings: QSettings, ids: list[str]) -> list[str]:
+    """
+    旧的默认导航没有证件两项。
+
+    只升级一次：保存内容恰好是那一套旧默认时补上并写回。
+    记过标记之后，用户再取消勾选也不会被加回来。
+    """
+    if settings.value(_SETTINGS_KEY_CERT_NAV_PROMOTED):
         return ids
-    return list(DEFAULT_NAVIGATION_ACTION_IDS)
+    settings.setValue(_SETTINGS_KEY_CERT_NAV_PROMOTED, "1")
+    if set(ids) != _LEGACY_DEFAULT_ACTION_IDS:
+        settings.sync()
+        return ids
+    promoted = list(ids)
+    for action_id in (NAV_CERT_SCAN, NAV_CERT_INFO):
+        if action_id not in promoted:
+            promoted.append(action_id)
+    settings.setValue(_SETTINGS_KEY_NAV_ACTIONS, ",".join(promoted))
+    settings.sync()
+    return promoted
 
 
 def write_navigation_panel_action_ids(action_ids: Sequence[str]) -> None:
@@ -245,6 +303,8 @@ __all__ = [
     "NAV_EXCEL_TO_DOUBLE_PDF",
     "NAV_MERGE_DOCX",
     "NAV_MERGE_PDF",
+    "NAV_CERT_SCAN",
+    "NAV_CERT_INFO",
     "read_navigation_panel_action_ids",
     "write_navigation_panel_action_ids",
 ]

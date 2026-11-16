@@ -10,7 +10,11 @@ from typing import TYPE_CHECKING, Protocol
 
 from PySide6.QtWidgets import QMenu, QWidget
 
+from fx.ui.dialogs.cert_profile_settings_dialog import CertProfileSettingsDialog
 from fx.ui.dialogs.cert_rule_settings_dialog import CertRuleSettingsDialog
+from fx.ui.dialogs.document_generation_settings_dialog import (
+    DocumentGenerationSettingsDialog,
+)
 from fx.ui.dialogs.double_pdf_settings_dialog import DoublePdfSettingsDialog
 from fx.ui.dialogs.excel_goal_seek_settings_dialog import ExcelGoalSeekSettingsDialog
 from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
@@ -48,6 +52,9 @@ class SettingsActionHost(Protocol):
     def refresh_all_spreadsheet_goal_seek_ui(self) -> None:
         """变量求解规则变更后重刷已打开数据表的求解入口。"""
 
+    def refresh_all_spreadsheet_generation_ui(self) -> None:
+        """生成文档规则变更后重刷已打开数据表的生成入口。"""
+
 
 class SettingsActions:
     """菜单里每一项设置动作的落点。"""
@@ -65,6 +72,8 @@ class SettingsActions:
         menu.addAction("转换为双层 PDF 设置…", self.open_double_pdf_settings)
         menu.addAction("有效期标识字符设置", self.open_validity_period_settings)
         menu.addAction("证件有效期规则…", self.open_cert_rule_settings)
+        menu.addAction("证件信息提取设置…", self.open_cert_profile_settings)
+        menu.addAction("生成文档规则…", self.open_document_generation_settings)
         menu.addAction("Excel 变量求解规则…", self.open_excel_goal_seek_settings)
         menu.addSeparator()
         menu.addAction("导出文件设置…", self.open_preferences)
@@ -111,10 +120,21 @@ class SettingsActions:
             self._host.refresh_all_spreadsheet_goal_seek_ui()
             self._host.status_bar.show_info("已保存 Excel 变量求解规则", _SAVED_TIMEOUT_MS)
 
+    def open_document_generation_settings(self) -> None:
+        """打开批量生成文档的模板列规则设置。"""
+        if DocumentGenerationSettingsDialog(self._host.widget()).exec():
+            self._host.refresh_all_spreadsheet_generation_ui()
+            self._host.status_bar.show_info("已保存生成文档规则", _SAVED_TIMEOUT_MS)
+
     def open_cert_rule_settings(self) -> None:
         """打开证件图片有效期扫描的全局规则设置。"""
         if CertRuleSettingsDialog(self._host.widget()).exec():
             self._host.status_bar.show_info("已保存证件有效期规则", _SAVED_TIMEOUT_MS)
+
+    def open_cert_profile_settings(self) -> None:
+        """打开「提取证件信息」的证件类型、列映射和字段提取规则设置。"""
+        if CertProfileSettingsDialog(self._host.widget()).exec():
+            self._host.status_bar.show_info("已保存证件类型档案", _SAVED_TIMEOUT_MS)
 
 
 __all__ = ["SettingsActionHost", "SettingsActions"]
