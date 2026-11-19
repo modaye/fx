@@ -1,0 +1,19 @@
+[project]
+name = "docxtpl"
+version = "0.20.2+fx.1"
+description = "FX 本地 fork：基于 docxtpl 0.20.2，子文档合并默认保留样式（docxcompose preserve_styles）"
+readme = "README.md"
+authors = [
+    { name = "modaye", email = "44232619+modaye@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "python-docx>=1.1.0",
+    "jinja2>=3.0",
+    "lxml>=4.9",
+    "docxcompose>=2.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.7,<0.11.0"]
+build-backend = "uv_build"

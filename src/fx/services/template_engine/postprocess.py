@@ -3,6 +3,11 @@
 本模块全是无状态纯函数：输入一份内存中的 ``Document``（或已落盘的 .docx 路径），就地清理并
 返回是否改动。批量渲染走 :func:`apply_postprocess`，在第一次保存前完成；
 :func:`postprocess_document` 留给已经写盘的文件。
+
+判空策略（避免误删流程图 / OLE / 域 / 分节符）：
+**默认保留，白名单才删。** 只有段落 XML 全部是 Word 主命名空间下的「空白脚手架」
+（段落/run 属性、空白 ``w:t`` 等）才视为可删空段。任何非 ``w:`` 内容、未知 run 内容、
+图片/OLE/域/表格/分节符都视为有内容。黑名单补丁无法穷尽真实 Word 文档。
 """
 
 from __future__ import annotations
@@ -15,6 +20,52 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 from loguru import logger
+
+# OOXML WordprocessingML 主命名空间。其它命名空间（VML / DrawingML / Math / mc…）一律保留。
+_WML_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+# 可出现在「纯空白段」里的 w: 元素（内容层）。属性层（pPr/rPr 子树）另案处理。
+_BLANK_SCAFFOLD_LOCALS = frozenset(
+    {
+        "pPr",
+        "r",
+        "rPr",
+        "t",  # 仅空白文本；非空白在扫描时另行拒绝
+        "bookmarkStart",
+        "bookmarkEnd",
+        "proofErr",
+        "lastRenderedPageBreak",
+        "cr",  # 软回车，可视作空白脚手架
+        "tab",  # 仅 tab 的段仍算版面空白；若需保留可移出
+    }
+)
+
+# 明确表示「有内容 / 有结构」的 w: 元素——即使没有可见文字也绝不能删。
+_CONTENT_LOCALS = frozenset(
+    {
+        "drawing",
+        "pict",
+        "object",
+        "tbl",
+        "sectPr",
+        "fldChar",
+        "instrText",
+        "fldSimple",
+        "hyperlink",
+        "subDoc",
+        "commentReference",
+        "footnoteReference",
+        "endnoteReference",
+        "del",
+        "ins",
+        "moveFrom",
+        "moveTo",
+        "sdt",
+        "txbxContent",
+        "ruby",
+        "sym",
+    }
+)
 
 
 def apply_postprocess(doc: Document, table_row_keywords: list[str]) -> bool:
@@ -246,61 +297,162 @@ def is_toc_or_field_paragraph(paragraph: Paragraph) -> bool:
 
 
 def is_heading_paragraph(paragraph: Paragraph) -> bool:
+    """
+    段落是否为可参与「空标题清理」的大纲标题。
+
+    图/表题注样式名常含「标题」（如 ``表格标题``、``正文图标题``），但不是章节标题；
+    若当作标题，无字的题注段（只承载流程图 OLE / 图片）会被误删。
+    """
     style = getattr(paragraph, "style", None)
     while style is not None:
         style_name = getattr(style, "name", "")
-        if style_name:
-            lower_name = str(style_name).lower()
-            if "heading" in lower_name or "标题" in lower_name:
-                return True
+        if style_name and _style_name_looks_like_heading(str(style_name)):
+            return True
         style = getattr(style, "base_style", None)
 
     for style_element in paragraph._element.xpath(".//w:pStyle"):
         value = style_element.get(qn("w:val"))
-        if value and ("Heading" in value or "标题" in value):
+        if value and _style_name_looks_like_heading(value):
             return True
 
     return bool(paragraph._element.xpath(".//w:outlineLvl"))
 
 
-def _should_remove_as_empty_heading(paragraph: Paragraph) -> bool:
-    """是否应按空标题删除；目录/域段落与承载分节符的段落一律保留。"""
-    if is_toc_or_field_paragraph(paragraph):
+def _style_name_looks_like_heading(style_name: str) -> bool:
+    """样式名是否像章节标题；排除图/表题注与 Caption。"""
+    text = style_name.strip()
+    if not text:
         return False
-    if _paragraph_carries_section_properties(paragraph):
+    lower_name = text.lower()
+    if _is_caption_style_name(text, lower_name):
+        return False
+    return "heading" in lower_name or "标题" in text
+
+
+def _is_caption_style_name(style_name: str, lower_name: str | None = None) -> bool:
+    """图/表题注样式：含「表格标题」「图标题」等，或英文 Caption。"""
+    lowered = lower_name if lower_name is not None else style_name.lower()
+    if "caption" in lowered:
+        return True
+    caption_markers = (
+        "表格标题",
+        "表标题",
+        "图标题",
+        "正文图标题",
+        "图片标题",
+        "题注",
+    )
+    return any(marker in style_name for marker in caption_markers)
+
+
+def _should_remove_as_empty_heading(paragraph: Paragraph) -> bool:
+    """
+    是否应按空标题删除。
+
+    只删「确认是空白脚手架」或「仅编号且无结构内容」的大纲标题；
+    目录/域/分节符/任何非脚手架内容一律保留。
+    """
+    if is_toc_or_field_paragraph(paragraph):
         return False
     if not is_heading_paragraph(paragraph):
         return False
-    return _is_empty_paragraph(paragraph) or _is_only_number_paragraph(paragraph)
+    if _is_structurally_blank_paragraph(paragraph):
+        return True
+    # 仅编号标题：必须仍然「除文字外无结构内容」，避免删掉带图的伪标题段。
+    if _is_only_number_paragraph(paragraph) and _paragraph_has_only_text_scaffold(paragraph):
+        return True
+    return False
 
 
 def _is_empty_paragraph(paragraph: Paragraph) -> bool:
     """
-    判断段落是否为空。
+    段落是否可作为「空行」删除。
 
-    与外部 ``remove_blank.py`` 一致：含分页符视为非空。
-    额外三类段落也必须保留，否则会丢内容：
-
-    - 含 Word 域（目录 TOC 等）：压缩空段会拆掉域结构；
-    - 含嵌套内容（``.//w:p`` / ``.//w:tbl`` / 绘图对象）：docxtpl 把子文档正文
-      塞进外层 ``<w:t>`` 时，``paragraph.text`` 只读直接子级 ``w:r/w:t``，
-      会返回空串。若按文本判空删除，整段子文档正文随之消失；
-    - 含图片 / 文本框 / OLE 对象：同样没有可见文本。
-    - 承载分节符（``w:pPr/w:sectPr``）：段落本身没有文本，但分节符记录着该节的
-      纸张方向（横向/纵向）、纸张大小、页边距与页眉页脚引用。删掉它，其后所有页面
-      会退回模板默认方向，表现为「横向页变成纵向」。
-
-    判定顺序先走最便宜的文本检查，再退回 XML 结构检查。
+    采用结构白名单：只有纯空白脚手架才为 True。``paragraph.text`` 为空不足以判定——
+    子文档嵌套、OLE 流程图、分节符、域都可能没有可见文字。
     """
-    if _has_page_break_in_paragraph(paragraph):
-        return False
-    if _paragraph_has_word_field(paragraph):
-        return False
-    if _paragraph_carries_section_properties(paragraph):
-        return False
-    if paragraph.text.strip():
-        return False
-    return not _paragraph_has_embedded_content(paragraph)
+    return _is_structurally_blank_paragraph(paragraph)
+
+
+def _is_structurally_blank_paragraph(paragraph: Paragraph) -> bool:
+    """
+    段落 XML 是否全部是可安全删除的空白脚手架。
+
+    规则（默认保留，白名单才删）：
+
+    1. 出现非 Word 主命名空间节点 → 有内容（VML/DrawingML/Math/mc…）；
+    2. 出现已知内容标签（drawing/object/tbl/sectPr/域…）→ 有内容；
+    3. 出现不在脚手架白名单、且不在 ``pPr``/``rPr`` 属性子树内的 ``w:`` 节点 → 有内容
+       （未知 run 内容 fail-closed，避免再靠黑名单追新标签）；
+    4. ``w:t`` 含非空白文字 → 有内容；
+    5. 分页符 ``w:br[@w:type='page']`` → 有内容（空白页逻辑另处理）。
+    """
+    return _scan_paragraph_structure(paragraph) == "blank"
+
+
+def _paragraph_has_only_text_scaffold(paragraph: Paragraph) -> bool:
+    """段落除文字/空白脚手架外，没有图片、域、分节等结构内容。"""
+    return _scan_paragraph_structure(paragraph) in {"blank", "text_only"}
+
+
+def _scan_paragraph_structure(paragraph: Paragraph) -> str:
+    """
+    扫描段落结构。
+
+    Returns:
+        ``blank``：可删空行；
+        ``text_only``：仅有文字 + 脚手架（可用于「仅编号标题」）；
+        ``content``：含必须保留的结构。
+    """
+    root = paragraph._element
+    has_text = False
+    for node in root.iter():
+        if node is root:
+            continue
+        tag = node.tag
+        if not isinstance(tag, str):
+            continue
+        ns, local = _split_tag(tag)
+        if ns and ns != _WML_NS:
+            return "content"
+        if local in _CONTENT_LOCALS:
+            return "content"
+        # docxtpl 子文档会把整段正文嵌进外层 w:t，形成嵌套 w:p —— 绝不能当脚手架。
+        if local == "p":
+            return "content"
+        if local == "br" and node.get(qn("w:type")) == "page":
+            return "content"
+        if local == "t":
+            if (node.text or "").strip():
+                has_text = True
+            continue
+        if local in _BLANK_SCAFFOLD_LOCALS:
+            continue
+        if _is_under_property_container(node, root):
+            # pPr / rPr 下的字体、缩进、加粗等纯样式属性，不影响「是否空段」。
+            continue
+        # 未知的 w: 内容节点：fail-closed，宁可留下空行，不可丢内容。
+        return "content"
+    return "text_only" if has_text else "blank"
+
+
+def _split_tag(tag: str) -> tuple[str, str]:
+    """把 ``{ns}local`` 拆成命名空间与本地名；无命名空间时 ns 为空串。"""
+    if tag.startswith("{") and "}" in tag:
+        ns, local = tag[1:].split("}", 1)
+        return ns, local
+    return "", tag
+
+
+def _is_under_property_container(node: Any, root: Any) -> bool:
+    """节点是否位于 ``w:pPr`` / ``w:rPr`` 子树（纯样式，可忽略）。"""
+    current = node.getparent() if node is not root else None
+    while current is not None and current is not root:
+        _ns, local = _split_tag(current.tag) if isinstance(current.tag, str) else ("", "")
+        if local in {"pPr", "rPr"}:
+            return True
+        current = current.getparent()
+    return False
 
 
 def _paragraph_carries_section_properties(paragraph: Paragraph) -> bool:
@@ -315,26 +467,11 @@ def _paragraph_carries_section_properties(paragraph: Paragraph) -> bool:
 
 def _paragraph_has_embedded_content(paragraph: Paragraph) -> bool:
     """
-    段落是否携带「无可见文本但有内容」的结构。
+    段落是否含必须保留的非文字结构（供测试与调用方显式查询）。
 
-    覆盖 docxtpl 子文档嵌套（``w:p`` 套在 ``w:t`` 内）、内嵌表格、图片、文本框与
-    OLE 对象；这类段落绝不能当作空段删除。
-
-    XPath 只用 python-docx 已注册的 ``w:`` 前缀；其它命名空间（如 ``mc:AlternateContent``）
-    改用 ``local-name()`` 匹配，避免 ``Undefined namespace prefix``。
+    与 :func:`_is_structurally_blank_paragraph` 互补：非 blank 且扫描结果为 content。
     """
-    element = paragraph._element
-    for path in (
-        ".//w:p",  # 子文档正文被包进外层 w:t
-        ".//w:tbl",  # 单元格里的嵌套表格
-        ".//w:drawing",  # 图片 / 形状
-        ".//w:pict",  # VML 图形
-        ".//w:object",  # OLE 嵌入对象
-        ".//*[local-name()='AlternateContent']",  # 兼容性内容（含图形）
-    ):
-        if element.xpath(path):
-            return True
-    return False
+    return _scan_paragraph_structure(paragraph) == "content"
 
 
 def _paragraph_starts_new_page(paragraph: Paragraph) -> bool:
@@ -353,9 +490,17 @@ def _table_contains_any_keyword(table: Any, keywords: list[str]) -> bool:
 
 
 def _table_row_is_all_cells_empty(row: Any) -> bool:
-    """行内每个单元格均无可见文本（合并单元格在 python-docx 中可能重复出现，逐格检查即可）。"""
+    """
+    行内每个单元格是否均为结构空白。
+
+    不能只看 ``cell.text``：单元格里可能只有图片/OLE/嵌套表而无字。
+    """
     for cell in row.cells:
-        if (cell.text or "").strip():
+        for paragraph in cell.paragraphs:
+            if not _is_structurally_blank_paragraph(paragraph):
+                return False
+        # 单元格内嵌表格：有表即有内容
+        if cell.tables:
             return False
     return True
 
@@ -410,9 +555,17 @@ def _has_page_break_in_paragraph(paragraph: Paragraph) -> bool:
 
 
 def _is_only_number_paragraph(paragraph: Paragraph) -> bool:
+    """
+    段落是否「只有编号、没有标题正文」（如 ``1.1``、``（1）``）。
+
+    空段落不算「仅编号」：空标题是否可删由 :func:`_is_empty_paragraph` 判定。
+    若这里把空串当成仅编号，会与「含图片/OLE 的非空判定」打架——
+    ``_is_empty_paragraph`` 因内嵌图形返回 False，本函数却对空串返回 True，
+    空标题清理仍会删掉流程图所在段。
+    """
     text = paragraph.text.strip()
     if not text:
-        return True
+        return False
     patterns = [
         r"^[0-9]+[\.、．].*$",
         r"^[一二三四五六七八九十百千万]+[\.、．].*$",

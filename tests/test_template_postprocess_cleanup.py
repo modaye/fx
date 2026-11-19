@@ -139,3 +139,95 @@ def test_postprocess_preserves_toc_field_structure(tmp_path: Path) -> None:
     # 真正空标题应被删掉
     headings = [p for p in out.paragraphs if is_heading_paragraph(p)]
     assert all(p.text.strip() for p in headings if not is_toc_or_field_paragraph(p))
+
+
+def test_postprocess_keeps_flowchart_under_caption_style(tmp_path: Path) -> None:
+    """
+    「表格标题」样式下的无字流程图段不得被空标题清理删掉。
+
+    真实标书子文档里，Visio/OLE 流程图常落在 ``表格标题*`` 段落：无可见文字，
+    但样式名含「标题」。旧逻辑把它当空标题删除，生成结果会丢流程图。
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    from fx.services.template_engine.postprocess import (
+        _is_structurally_blank_paragraph,
+        apply_postprocess,
+    )
+
+    doc = Document()
+    doc.add_paragraph("2）施工流程")
+
+    caption_style_name = "表格标题"
+    try:
+        style = doc.styles.add_style(caption_style_name, 1)  # WD_STYLE_TYPE.PARAGRAPH == 1
+    except ValueError:
+        style = doc.styles[caption_style_name]
+    style.font.bold = True
+
+    flow = doc.add_paragraph(style=caption_style_name)
+    run = flow.add_run()
+    # VML 落在非 w: 命名空间；即便没有 w:object，白名单判空也应保留。
+    ole = OxmlElement("w:object")
+    shape = OxmlElement("v:shape")
+    shape.set("style", "width:100pt;height:60pt")
+    imagedata = OxmlElement("v:imagedata")
+    imagedata.set(qn("r:id"), "rId999")
+    shape.append(imagedata)
+    ole.append(shape)
+    run._r.append(ole)
+
+    foreign_only = doc.add_paragraph(style=caption_style_name)
+    foreign_run = foreign_only.add_run()
+    alone = OxmlElement("v:shape")
+    alone.set("style", "width:10pt;height:10pt")
+    foreign_run._r.append(alone)
+
+    title = doc.add_paragraph("悬索封网跨越架施工流程图", style=caption_style_name)
+    for run in title.runs:
+        run.bold = True
+    doc.add_heading("", level=1)  # 仍应删除的真正空标题
+    doc.add_paragraph("正文")
+
+    assert not is_heading_paragraph(flow)
+    assert not is_heading_paragraph(title)
+    assert not _is_structurally_blank_paragraph(flow)
+    assert not _is_structurally_blank_paragraph(foreign_only)
+
+    apply_postprocess(doc, [])
+
+    texts = [p.text.strip() for p in doc.paragraphs]
+    assert "2）施工流程" in texts
+    assert "悬索封网跨越架施工流程图" in texts
+    assert "正文" in texts
+    assert any(p._element.xpath(".//w:object") for p in doc.paragraphs)
+    assert any(
+        e.tag.endswith("}shape")
+        for p in doc.paragraphs
+        for e in p._element.iter()
+        if isinstance(e.tag, str)
+    )
+    bold_caption = next(p for p in doc.paragraphs if p.text.strip() == "悬索封网跨越架施工流程图")
+    assert any(run.bold for run in bold_caption.runs)
+    headings = [p for p in doc.paragraphs if is_heading_paragraph(p)]
+    assert all(p.text.strip() for p in headings)
+
+
+def test_unknown_run_content_is_never_treated_as_blank() -> None:
+    """未知 w: run 子节点必须 fail-closed：宁可留空行，不可当空白删掉。"""
+    from docx.oxml import OxmlElement
+
+    from fx.services.template_engine.postprocess import (
+        _is_structurally_blank_paragraph,
+        collapse_extra_empty_paragraphs,
+    )
+
+    doc = Document()
+    holder = doc.add_paragraph()
+    run = holder.add_run()
+    run._r.append(OxmlElement("w:customXml"))
+
+    assert not _is_structurally_blank_paragraph(holder)
+    collapse_extra_empty_paragraphs(doc, max_empty=0)
+    assert any(p._element.xpath(".//*[local-name()='customXml']") for p in doc.paragraphs)

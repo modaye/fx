@@ -11,8 +11,8 @@ dependencies = [
     "openpyxl>=3.1.5",
     "pandas>=2.2.0",
     "pyarrow>=19.0.0",
-    "docxtpl>=0.20.2",
-    "docxcompose>=1.4.0",
+    "docxtpl",
+    "docxcompose>=2.2.0",
     "fsspec>=2026.3.0",
     "loguru>=0.7.3",
     "pydantic-settings>=2.14.0",
@@ -61,9 +61,11 @@ members = [
     "layer",
     "fx-license",
     "fx-certscan",
+    "fx-docxtpl",
 ]
 
 [tool.uv.sources]
 layer = { workspace = true }
 fx-license = { workspace = true }
 fx-certscan = { workspace = true }
+docxtpl = { workspace = true }

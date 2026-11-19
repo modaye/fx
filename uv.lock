@@ -12,6 +12,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "docxtpl",
     "fx",
     "fx-certscan",
     "fx-license",
@@ -272,30 +273,35 @@ wheels = [
 
 [[package]]
 name = "docxcompose"
-version = "2.1.0"
+version = "2.2.0"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
 dependencies = [
     { name = "babel" },
     { name = "lxml" },
     { name = "python-docx" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/d3/c7/4c1473b012da40ad58aa67a050e7350e95aa8f18a3e0ffc8b8e8e69ac6c1/docxcompose-2.1.0.tar.gz", hash = "sha256:2b19c3fa0a75905832c6518c302ab3a1fd4d41bf5aa58ad677fc83e4052ad7c0" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/0d/10/d0941047b177c0b6eb95138b15949ca59a8ddb1d7266d10dc384d0dba681/docxcompose-2.2.0.tar.gz", hash = "sha256:e2c69703a2fefad4471aad82861a1c5d7b3f4a669510de504bb36f41f66f6d3e" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/89/53/90824863ad89e267aadaef28a3a083b2cc7ddd5a0d8e7981cc89c2342c50/docxcompose-2.1.0-py3-none-any.whl", hash = "sha256:c8dbff4b7a24349b7766a474dae47930aba39379ba5ac57c6cf8d07c20d67581" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/e4/70/121090145cb543e48da7421e64036e6484bfbbc40fc619d73599dc22eb2e/docxcompose-2.2.0-py3-none-any.whl", hash = "sha256:fcfec8b0ba7d341bd3280cb92b571ed2f9e868bbd0d6750ea9539e0ab0bb49a1" },
 ]
 
 [[package]]
 name = "docxtpl"
-version = "0.20.2"
-source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
+version = "0.20.2+fx.1"
+source = { editable = "fx-docxtpl" }
 dependencies = [
+    { name = "docxcompose" },
     { name = "jinja2" },
     { name = "lxml" },
     { name = "python-docx" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/b2/b4/4435f3fcb1357ec441079c4af1dda3ea926fad6dcead4aed2d93b369944e/docxtpl-0.20.2.tar.gz", hash = "sha256:eddf3350d70b4d123208e801d585bcb313d21044a377a14f75a66d0965841de1" }
-wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/a4/ad/e07939d8e020e513d3860400413ba1e0e06102c469639b440d921337efef/docxtpl-0.20.2-py3-none-any.whl", hash = "sha256:626d5c570a46a62b2ca73b4d08f1c240fa031a5bc45371e1466a4fe184923d10" },
+
+[package.metadata]
+requires-dist = [
+    { name = "docxcompose", specifier = ">=2.2.0" },
+    { name = "jinja2", specifier = ">=3.0" },
+    { name = "lxml", specifier = ">=4.9" },
+    { name = "python-docx", specifier = ">=1.1.0" },
 ]
 
 [[package]]
@@ -375,8 +381,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "docx2pdf", specifier = ">=0.1.8" },
-    { name = "docxcompose", specifier = ">=1.4.0" },
-    { name = "docxtpl", specifier = ">=0.20.2" },
+    { name = "docxcompose", specifier = ">=2.2.0" },
+    { name = "docxtpl", editable = "fx-docxtpl" },
     { name = "fsspec", specifier = ">=2026.3.0" },
     { name = "fx-certscan", editable = "fx-certscan" },
     { name = "fx-license", editable = "fx-license" },
