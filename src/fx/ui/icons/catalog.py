@@ -209,6 +209,18 @@ class Icons:
         </svg>'''
         )
 
+    @staticmethod
+    def reference_folder() -> QIcon:
+        """引用目录：紫色文件夹加链接箭头，和普通橙色文件夹区分开。"""
+        return icon_from_svg_string(
+            '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="#6A1B9A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            <path d="M10 13h4"/>
+            <path d="M13 11l2 2-2 2"/>
+        </svg>'''
+        )
+
     # -- 按扩展名 --
 
     @staticmethod

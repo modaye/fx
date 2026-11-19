@@ -11,10 +11,19 @@ from typing import Any
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 
 from fx.domain.dtos import NodeDTO
+from fx.domain.reference_directory import spec_from_extra
 from fx.services.directory_visibility import DirectoryVisibilityPolicy
+from fx.services.reference_directory import ReferenceDirectoryService
 from fx.services.virtual_fs import VirtualFsService
 from fx.ui.file_icon_registry import FileIconRegistry
+from fx.ui.icons import Icons
 from fx.ui.node_display import format_local_datetime, human_size, type_label
+from fx.ui.reference_appearance import (
+    PROJECTION_TEXT_COLOR,
+    PROJECTION_TOOLTIP,
+    REFERENCE_FOLDER_COLOR,
+    reference_folder_tooltip,
+)
 
 __all__ = ["FolderTableModel"]
 
@@ -31,11 +40,13 @@ class FolderTableModel(QAbstractTableModel):
         icons: FileIconRegistry,
         *,
         directory_visibility: DirectoryVisibilityPolicy | None = None,
+        projection_anchor: str | None = None,
     ) -> None:
         super().__init__()
         self._vfs = vfs
         self._icons = icons
         self._visibility = directory_visibility
+        self._projection_anchor = projection_anchor
         self._folder_id = folder_id
         self._filter_lower: str = ""
         self._sort_column: int | None = None
@@ -122,9 +133,15 @@ class FolderTableModel(QAbstractTableModel):
         )
 
     def _reload(self) -> None:
-        rows = list(self._vfs.list_children_ordered(self._folder_id))
-        if self._visibility is not None:
-            rows = self._visibility.filter_nodes(rows, self._vfs)
+        anchor = self._projection_anchor
+        if anchor:
+            rows = ReferenceDirectoryService(self._vfs).listing(anchor, self._folder_id)
+            if self._folder_id != anchor and self._visibility is not None:
+                rows = self._visibility.filter_nodes(rows, self._vfs)
+        else:
+            rows = list(self._vfs.list_children_ordered(self._folder_id))
+            if self._visibility is not None:
+                rows = self._visibility.filter_nodes(rows, self._vfs)
         self._all_rows = rows
         self._apply_filter()
 
@@ -168,18 +185,35 @@ class FolderTableModel(QAbstractTableModel):
             return None
         node = self._rows[index.row()]
         col = index.column()
-        if role == Qt.ItemDataRole.ToolTipRole:
+        reference_dir = spec_from_extra(node.extra) is not None
+        projected = self._projection_anchor is not None
+        if role == Qt.ItemDataRole.ToolTipRole and col == 0:
+            if reference_dir:
+                return reference_folder_tooltip(self._vfs, dict(node.extra))
+            if projected:
+                return PROJECTION_TOOLTIP
+            return None
+        if role == Qt.ItemDataRole.ForegroundRole and col == 0:
+            if reference_dir:
+                return REFERENCE_FOLDER_COLOR
+            if projected:
+                return PROJECTION_TEXT_COLOR
             return None
         if role == Qt.ItemDataRole.DisplayRole:
             if col == 0:
                 return node.name
             if col == 1:
-                return type_label(node)
+                if reference_dir:
+                    return "引用目录"
+                label = type_label(node)
+                return f"引用 · {label}" if projected else label
             if col == 2:
                 return human_size(node.size_bytes) if node.is_file else ""
             if col == 3:
                 return format_local_datetime(node.updated_at)
         if role == Qt.ItemDataRole.DecorationRole and col == 0:
+            if reference_dir:
+                return Icons.reference_folder()
             return self._icons.icon_for_node(
                 name=node.name,
                 kind=node.kind.value,
@@ -208,3 +242,8 @@ class FolderTableModel(QAbstractTableModel):
     @property
     def folder_id(self) -> str:
         return self._folder_id
+
+    @property
+    def projection_anchor(self) -> str | None:
+        """非空时，当前列表是这个引用目录下的只读投影。"""
+        return self._projection_anchor

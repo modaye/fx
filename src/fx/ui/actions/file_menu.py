@@ -101,6 +101,9 @@ class FileBasicContextMenuProvider(ActionProvider):
         act_save.triggered.connect(_save_as)  # type: ignore[arg-type]
         menu.addAction(act_save)
 
+        if ctx.structure_lock == "projection":
+            return
+
         act_ren = QAction("重命名", w)
         act_ren.setIcon(Icons.rename())
         act_ren.triggered.connect(_rename)  # type: ignore[arg-type]

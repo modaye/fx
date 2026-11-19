@@ -56,6 +56,24 @@ class VirtualFsService:
     def get(self, node_id: str) -> NodeDTO | None:
         return self._repo.get(node_id)
 
+    def node_display_path(self, node_id: str) -> str | None:
+        """从工作空间根到该节点的名称路径，用 `` / `` 连接。节点不存在时返回 ``None``。"""
+        parts: list[str] = []
+        cur = self.get(node_id)
+        if cur is None:
+            return None
+        guard = 0
+        while cur is not None and guard < 64:
+            if cur.id != ROOT_NODE_ID:
+                parts.append(cur.name)
+            parent_id = cur.parent_id
+            if not parent_id:
+                break
+            cur = self.get(parent_id)
+            guard += 1
+        parts.reverse()
+        return " / ".join(parts) if parts else None
+
     def list_children(self, parent_id: str | None) -> list[NodeDTO]:
         return self._repo.list_children(parent_id)
 
@@ -119,6 +137,7 @@ class VirtualFsService:
         parent = self._repo.get(parent_id)
         if parent is None or not parent.is_folder:
             raise VirtualFsError("父节点不存在或不是文件夹")
+        self._reject_reference_directory_parent(parent)
         if self._repo.child_name_exists(parent_id, name):
             raise VirtualFsError("同级已存在同名节点")
         row = VfsNodeRow(
@@ -151,6 +170,7 @@ class VirtualFsService:
         parent = self._repo.get(parent_id)
         if parent is None or not parent.is_folder:
             raise VirtualFsError("父节点不存在或不是文件夹")
+        self._reject_reference_directory_parent(parent)
         if self._repo.child_name_exists(parent_id, name):
             raise VirtualFsError("同级已存在同名节点")
         blob = new_blob_rel_key()
@@ -295,6 +315,7 @@ class VirtualFsService:
         parent = self._repo.get(new_parent_id)
         if parent is None or not parent.is_folder:
             raise VirtualFsError("目标父节点不存在或不是文件夹")
+        self._reject_reference_directory_parent(parent)
         row = self._session.get(VfsNodeRow, node_id)
         if row is None:
             raise VirtualFsError("节点不存在")
@@ -371,6 +392,13 @@ class VirtualFsService:
             self._repo.save(row)
             self._session.commit()
 
+    def _reject_reference_directory_parent(self, parent: NodeDTO) -> None:
+        """引用目录的子项是算出来的，不能往里面新建、导入或移入真实节点。"""
+        from fx.domain.reference_directory import spec_from_extra
+
+        if spec_from_extra(parent.extra) is not None:
+            raise VirtualFsError("引用目录只显示匹配结果，不能在其中新建、导入或移入内容")
+
     def merge_node_extra(self, node_id: str, patch: dict[str, Any]) -> NodeDTO:
         """合并写入节点的 ``extra`` JSON（用于列配置等 UI 状态）。"""
         if node_id == ROOT_NODE_ID:
@@ -402,6 +430,7 @@ class VirtualFsService:
         parent = self._repo.get(target_parent_id)
         if parent is None or not parent.is_folder:
             raise VirtualFsError("目标父节点无效")
+        self._reject_reference_directory_parent(parent)
         name = (new_name or "").strip() or copy_name(self._repo, target_parent_id, node.name)
         if windows_filename_problem(name):
             name = sanitize_windows_filename(name)
@@ -428,6 +457,9 @@ class VirtualFsService:
         cancel_check: Callable[[], bool] | None = None,
     ) -> NodeDTO | None:
         """把本地文件或目录树复制到 ``target_parent_id`` 下（实现见 :mod:`fx.services.vfs.local_import`）。"""
+        parent = self._repo.get(target_parent_id)
+        if parent is not None:
+            self._reject_reference_directory_parent(parent)
         return self._importer.import_path(
             source,
             target_parent_id,

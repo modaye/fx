@@ -16,11 +16,19 @@ from fx.ui.host_shell import HostShell
 
 @dataclass(frozen=True, slots=True)
 class ActionContext:
-    """注入到 ActionProvider 的只读上下文。"""
+    """注入到 ActionProvider 的只读上下文。
+
+    ``structure_lock`` 标明这次选择能不能改目录结构：
+
+    - ``""``：普通节点，菜单与平时一致。
+    - ``"projection"``：选中的是引用目录里的投影，不能改名、删除、移动或往里写入。
+    - ``"reference"``：选中的是引用目录本身，可以改名或删除这个目录，不能往里面新建或导入。
+    """
 
     vfs: VirtualFsService
     host: HostShell
     selected_nodes: Sequence[NodeDTO]
+    structure_lock: str = ""
 
 
 class ActionProvider(ABC):

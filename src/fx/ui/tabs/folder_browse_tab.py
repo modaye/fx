@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QLineEdit,
     QMenu,
     QPushButton,
@@ -18,14 +19,23 @@ from PySide6.QtWidgets import (
 )
 
 from fx.domain.dtos import NodeDTO
+from fx.domain.reference_directory import spec_from_extra
 from fx.services.directory_visibility import DirectoryVisibilityPolicy
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext, ActionRegistry
+from fx.ui.document_area_keys import folder_tab_key
 from fx.ui.file_icon_registry import FileIconRegistry
 from fx.ui.host_shell import HostShell
+from fx.ui.reference_appearance import PROJECTION_BANNER_BG
 from fx.ui.tabs.folder_browse_crumbs import FolderBreadcrumbs
 from fx.ui.tabs.folder_browse_model import FolderTableModel
-from fx.ui.tabs.folder_browse_nav import folder_tab_title, path_segments, visible_parent_id
+from fx.ui.tabs.folder_browse_nav import (
+    folder_tab_title,
+    path_segments,
+    projection_path_segments,
+    projection_up_id,
+    visible_parent_id,
+)
 
 
 class FolderBrowseTab(QWidget):
@@ -56,6 +66,7 @@ class FolderBrowseTab(QWidget):
         *,
         action_registry: ActionRegistry | None = None,
         directory_visibility: DirectoryVisibilityPolicy | None = None,
+        projection_anchor: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FolderBrowseTab")
@@ -63,11 +74,18 @@ class FolderBrowseTab(QWidget):
         self._host = host
         self._action_registry = action_registry
         self._visibility = directory_visibility
+        anchor = projection_anchor
+        if anchor is None:
+            node = vfs.get(folder_node_id)
+            if node is not None and spec_from_extra(node.extra) is not None:
+                anchor = folder_node_id
+        self._projection_anchor = anchor
         self._model = FolderTableModel(
             vfs,
             folder_node_id,
             icons,
             directory_visibility=directory_visibility,
+            projection_anchor=anchor,
         )
         self._setup_ui()
         self._emit_nav_title()
@@ -106,6 +124,19 @@ class FolderBrowseTab(QWidget):
 
         layout.addWidget(top_bar)
 
+        self._banner = QLabel(self)
+        self._banner.setWordWrap(True)
+        self._banner.setStyleSheet(
+            f"QLabel {{ background: {PROJECTION_BANNER_BG}; color: #4A148C; "
+            "border-radius: 4px; padding: 6px 8px; }}"
+        )
+        self._banner.setText(
+            "引用目录。名单按表格的一列匹配源文件夹，可以打开、检查和导出原文件；"
+            "不能移动、改名或删除这些投影。表格内容变化后，名单会跟着变。"
+        )
+        self._banner.setVisible(self._projection_anchor is not None)
+        layout.addWidget(self._banner)
+
         self._table = QTableView(self)
         self._table.setModel(self._model)
         self._table.setAlternatingRowColors(True)
@@ -143,12 +174,19 @@ class FolderBrowseTab(QWidget):
             n = self._model.node_at_row(idx.row())
             if n is not None:
                 nodes.append(n)
+        background = False
         if not nodes:
             cur = self._vfs.get(self._model.folder_id)
             if cur is not None:
                 nodes = [cur]
+                background = True
         m = QMenu(self)
-        ctx = ActionContext(vfs=self._vfs, host=self._host, selected_nodes=nodes)
+        ctx = ActionContext(
+            vfs=self._vfs,
+            host=self._host,
+            selected_nodes=nodes,
+            structure_lock=self._structure_lock(nodes, background=background),
+        )
         self._action_registry.populate_menu(m, ctx)
         m.exec(self._table.viewport().mapToGlobal(pos))
 
@@ -157,9 +195,49 @@ class FolderBrowseTab(QWidget):
         """当前浏览的文件夹节点 id。"""
         return self._model.folder_id
 
+    @property
+    def projection_anchor(self) -> str | None:
+        """非空表示这个页签走的是引用目录的只读投影。"""
+        return self._projection_anchor
+
+    def tab_key(self) -> str:
+        """投影页签始终用引用目录做键，避免和真实文件夹的页签撞在一起。"""
+        if self._projection_anchor:
+            return folder_tab_key(self._projection_anchor, projection_anchor=self._projection_anchor)
+        return folder_tab_key(self._model.folder_id)
+
+    def reveal(self, folder_id: str) -> None:
+        """在当前投影里打开另一个文件夹；普通页签则只刷新。"""
+        if folder_id == self._model.folder_id:
+            self.refresh_listing()
+            return
+        self._navigate_to(folder_id)
+
+    def refresh_if_bound(self, table_node_id: str) -> None:
+        """打开中的表格变了，并且这个页签绑的就是那张表时，重算名单。"""
+        anchor_id = self._projection_anchor
+        if not anchor_id:
+            return
+        anchor = self._vfs.get(anchor_id)
+        spec = spec_from_extra(anchor.extra) if anchor is not None else None
+        if spec is not None and spec.table_node_id == table_node_id:
+            self.refresh_listing()
+
+    def _structure_lock(self, nodes: list[NodeDTO], *, background: bool) -> str:
+        if self._projection_anchor:
+            if background and len(nodes) == 1 and nodes[0].id == self._projection_anchor:
+                return "reference"
+            return "projection"
+        if len(nodes) == 1 and spec_from_extra(nodes[0].extra) is not None:
+            return "reference"
+        return ""
+
     def _emit_nav_title(self) -> None:
         fid = self._model.folder_id
-        self.navigated.emit(fid, folder_tab_title(fid, self._vfs))
+        title = folder_tab_title(fid, self._vfs)
+        if self._projection_anchor:
+            title = f"引用 · {title}"
+        self.navigated.emit(fid, title)
 
     def apply_directory_visibility(self, policy: DirectoryVisibilityPolicy | None) -> None:
         """配置变更后更新列表与面包屑，并在当前目录被隐藏时跳转到可见祖先。"""
@@ -180,9 +258,13 @@ class FolderBrowseTab(QWidget):
 
     def _rebuild_breadcrumbs(self) -> None:
         fid = self._model.folder_id
-        segments = path_segments(fid, self._vfs, self._visibility)
+        if self._projection_anchor:
+            segments = projection_path_segments(self._projection_anchor, fid, self._vfs)
+            self._up_btn.setEnabled(fid != self._projection_anchor)
+        else:
+            segments = path_segments(fid, self._vfs, self._visibility)
+            self._up_btn.setEnabled(fid != ROOT_NODE_ID)
         self._crumbs.rebuild(segments, on_navigate=self._navigate_to)
-        self._up_btn.setEnabled(fid != ROOT_NODE_ID)
 
     def _clear_table_sort_indicator(self) -> None:
         hdr = self._table.horizontalHeader()
@@ -203,7 +285,10 @@ class FolderBrowseTab(QWidget):
         self._emit_nav_title()
 
     def _go_up(self) -> None:
-        pid = visible_parent_id(self._model.folder_id, self._vfs, self._visibility)
+        if self._projection_anchor:
+            pid = projection_up_id(self._projection_anchor, self._model.folder_id, self._vfs)
+        else:
+            pid = visible_parent_id(self._model.folder_id, self._vfs, self._visibility)
         if pid is None:
             return
         self._filter_edit.blockSignals(True)

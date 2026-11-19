@@ -81,15 +81,11 @@ def run_cert_info_extract_for_folder(
 
     folder_label = GenerationTaskCenter.vfs_node_display_path(vfs, folder_id) or folder.name
 
-    def display_path(node_id: str) -> str:
-        return GenerationTaskCenter.vfs_node_display_path(vfs, node_id) or node_id
-
     controller.start(
         parent=host.widget(),
         workspace_root=workspace_root,
         folder_id=folder_id,
         folder_label=folder_label,
-        display_path=display_path,
     )
 
 
@@ -155,7 +151,6 @@ class CertInfoExtractController(QObject):
         workspace_root: Path,
         folder_id: str,
         folder_label: str,
-        display_path,
         profile_set: ProfileSet | None = None,
     ) -> bool:  # noqa: ANN001
         """
@@ -201,7 +196,6 @@ class CertInfoExtractController(QObject):
             profiles,
             rule_set=rule_set,
             field_registry=self._field_registry(),
-            display_path=display_path,
             options=options,
             parent=self,
         )

@@ -336,6 +336,18 @@ class TreeAreaController:
     def open_excel_sheet(self, workbook_id: str, sheet_name: str) -> None:
         self._docs.open_excel_sheet_tab(workbook_id, sheet_name)
 
+    def open_reference_link(self, anchor_id: str, target_id: str) -> None:
+        """引用投影里的文件夹继续只读展开；文件则打开原节点。"""
+        if self._workspace.catalog is None:
+            return
+        node = self._workspace.require_vfs().get(target_id)
+        if node is None:
+            return
+        if node.is_folder:
+            self._docs.open_projection_folder(anchor_id, target_id)
+            return
+        self.open_node(target_id)
+
     def is_word_file_node_id(self, node_id: str) -> bool:
         """是否为 Word 文档文件节点（``.doc`` / ``.docx``）。"""
         if self._workspace.catalog is None:

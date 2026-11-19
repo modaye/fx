@@ -13,15 +13,25 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QAbstractItemModel, QMimeData, QModelIndex, Qt, QTimer
 
+from fx.domain.reference_directory import spec_from_extra
 from fx.domain.types import NodeKind
 from fx.services.directory_visibility import DirectoryVisibilityPolicy
 from fx.services.excel_metadata import is_workbook_filename
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.ui.icons import Icons
+from fx.ui.reference_appearance import (
+    PROJECTION_TEXT_COLOR,
+    PROJECTION_TOOLTIP,
+    REFERENCE_FOLDER_COLOR,
+    reference_folder_tooltip,
+)
+from fx.ui.reference_projection import ReferenceProjection
 from fx.ui.tree_drag_drop import TreeDragDropController
 from fx.ui.tree_node_cache import TreeNodeCache, TreeNodeMeta
 from fx.ui.tree_payload_registry import (
     ExcelSheetPayload,
     NodeIndexPayload,
+    ReferenceLinkPayload,
     TreePayloadRegistry,
     node_id_of_payload,
 )
@@ -53,6 +63,7 @@ class VfsTreeModel(QAbstractItemModel):
         self._vfs = vfs
         self._root_id = vfs.root_id()
         self._nodes = TreeNodeCache(vfs, directory_visibility)
+        self._projection = ReferenceProjection(lambda: self._vfs, self._nodes.filter_nodes)
         self._payloads = TreePayloadRegistry(self)
         self._dnd = TreeDragDropController(self)
         self._notifier = TreeStructureNotifier(self, vfs, self._nodes, self._payloads)
@@ -88,6 +99,15 @@ class VfsTreeModel(QAbstractItemModel):
             return (ptr.workbook_id, ptr.sheet_name)
         return None
 
+    def reference_link_from_index(self, index: QModelIndex) -> tuple[str, str] | None:
+        """若为引用目录投影行，返回 ``(引用目录 id, 真实节点 id)``。"""
+        if not index.isValid():
+            return None
+        ptr = index.internalPointer()
+        if isinstance(ptr, ReferenceLinkPayload):
+            return (ptr.anchor_id, ptr.target_id)
+        return None
+
     def metadata_for_node(self, node_id: str) -> TreeNodeMeta | None:
         """行展示元数据；供外部（图标刷新断言、动作层）读取，命中缓存则不回 VFS。"""
         return self._nodes.metadata(node_id)
@@ -101,6 +121,7 @@ class VfsTreeModel(QAbstractItemModel):
         """切换工作空间：必须全量重置（数据源替换）。"""
         self.beginResetModel()
         self._payloads.clear()
+        self._projection.clear()
         self._vfs = vfs
         self._root_id = vfs.root_id()
         self._nodes.use_vfs(vfs)
@@ -125,6 +146,7 @@ class VfsTreeModel(QAbstractItemModel):
         self.beginResetModel()
         self._payloads.clear()
         self._nodes.clear()
+        self._projection.clear()
         self.endResetModel()
 
     # -- 结构变更通知与索引换算（判定逻辑见 fx.ui.tree_structure） --
@@ -177,11 +199,19 @@ class VfsTreeModel(QAbstractItemModel):
 
     def notify_folder_children_resync(self, parent_id: str) -> None:
         """把 ``parent_id`` 的直接子行与 VFS 对齐，见 :meth:`TreeStructureNotifier.resync_children`。"""
+        if self._projection.is_anchor(parent_id):
+            self._reload_reference_top(parent_id)
+            return
         self._notifier.resync_children(parent_id)
+        self._on_reference_folder_changed(parent_id)
 
     def notify_node_inserted(self, parent_id: str, child_id: str) -> None:
         """VFS 插入子节点后增量插入一行，见 :meth:`TreeStructureNotifier.node_inserted`。"""
+        self._projection.note_registry_dirty()
+        if self._projection.is_anchor(parent_id):
+            return
         self._notifier.node_inserted(parent_id, child_id)
+        self._on_reference_folder_changed(parent_id)
 
     def notify_subtree_inserted_bfs(self, start_parent_id: str, root_child_id: str) -> None:
         """导入目录树后自顶向下逐边插入，见 :meth:`TreeStructureNotifier.subtree_inserted_bfs`。"""
@@ -195,19 +225,35 @@ class VfsTreeModel(QAbstractItemModel):
         subtree_ids: frozenset[str],
     ) -> None:
         """VFS 删除子树后移除一行，见 :meth:`TreeStructureNotifier.node_removed`。"""
+        self._projection.forget_ids(subtree_ids)
+        if self._projection.is_anchor(parent_id):
+            return
         self._notifier.node_removed(parent_id, child_id, row, subtree_ids)
+        self._on_reference_folder_changed(parent_id)
 
     def notify_node_renamed(self, node_id: str) -> None:
         """节点重命名后刷新显示与图标，见 :meth:`TreeStructureNotifier.node_renamed`。"""
         self._notifier.node_renamed(node_id)
+        renamed = self._vfs.get(node_id)
+        if renamed is not None and renamed.parent_id:
+            self._on_reference_folder_changed(renamed.parent_id)
+        if self._projection.is_anchor(node_id):
+            self._reload_reference_top(node_id)
+        self._retitle_projection(node_id)
 
     def notify_workbook_bytes_changed(self, workbook_id: str) -> None:
         """工作簿字节更新后清 sheet 缓存并刷新，见 :meth:`TreeStructureNotifier.workbook_bytes_changed`。"""
         self._notifier.workbook_bytes_changed(workbook_id)
+        self._projection.note_registry_dirty()
+        self.refresh_references_for_table(workbook_id)
 
     def notify_file_content_synced(self, node_id: str) -> None:
         """文件内容或 ``extra`` 变更后刷新该行，见 :meth:`TreeStructureNotifier.file_content_synced`。"""
+        self._projection.note_registry_dirty()
         self._notifier.file_content_synced(node_id)
+        if self._projection.is_anchor(node_id):
+            self._reload_reference_top(node_id)
+        self.refresh_references_for_table(node_id)
 
     def notify_node_moved_cross_parent(
         self,
@@ -229,6 +275,127 @@ class VfsTreeModel(QAbstractItemModel):
             snapshot_old_parent_kids,
             snapshot_new_parent_kids_before,
         )
+        self._on_reference_folder_changed(old_parent_id)
+        if new_parent_id != old_parent_id:
+            self._on_reference_folder_changed(new_parent_id)
+
+    def refresh_references_for_table(self, table_node_id: str) -> None:
+        """表格内容变化后，重算绑定这张表的引用目录。"""
+        self._projection.note_registry_dirty()
+        for anchor_id in self._projection.anchors_for_table(table_node_id):
+            self._reload_reference_top(anchor_id)
+
+    def _on_reference_folder_changed(self, folder_id: str) -> None:
+        """源文件夹或投影中的某个真实文件夹变了，刷新对应的只读行。"""
+        for anchor_id in self._projection.anchors_for_source(folder_id):
+            self._reload_reference_top(anchor_id)
+        for anchor_id, target_id in self._projection.nested_targets(folder_id):
+            self._reload_reference_nested(anchor_id, target_id)
+
+    def _reload_reference_top(self, anchor_id: str) -> None:
+        parent = self.index_for_node_id(anchor_id)
+        if not parent.isValid():
+            self._projection.invalidate_top(anchor_id)
+            return
+        old = self._projection.cached_top(anchor_id)
+        self._projection.set_top_override(anchor_id, old)
+        new = self._projection.preview_top(anchor_id)
+        if old == new:
+            self._projection.set_top_override(anchor_id, None)
+            if new:
+                self._emit_span(parent, len(new))
+            return
+        self._replace_child_rows(parent, old, new, lambda ids: self._projection.set_top_override(anchor_id, ids))
+
+    def _reload_reference_nested(self, anchor_id: str, target_id: str) -> None:
+        old = self._projection.peek_nested(anchor_id, target_id)
+        if old is None:
+            return
+        parent = self.index_for_projection(anchor_id, target_id)
+        if not parent.isValid():
+            self._projection.invalidate_nested(anchor_id, target_id)
+            return
+        self._projection.set_nested_override(anchor_id, target_id, old)
+        new = self._projection.preview_nested(anchor_id, target_id)
+        if old == new:
+            self._projection.set_nested_override(anchor_id, target_id, None)
+            if new:
+                self._emit_span(parent, len(new))
+            return
+        self._replace_child_rows(
+            parent,
+            old,
+            new,
+            lambda ids: self._projection.set_nested_override(anchor_id, target_id, ids),
+        )
+
+    def _replace_child_rows(
+        self,
+        parent: QModelIndex,
+        old: list[str],
+        new: list[str],
+        override,
+    ) -> None:
+        """用 remove + insert 换成新的投影子行。``override`` 在通知期间改 ``rowCount``。"""
+        if old:
+            self.beginRemoveRows(parent, 0, len(old) - 1)
+            override([])
+            self.endRemoveRows()
+        if new:
+            self.beginInsertRows(parent, 0, len(new) - 1)
+            override(list(new))
+            self.endInsertRows()
+        override(None)
+
+    def _emit_span(self, parent: QModelIndex, count: int) -> None:
+        if count <= 0:
+            return
+        top = self.index(0, 0, parent)
+        bottom = self.index(count - 1, 0, parent)
+        if top.isValid() and bottom.isValid():
+            self.dataChanged.emit(
+                top,
+                bottom,
+                [
+                    Qt.ItemDataRole.DisplayRole,
+                    Qt.ItemDataRole.DecorationRole,
+                    Qt.ItemDataRole.ForegroundRole,
+                    Qt.ItemDataRole.ToolTipRole,
+                ],
+            )
+
+    def _retitle_projection(self, node_id: str) -> None:
+        roles = [
+            Qt.ItemDataRole.DisplayRole,
+            Qt.ItemDataRole.DecorationRole,
+            Qt.ItemDataRole.ForegroundRole,
+            Qt.ItemDataRole.ToolTipRole,
+        ]
+        for anchor_id, target_id in self._projection.shown_links(node_id):
+            index = self.index_for_projection(anchor_id, target_id)
+            if index.isValid():
+                self.dataChanged.emit(index, index, roles)
+
+    def index_for_projection(self, anchor_id: str, target_id: str, *, _depth: int = 0) -> QModelIndex:
+        """投影行的模型索引。直接匹配项挂在引用目录下，更深的项挂在投影父级下。"""
+        if _depth > 64:
+            return QModelIndex()
+        node = self._vfs.get(target_id)
+        if node is None:
+            return QModelIndex()
+        tops = self._projection.top_ids(anchor_id)
+        if target_id in tops:
+            parent = self.index_for_node_id(anchor_id)
+            return self.index(tops.index(target_id), 0, parent)
+        if not node.parent_id:
+            return QModelIndex()
+        parent_index = self.index_for_projection(anchor_id, node.parent_id, _depth=_depth + 1)
+        if not parent_index.isValid():
+            return QModelIndex()
+        siblings = self._projection.nested_ids(anchor_id, node.parent_id)
+        if target_id not in siblings:
+            return QModelIndex()
+        return self.index(siblings.index(target_id), 0, parent_index)
 
     def _index_under_folder(self, folder_id: str, row: int) -> QModelIndex:
         kids = self._nodes.children_of(folder_id)
@@ -250,6 +417,11 @@ class VfsTreeModel(QAbstractItemModel):
         ptr = parent.internalPointer()
         if isinstance(ptr, ExcelSheetPayload):
             return QModelIndex()
+        if isinstance(ptr, ReferenceLinkPayload):
+            ids = self._projection.nested_ids(ptr.anchor_id, ptr.target_id)
+            if row < 0 or row >= len(ids):
+                return QModelIndex()
+            return self.createIndex(row, 0, self._payloads.link_payload(ptr.anchor_id, ids[row]))
         if not isinstance(ptr, NodeIndexPayload):
             return QModelIndex()
         nid = ptr.node_id
@@ -257,6 +429,11 @@ class VfsTreeModel(QAbstractItemModel):
         if meta is None:
             return QModelIndex()
         if meta.kind == NodeKind.FOLDER.value:
+            if spec_from_extra(meta.extra) is not None:
+                ids = self._projection.top_ids(nid)
+                if row < 0 or row >= len(ids):
+                    return QModelIndex()
+                return self.createIndex(row, 0, self._payloads.link_payload(nid, ids[row]))
             return self._index_under_folder(nid, row)
         if meta.kind == NodeKind.FILE.value and is_workbook_filename(meta.name):
             return self._index_under_workbook(nid, row)
@@ -268,6 +445,14 @@ class VfsTreeModel(QAbstractItemModel):
         ptr = index.internalPointer()
         if isinstance(ptr, ExcelSheetPayload):
             return self.index_for_node_id(ptr.workbook_id)
+        if isinstance(ptr, ReferenceLinkPayload):
+            tops = self._projection.top_ids(ptr.anchor_id)
+            if ptr.target_id in tops:
+                return self.index_for_node_id(ptr.anchor_id)
+            node = self._vfs.get(ptr.target_id)
+            if node is None or not node.parent_id:
+                return QModelIndex()
+            return self.index_for_projection(ptr.anchor_id, node.parent_id)
         if not isinstance(ptr, NodeIndexPayload):
             return QModelIndex()
         nid = ptr.node_id
@@ -294,6 +479,8 @@ class VfsTreeModel(QAbstractItemModel):
         ptr = parent.internalPointer()
         if isinstance(ptr, ExcelSheetPayload):
             return 0
+        if isinstance(ptr, ReferenceLinkPayload):
+            return len(self._projection.nested_ids(ptr.anchor_id, ptr.target_id))
         if not isinstance(ptr, NodeIndexPayload):
             return 0
         nid = ptr.node_id
@@ -301,6 +488,8 @@ class VfsTreeModel(QAbstractItemModel):
         if meta is None:
             return 0
         if meta.kind == NodeKind.FOLDER.value:
+            if spec_from_extra(meta.extra) is not None:
+                return len(self._projection.top_ids(nid))
             return len(self._nodes.children_of(nid))
         if meta.kind == NodeKind.FILE.value and is_workbook_filename(meta.name):
             return len(self._nodes.sheets_of(nid))
@@ -320,6 +509,8 @@ class VfsTreeModel(QAbstractItemModel):
         ptr = parent.internalPointer()
         if isinstance(ptr, ExcelSheetPayload):
             return False
+        if isinstance(ptr, ReferenceLinkPayload):
+            return len(self._projection.nested_ids(ptr.anchor_id, ptr.target_id)) > 0
         if not isinstance(ptr, NodeIndexPayload):
             return False
         nid = ptr.node_id
@@ -327,6 +518,8 @@ class VfsTreeModel(QAbstractItemModel):
         if meta is None:
             return False
         if meta.kind == NodeKind.FOLDER.value:
+            if spec_from_extra(meta.extra) is not None:
+                return len(self._projection.top_ids(nid)) > 0
             return self._nodes.has_child_rows(nid)
         if meta.kind == NodeKind.FILE.value and is_workbook_filename(meta.name):
             return True
@@ -351,9 +544,36 @@ class VfsTreeModel(QAbstractItemModel):
             if role == Qt.ItemDataRole.ToolTipRole:
                 return None
             return None
+        if isinstance(ptr, ReferenceLinkPayload):
+            return self._reference_link_data(ptr, role)
         if not isinstance(ptr, NodeIndexPayload):
             return None
         meta = self._nodes.metadata(ptr.node_id)
+        if meta is None:
+            return None
+        if role == Qt.ItemDataRole.DisplayRole:
+            return meta.name
+        if role == Qt.ItemDataRole.DecorationRole:
+            if spec_from_extra(meta.extra) is not None:
+                return Icons.reference_folder()
+            return self._icons.icon_for_node(
+                name=meta.name,
+                kind=meta.kind,
+                mime_type=meta.mime_type,
+                extra=meta.extra,
+                allow_system_icon=False,
+            )
+        if role == Qt.ItemDataRole.ForegroundRole and spec_from_extra(meta.extra) is not None:
+            return REFERENCE_FOLDER_COLOR
+        if role == Qt.ItemDataRole.ToolTipRole:
+            if spec_from_extra(meta.extra) is not None:
+                return reference_folder_tooltip(self._vfs, meta.extra)
+            return None
+        return None
+
+    def _reference_link_data(self, ptr: ReferenceLinkPayload, role: int):
+        """投影行沿用原节点的图标和名称，并用另一颜色标明这是引用。"""
+        meta = self._nodes.metadata(ptr.target_id)
         if meta is None:
             return None
         if role == Qt.ItemDataRole.DisplayRole:
@@ -366,8 +586,10 @@ class VfsTreeModel(QAbstractItemModel):
                 extra=meta.extra,
                 allow_system_icon=False,
             )
+        if role == Qt.ItemDataRole.ForegroundRole:
+            return PROJECTION_TEXT_COLOR
         if role == Qt.ItemDataRole.ToolTipRole:
-            return None
+            return PROJECTION_TOOLTIP
         return None
 
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole):  # type: ignore[override]
@@ -380,7 +602,7 @@ class VfsTreeModel(QAbstractItemModel):
         if not index.isValid():
             return Qt.ItemFlag.ItemIsDropEnabled | base
         ptr = index.internalPointer()
-        if isinstance(ptr, ExcelSheetPayload):
+        if isinstance(ptr, (ExcelSheetPayload, ReferenceLinkPayload)):
             return base
         if not isinstance(ptr, NodeIndexPayload):
             return base
@@ -389,6 +611,9 @@ class VfsTreeModel(QAbstractItemModel):
             return base
         if self._vfs.is_recycle_bin_root_folder(nid):
             return base | Qt.ItemFlag.ItemIsDropEnabled
+        node = self._vfs.get(nid)
+        if node is not None and spec_from_extra(node.extra) is not None:
+            return base | Qt.ItemFlag.ItemIsDragEnabled
         return base | Qt.ItemFlag.ItemIsDragEnabled | Qt.ItemFlag.ItemIsDropEnabled
 
     def supportedDragActions(self) -> Qt.DropAction:  # type: ignore[override]
@@ -449,6 +674,8 @@ class VfsTreeModel(QAbstractItemModel):
         if not parent.isValid():
             return self._root_id
         ptr = parent.internalPointer()
+        if isinstance(ptr, ReferenceLinkPayload):
+            return ""
         if isinstance(ptr, ExcelSheetPayload):
             wb = self._vfs.get(ptr.workbook_id)
             if wb is None or wb.parent_id is None:
@@ -458,6 +685,8 @@ class VfsTreeModel(QAbstractItemModel):
             node = self._vfs.get(ptr.node_id)
             if node is None:
                 return self._root_id
+            if node.is_folder and spec_from_extra(node.extra) is not None:
+                return ""
             if node.is_folder:
                 return node.id
             return node.parent_id or self._root_id

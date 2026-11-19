@@ -6,10 +6,18 @@
 
 from __future__ import annotations
 
+from fx.domain.reference_directory import projection_parent_id, spec_from_extra
 from fx.services.directory_visibility import DirectoryVisibilityPolicy
+from fx.services.reference_directory import ReferenceDirectoryService
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 
-__all__ = ["folder_tab_title", "path_segments", "visible_parent_id"]
+__all__ = [
+    "folder_tab_title",
+    "path_segments",
+    "projection_path_segments",
+    "projection_up_id",
+    "visible_parent_id",
+]
 
 
 def folder_tab_title(folder_id: str, vfs: VirtualFsService) -> str:
@@ -58,3 +66,48 @@ def visible_parent_id(
     if visibility is None or visibility.show_all:
         return n.parent_id
     return visibility.nearest_visible_ancestor_id(n.parent_id, vfs)
+
+
+def projection_up_id(anchor_id: str, folder_id: str, vfs: VirtualFsService) -> str | None:
+    """引用投影里的上一级：匹配到的文件夹回到引用目录，而不是源文件夹。"""
+    node = vfs.get(folder_id)
+    real_parent = node.parent_id if node is not None else None
+    return projection_parent_id(
+        anchor_id=anchor_id,
+        folder_id=folder_id,
+        top_match_ids=_top_match_ids(anchor_id, vfs),
+        real_parent_id=real_parent,
+    )
+
+
+def projection_path_segments(anchor_id: str, folder_id: str, vfs: VirtualFsService) -> list[tuple[str, str]]:
+    """面包屑只走引用目录到当前位置，不带出源文件夹以上的真实路径。"""
+    if folder_id == anchor_id:
+        anchor = vfs.get(anchor_id)
+        title = anchor.name if anchor is not None else "引用目录"
+        return [(title, anchor_id)]
+    chain: list[tuple[str, str]] = []
+    cur: str | None = folder_id
+    guard = 0
+    tops = _top_match_ids(anchor_id, vfs)
+    while cur and cur != anchor_id and guard < 256:
+        node = vfs.get(cur)
+        if node is None:
+            break
+        chain.append((node.name, cur))
+        if cur in tops:
+            break
+        cur = node.parent_id
+        guard += 1
+    anchor = vfs.get(anchor_id)
+    chain.append((anchor.name if anchor is not None else "引用目录", anchor_id))
+    chain.reverse()
+    return chain
+
+
+def _top_match_ids(anchor_id: str, vfs: VirtualFsService) -> set[str]:
+    anchor = vfs.get(anchor_id)
+    spec = spec_from_extra(anchor.extra) if anchor is not None else None
+    if spec is None:
+        return set()
+    return {node.id for node in ReferenceDirectoryService(vfs).matches(spec)}

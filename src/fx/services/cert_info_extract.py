@@ -128,13 +128,16 @@ def _iter_candidate_nodes(
     include_docx: bool,
 ) -> Iterator[NodeDTO]:
     """遍历子树中的图片（可选 Word 文档），跳过回收站等系统子树。"""
-    for node_id in vfs.subtree_node_ids(folder_id):
+    from fx.services.reference_directory import ReferenceDirectoryService
+
+    scope = ReferenceDirectoryService(vfs)
+    for node_id in scope.content_node_ids(folder_id):
         if _is_under_skipped(node_id, vfs, skip_ids):
             continue
         node = vfs.get(node_id)
         if node is None or not node.is_file:
             continue
-        if node_is_inside_result_folder(vfs, node_id, stop_at=folder_id):
+        if node_is_inside_result_folder(vfs, node_id, stop_at=scope.operation_stop_id(folder_id)):
             continue
         if is_supported_image(Path(node.name)) or (
             include_docx and _is_docx(node.name)
@@ -588,6 +591,5 @@ def _read_node_bytes(vfs: VirtualFsService, node: NodeDTO) -> bytes | None:
 
 
 def _default_display(vfs: VirtualFsService, node_id: str) -> str:
-    """默认展示路径：节点名（完整路径由 UI 层的回调补齐）。"""
-    node = vfs.get(node_id)
-    return node.name if node is not None else node_id
+    """用当前这次任务自己的 vfs 拼路径，避免后台线程再去碰界面上的数据库连接。"""
+    return vfs.node_display_path(node_id) or node_id

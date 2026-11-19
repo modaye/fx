@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
 
+from fx.domain.reference_directory import spec_from_extra
 from fx.services.template_library import TemplateLibraryService
 from fx.services.virtual_fs import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
@@ -40,7 +41,13 @@ class NewFileProvider(ActionProvider):
         return 99
 
     def applies_to(self, ctx: ActionContext) -> bool:
-        return target_folder_id_for_child_create(ctx) is not None
+        if ctx.structure_lock in {"projection", "reference"}:
+            return False
+        parent_id = target_folder_id_for_child_create(ctx)
+        if parent_id is None:
+            return False
+        parent = ctx.vfs.get(parent_id)
+        return parent is None or spec_from_extra(parent.extra) is None
 
     def add_actions(self, menu: QMenu, ctx: ActionContext) -> None:
         w = ctx.host
@@ -86,6 +93,8 @@ class CopyNodeProvider(ActionProvider):
         return 98
 
     def applies_to(self, ctx: ActionContext) -> bool:
+        if ctx.structure_lock == "projection":
+            return False
         if len(ctx.selected_nodes) != 1:
             return False
         n = ctx.selected_nodes[0]

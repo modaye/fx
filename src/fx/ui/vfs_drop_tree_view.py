@@ -87,6 +87,12 @@ class VfsDropTreeView(QTreeView):
         event.setDropAction(Qt.DropAction.CopyAction)
         idx = self.indexAt(event.position().toPoint())
         parent_id = self._host.folder_id_for_tree_external_drop(idx)
+        if not parent_id:
+            signals = getattr(self._host, "signals", None)
+            if signals is not None:
+                signals.status_message.emit("引用目录只显示匹配结果，不能拖入文件", 3500)
+            event.ignore()
+            return
         try:
             self._host.run_external_paths_import(paths, parent_id)
         except Exception:  # noqa: BLE001

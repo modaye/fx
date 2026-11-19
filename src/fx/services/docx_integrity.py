@@ -58,9 +58,14 @@ def is_docx_bytes_healthy(data: bytes) -> bool:
 
 
 def collect_docx_files_in_subtree(vfs: VirtualFsService, folder_id: str) -> list[NodeDTO]:
-    """返回某文件夹子树内所有 ``.docx`` 文件节点（含子目录），按名称排序。"""
+    """返回某文件夹子树内所有 ``.docx`` 文件节点（含子目录），按名称排序。
+
+    引用目录没有真实子项，这里改走匹配到的原文件及其子树。
+    """
+    from fx.services.reference_directory import ReferenceDirectoryService
+
     out: list[NodeDTO] = []
-    for nid in vfs.subtree_node_ids(folder_id):
+    for nid in ReferenceDirectoryService(vfs).content_node_ids(folder_id):
         n = vfs.get(nid)
         if n is None or not n.is_file:
             continue

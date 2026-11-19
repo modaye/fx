@@ -34,6 +34,7 @@
 | 同级 `order_index` / `reorder_within_parent` | ✅ | API 已有；树拖拽不按行序重排 |
 | 本地路径导入（复制进工作区） | ✅ | `LocalImportWorker`（`QThread`）：**文件计数在子线程**，状态栏先不确定进度再显示按文件进度；**关闭窗口时可取消导入**（协作式 `requestInterruption` + `ImportCancelled`）；导入大目录完成后子树节点数 **>800** 时用 `invalidate_and_reset` 刷新树，避免逐行 `beginInsertRows` 长时间卡住（≤800 仍用 `notify_subtree_inserted_bfs` 保持增量体验） |
 | 多选 | ✅ | 扩展选择；批量删除等 |
+| 引用目录 | ✅ | 按数据表某一列匹配源文件夹中的文件或文件夹，紫色图标、蓝色正体。创建在工作空间顶层，默认名称是「本次人员」。目录结构和文件名只读；检查证件、提取信息、校验 Word 和导出会处理匹配到的原文件。表格变化后名单跟着变 |
 | 软删除 / 回收站 | ⬜ | — |
 | 虚拟路径栏 / 全局搜索 | ⬜ | — |
 

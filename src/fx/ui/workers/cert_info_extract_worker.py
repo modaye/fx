@@ -50,7 +50,6 @@ class CertInfoExtractWorker(QThread):
         rule_set: RuleSet | None = None,
         field_registry: Mapping[str, FieldSpec] | None = None,
         ocr: Callable[[bytes], list[dict]] | None = None,
-        display_path: Callable[[str], str] | None = None,
         options: CertInfoExtractOptions | None = None,
         parent=None,
     ) -> None:
@@ -61,7 +60,6 @@ class CertInfoExtractWorker(QThread):
         self._rule_set = rule_set
         self._field_registry = field_registry
         self._ocr = ocr or default_ocr_engine
-        self._display_path = display_path
         self._options = options or CertInfoExtractOptions()
 
     def run(self) -> None:
@@ -76,7 +74,6 @@ class CertInfoExtractWorker(QThread):
                     field_registry=self._field_registry,
                     progress=self._emit_progress,
                     should_stop=self.isInterruptionRequested,
-                    display_path=self._display_path,
                     options=self._options,
                 )
         except Exception as exc:  # noqa: BLE001

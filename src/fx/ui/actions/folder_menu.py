@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
 
+from fx.domain.reference_directory import spec_from_extra
 from fx.services.virtual_fs import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.actions.delete import add_delete_submenu
@@ -36,6 +37,8 @@ class FolderBasicContextMenuProvider(ActionProvider):
     def add_actions(self, menu: QMenu, ctx: ActionContext) -> None:
         w = ctx.host
         parent = ctx.selected_nodes[0]
+        locked = ctx.structure_lock == "projection"
+        reference_container = ctx.structure_lock == "reference" or spec_from_extra(parent.extra) is not None
 
         def _new_folder() -> None:
             name, ok = QInputDialog.getText(ctx.host, "新建文件夹", "文件夹名称:")
@@ -88,26 +91,27 @@ class FolderBasicContextMenuProvider(ActionProvider):
                 return
             ctx.host.on_tree_node_renamed(parent.id)
 
-        act_new = QAction("新建文件夹", w)
-        act_new.setIcon(Icons.new_folder())
-        act_new.triggered.connect(_new_folder)  # type: ignore[arg-type]
-        menu.addAction(act_new)
+        if not locked and not reference_container:
+            act_new = QAction("新建文件夹", w)
+            act_new.setIcon(Icons.new_folder())
+            act_new.triggered.connect(_new_folder)  # type: ignore[arg-type]
+            menu.addAction(act_new)
 
-        act_imp_f = QAction("导入文件", w)
-        act_imp_f.setIcon(Icons.import_file())
-        act_imp_f.setToolTip("从本机选择文件并复制到当前文件夹（不是空白新建）")
-        act_imp_f.triggered.connect(_import_file)  # type: ignore[arg-type]
-        menu.addAction(act_imp_f)
+            act_imp_f = QAction("导入文件", w)
+            act_imp_f.setIcon(Icons.import_file())
+            act_imp_f.setToolTip("从本机选择文件并复制到当前文件夹（不是空白新建）")
+            act_imp_f.triggered.connect(_import_file)  # type: ignore[arg-type]
+            menu.addAction(act_imp_f)
 
-        act_imp_data = QAction("导入数据…", w)
-        act_imp_data.setIcon(Icons.data_file())
-        act_imp_data.triggered.connect(_import_data)  # type: ignore[arg-type]
-        menu.addAction(act_imp_data)
+            act_imp_data = QAction("导入数据…", w)
+            act_imp_data.setIcon(Icons.data_file())
+            act_imp_data.triggered.connect(_import_data)  # type: ignore[arg-type]
+            menu.addAction(act_imp_data)
 
-        act_imp_d = QAction("导入文件夹", w)
-        act_imp_d.setIcon(Icons.import_folder())
-        act_imp_d.triggered.connect(_import_folder)  # type: ignore[arg-type]
-        menu.addAction(act_imp_d)
+            act_imp_d = QAction("导入文件夹", w)
+            act_imp_d.setIcon(Icons.import_folder())
+            act_imp_d.triggered.connect(_import_folder)  # type: ignore[arg-type]
+            menu.addAction(act_imp_d)
 
         act_collapse = QAction("折叠全部", w)
         act_collapse.triggered.connect(lambda: w.collapse_tree_node_recursively(parent.id))
@@ -160,7 +164,7 @@ class FolderBasicContextMenuProvider(ActionProvider):
         act_cert_info.triggered.connect(_cert_info)  # type: ignore[arg-type]
         menu.addAction(act_cert_info)
 
-        if parent.id != ROOT_NODE_ID:
+        if parent.id != ROOT_NODE_ID and not locked:
             is_recycle_root = ctx.vfs.is_recycle_bin_root_folder(parent.id)
             if not is_recycle_root:
                 act_ren = QAction("重命名", w)

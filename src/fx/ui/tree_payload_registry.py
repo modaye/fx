@@ -36,6 +36,17 @@ class ExcelSheetPayload(QObject):
         self.sheet_name = sheet_name
 
 
+class ReferenceLinkPayload(QObject):
+    """引用目录投影中的一行：指向真实节点，但父级是引用目录而不是原父目录。"""
+
+    __slots__ = ("anchor_id", "target_id")
+
+    def __init__(self, anchor_id: str, target_id: str, model: QObject) -> None:
+        super().__init__(model)
+        self.anchor_id = anchor_id
+        self.target_id = target_id
+
+
 def node_id_of_payload(ptr: object | None) -> str:
     """从 ``internalPointer`` 取节点 id；载荷类型不对时抛错（调用方据此判定为无效索引）。"""
     if isinstance(ptr, NodeIndexPayload):
@@ -58,6 +69,7 @@ class TreePayloadRegistry:
         self._owner = owner
         self._nodes: dict[str, NodeIndexPayload] = {}
         self._sheets: dict[tuple[str, str], ExcelSheetPayload] = {}
+        self._links: dict[tuple[str, str], ReferenceLinkPayload] = {}
 
     def node_payload(self, node_id: str) -> NodeIndexPayload:
         p = self._nodes.get(node_id)
@@ -74,11 +86,21 @@ class TreePayloadRegistry:
             self._sheets[key] = p
         return p
 
+    def link_payload(self, anchor_id: str, target_id: str) -> ReferenceLinkPayload:
+        """同一对引用目录与目标节点复用同一个载荷，避免刷新时索引悬空。"""
+        key = (anchor_id, target_id)
+        p = self._links.get(key)
+        if p is None:
+            p = ReferenceLinkPayload(anchor_id, target_id, self._owner)
+            self._links[key] = p
+        return p
+
     def clear(self) -> None:
-        """模型结构重置前释放全部载荷（节点与虚拟工作表行）。"""
-        to_drop = list(self._nodes.values()) + list(self._sheets.values())
+        """模型结构重置前释放全部载荷（节点、虚拟工作表行与引用投影）。"""
+        to_drop = list(self._nodes.values()) + list(self._sheets.values()) + list(self._links.values())
         self._nodes.clear()
         self._sheets.clear()
+        self._links.clear()
         for p in to_drop:
             p.deleteLater()
 
@@ -111,11 +133,16 @@ class TreePayloadRegistry:
             sp = self._sheets.pop(key, None)
             if sp is not None:
                 sp.deleteLater()
+        for key in [k for k in self._links if k[0] in subtree_ids or k[1] in subtree_ids]:
+            link = self._links.pop(key, None)
+            if link is not None:
+                link.deleteLater()
 
 
 __all__ = [
     "ExcelSheetPayload",
     "NodeIndexPayload",
+    "ReferenceLinkPayload",
     "TreePayloadRegistry",
     "excel_sheet_of_payload",
     "node_id_of_payload",

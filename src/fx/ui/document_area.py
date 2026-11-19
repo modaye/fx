@@ -24,6 +24,7 @@ from fx.ui.document_area_keys import (
     preview_tab_key,
 )
 from fx.ui.document_tab_open import DocumentTabOpener
+from fx.ui.reference_table_watch import watch_spreadsheet_tab
 from fx.ui.tabs import (
     FolderBrowseTab,
     GenerationTaskCenterTab,
@@ -89,9 +90,13 @@ class DocumentAreaController:
         """树或文件夹表触发：文件夹打开浏览 Tab，文件走特殊预览或系统默认程序。"""
         self._opener.open_node(node_id)
 
-    def open_folder_tab(self, folder_id: str) -> None:
+    def open_folder_tab(self, folder_id: str, *, projection_anchor: str | None = None) -> None:
         """打开或聚焦某文件夹的浏览 Tab。"""
-        self._opener.open_folder_tab(folder_id)
+        self._opener.open_folder_tab(folder_id, projection_anchor=projection_anchor)
+
+    def open_projection_folder(self, anchor_id: str, folder_id: str) -> None:
+        """在引用目录的只读投影里打开一个文件夹。"""
+        self._opener.open_folder_tab(folder_id, projection_anchor=anchor_id)
 
     def open_special_tab(self, ctx: TabOpenContext, prov: SpecialTabProvider) -> None:
         """打开或聚焦由特殊预览注册提供的预览 Tab。"""
@@ -144,6 +149,7 @@ class DocumentAreaController:
             initial_sheet_name=sheet_name if pinned else None,
             preferred_sheet=None if pinned else sheet_name,
         )
+        watch_spreadsheet_tab(new_tab, self._host, self._tabs)
         if tab_key is not None:
             new_tab.setProperty(TAB_KEY_PROPERTY, tab_key)
         if is_workbook_extension(file_fmt):

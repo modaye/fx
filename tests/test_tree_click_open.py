@@ -22,6 +22,9 @@ class _FakeTreeModel:
     def node_id_from_index(self, index) -> str | None:  # noqa: ANN001
         return self.nodes.get(index.row())
 
+    def reference_link_from_index(self, index) -> None:  # noqa: ANN001
+        return None
+
 
 class _FakeSink:
     def __init__(self, model: _FakeTreeModel | None, word_ids: tuple[str, ...] = ()) -> None:
@@ -37,6 +40,9 @@ class _FakeSink:
 
     def open_excel_sheet(self, workbook_id: str, sheet_name: str) -> None:
         self.calls.append(("sheet", workbook_id, sheet_name))
+
+    def open_reference_link(self, anchor_id: str, target_id: str) -> None:
+        self.calls.append(("ref", anchor_id, target_id))
 
     def is_word_file_node_id(self, node_id: str) -> bool:
         return node_id in self.word_ids

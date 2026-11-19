@@ -141,8 +141,8 @@ class TestPythonSample:
 
 
 class TestRegistry:
-    def test_registers_twelve_by_descending_priority(self, vfs: VirtualFsService, host: QMainWindow) -> None:
+    def test_registers_providers_by_descending_priority(self, vfs: VirtualFsService, host: QMainWindow) -> None:
         reg = build_default_action_registry()
         priorities = [p.priority for p in reg._providers]  # noqa: SLF001
-        assert len(priorities) == 12
+        assert len(priorities) == 13
         assert priorities == sorted(priorities, reverse=True)

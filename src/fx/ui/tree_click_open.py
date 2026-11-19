@@ -31,6 +31,9 @@ class TreeClickOpenSink(Protocol):
     def open_excel_sheet(self, workbook_id: str, sheet_name: str) -> None:
         """打开工作簿中的某张工作表。"""
 
+    def open_reference_link(self, anchor_id: str, target_id: str) -> None:
+        """打开引用目录投影：文件夹留在只读投影里，文件打开原节点。"""
+
     def is_word_file_node_id(self, node_id: str) -> bool:
         """是否为需要双击才打开的 Word 文档节点。"""
 
@@ -70,9 +73,16 @@ class TreeClickOpener:
         if model is None:
             return
         sheet = model.excel_sheet_from_index(index)
+        link = model.reference_link_from_index(index)
         if sheet is not None:
             workbook_id, sheet_name = sheet
             self._pending_open_target = ("sheet", workbook_id, sheet_name)
+        elif link is not None:
+            anchor_id, target_id = link
+            if self._sink.is_word_file_node_id(target_id):
+                self.cancel_pending()
+                return
+            self._pending_open_target = ("ref", anchor_id, target_id)
         else:
             node_id = model.node_id_from_index(index)
             if node_id is None or self._sink.is_word_file_node_id(node_id):
@@ -88,9 +98,15 @@ class TreeClickOpener:
             return
         self.cancel_pending()
         sheet = model.excel_sheet_from_index(index)
+        link = model.reference_link_from_index(index)
         if sheet is not None:
             workbook_id, sheet_name = sheet
             self._sink.open_excel_sheet(workbook_id, sheet_name)
+            return
+        if link is not None:
+            anchor_id, target_id = link
+            if self._sink.is_word_file_node_id(target_id):
+                self._sink.open_node(target_id)
             return
         node_id = model.node_id_from_index(index)
         if node_id is not None and self._sink.is_word_file_node_id(node_id):
@@ -104,6 +120,10 @@ class TreeClickOpener:
         if target[0] == "sheet" and len(target) == 3:
             _, workbook_id, sheet_name = target
             self._sink.open_excel_sheet(workbook_id, sheet_name)
+            return
+        if target[0] == "ref" and len(target) == 3:
+            _, anchor_id, target_id = target
+            self._sink.open_reference_link(anchor_id, target_id)
             return
         if target[0] != "node" or len(target) != 2:
             return

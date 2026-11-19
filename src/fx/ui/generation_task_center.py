@@ -17,7 +17,7 @@ from loguru import logger
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
 from fx.services.docx_integrity import DocxIntegrityTaskResult
 from fx.services.template_marker_validation import TemplateMarkerValidationResult
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.services.virtual_fs import VirtualFsService
 
 
 def _is_cert_scan_result(result: Any) -> bool:
@@ -147,19 +147,7 @@ class GenerationTaskCenter(QObject):
         用于任务中心逐行结果中「成功」行的说明列，便于对照虚拟目录树。
         若节点已不存在则返回 ``None``，由调用方回退为其它展示文本。
         """
-        parts: list[str] = []
-        cur = vfs.get(node_id)
-        if cur is None:
-            return None
-        while cur is not None:
-            if cur.id != ROOT_NODE_ID:
-                parts.append(cur.name)
-            pid = cur.parent_id
-            if not pid:
-                break
-            cur = vfs.get(pid)
-        parts.reverse()
-        return " / ".join(parts) if parts else None
+        return vfs.node_display_path(node_id)
 
     @staticmethod
     def _row_detail_output_node_ids(result: Any) -> list[str | None] | None:

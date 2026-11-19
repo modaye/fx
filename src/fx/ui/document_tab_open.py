@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QTabWidget
 
+from fx.domain.reference_directory import spec_from_extra
 from fx.services.directory_visibility import get_directory_visibility_policy
 from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.ui.reference_table_watch import watch_spreadsheet_tab
 from fx.ui.document_area_deps import DocumentAreaDeps
 from fx.ui.document_area_keys import (
     TAB_KEY_PROPERTY,
@@ -62,35 +64,45 @@ class DocumentTabOpener:
             return
         self._host.open_node_with_system_default(node_id)
 
-    def open_folder_tab(self, folder_id: str) -> None:
-        """打开或聚焦某文件夹的浏览 Tab。"""
+    def open_folder_tab(self, folder_id: str, *, projection_anchor: str | None = None) -> None:
+        """打开或聚焦某文件夹的浏览 Tab。引用目录会带上只读投影。"""
         if self._workspace.catalog is None:
             return
-        key = folder_tab_key(folder_id)
+        vfs = self._workspace.require_vfs()
+        if projection_anchor is None:
+            node = vfs.get(folder_id)
+            if node is not None and spec_from_extra(node.extra) is not None:
+                projection_anchor = folder_id
+        key = folder_tab_key(projection_anchor or folder_id, projection_anchor=projection_anchor)
         idx = self._find_tab_index(key)
         if idx >= 0:
             self._tabs.setCurrentIndex(idx)
             w = self._tabs.widget(idx)
             if isinstance(w, FolderBrowseTab):
-                w.refresh_listing()
+                if projection_anchor:
+                    w.reveal(folder_id)
+                else:
+                    w.refresh_listing()
             return
         tab = FolderBrowseTab(
             folder_id,
-            self._workspace.require_vfs(),
+            vfs,
             self._deps.file_icons,
             self._host,
             self._tabs,
             action_registry=self._deps.action_registry,
             directory_visibility=get_directory_visibility_policy(),
+            projection_anchor=projection_anchor,
         )
-        tab.setProperty(TAB_KEY_PROPERTY, key)
+        tab.setProperty(TAB_KEY_PROPERTY, tab.tab_key())
         tab.navigated.connect(
             lambda fid, title, t=tab: self._on_folder_tab_navigated(t, fid, title)
         )
-        title = self._folder_tab_title(folder_id)
+        title = self._folder_tab_title(folder_id, projection=projection_anchor is not None)
         self._tabs.addTab(tab, title)
         self._tabs.setCurrentWidget(tab)
-        self._status_bar.show_info(f"已打开文件夹: {title}", 2500)
+        kind = "引用目录" if projection_anchor else "文件夹"
+        self._status_bar.show_info(f"已打开{kind}: {title}", 2500)
 
     def open_special_tab(self, ctx: TabOpenContext, prov: SpecialTabProvider) -> None:
         """打开或聚焦由 :class:`~fx.ui.tabs.SpecialTabProvider` 提供的预览 Tab。"""
@@ -100,6 +112,8 @@ class DocumentTabOpener:
             self._tabs.setCurrentIndex(idx)
             return
         widget = prov.create_tab(ctx)
+        if isinstance(widget, SpreadsheetTab):
+            watch_spreadsheet_tab(widget, self._host, self._tabs)
         widget.setProperty(TAB_KEY_PROPERTY, key)
         label = ctx.node.name
         self._tabs.addTab(widget, label)
@@ -204,13 +218,17 @@ class DocumentTabOpener:
         node = self._workspace.require_vfs().get(node_id)
         return node.name if node is not None else node_id
 
-    def _folder_tab_title(self, folder_id: str) -> str:
-        if folder_id == ROOT_NODE_ID:
+    def _folder_tab_title(self, folder_id: str, *, projection: bool = False) -> str:
+        if folder_id == ROOT_NODE_ID and not projection:
             return "工作空间"
-        return self._node_label(folder_id)
+        title = self._node_label(folder_id)
+        if projection:
+            return f"引用 · {title}"
+        return title
 
     def _on_folder_tab_navigated(self, tab: FolderBrowseTab, folder_id: str, title: str) -> None:
-        tab.setProperty(TAB_KEY_PROPERTY, folder_tab_key(folder_id))
+        _ = folder_id
+        tab.setProperty(TAB_KEY_PROPERTY, tab.tab_key())
         idx = self._tabs.indexOf(tab)
         if idx >= 0:
             self._tabs.setTabText(idx, title)

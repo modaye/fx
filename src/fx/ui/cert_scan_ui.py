@@ -76,9 +76,6 @@ def run_cert_scan_for_folder(
 
     folder_label = GenerationTaskCenter.vfs_node_display_path(vfs, folder_id) or folder.name
 
-    def display_path(node_id: str) -> str:
-        return GenerationTaskCenter.vfs_node_display_path(vfs, node_id) or node_id
-
     include_docx = (
         read_cert_scan_include_docx_images()
         if include_docx_images is None
@@ -90,7 +87,6 @@ def run_cert_scan_for_folder(
         workspace_root=workspace_root,
         folder_id=folder_id,
         folder_label=folder_label,
-        display_path=display_path,
         include_docx_images=include_docx,
     )
 
@@ -154,7 +150,6 @@ class CertScanController(QObject):
         workspace_root: Path,
         folder_id: str,
         folder_label: str,
-        display_path,
         include_docx_images: bool | None = None,
     ) -> bool:  # noqa: ANN001
         """
@@ -207,7 +202,6 @@ class CertScanController(QObject):
             workspace_root,
             folder_id,
             rule_set,
-            display_path=display_path,
             include_docx_images=include_docx,
             parent=self,
         )

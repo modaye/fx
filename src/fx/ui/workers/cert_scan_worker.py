@@ -54,7 +54,6 @@ class CertScanWorker(QThread):
         rule_set: RuleSet,
         *,
         ocr: Callable[[bytes], list[dict]] | None = None,
-        display_path: Callable[[str], str] | None = None,
         include_docx_images: bool = True,
         parent=None,
     ) -> None:
@@ -63,7 +62,6 @@ class CertScanWorker(QThread):
         self._folder_id = folder_id
         self._rule_set = rule_set
         self._ocr = ocr or default_ocr_engine
-        self._display_path = display_path
         self._options = CertScanOptions(scan_docx_images=include_docx_images)
 
     def run(self) -> None:
@@ -76,7 +74,6 @@ class CertScanWorker(QThread):
                     ocr=self._ocr,
                     progress=self._emit_progress,
                     should_stop=self.isInterruptionRequested,
-                    display_path=self._display_path,
                     options=self._options,
                 )
         except Exception as exc:  # noqa: BLE001

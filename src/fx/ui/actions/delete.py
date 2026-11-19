@@ -235,6 +235,8 @@ def add_delete_submenu(menu: QMenu, ctx: ActionContext, targets: list[NodeDTO]) 
 
     虚拟文件存储在应用管理的目录树中，不提供操作系统回收站入口（无单一真实文件路径）。
     """
+    if ctx.structure_lock == "projection":
+        return
     w = ctx.host
     sub = QMenu("删除", w)
     sub.setIcon(Icons.delete())
@@ -264,6 +266,8 @@ class DeleteNodeProvider(ActionProvider):
         return 50
 
     def applies_to(self, ctx: ActionContext) -> bool:
+        if ctx.structure_lock == "projection":
+            return False
         if len(ctx.selected_nodes) <= 1:
             return False
         if any(ctx.vfs.is_recycle_bin_root_folder(n.id) for n in ctx.selected_nodes):

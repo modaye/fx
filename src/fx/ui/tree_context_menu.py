@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QTreeView
 
 from fx.domain.dtos import NodeDTO
+from fx.domain.reference_directory import spec_from_extra
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.services.workspace_session import WorkspaceSession
 from fx.ui.action_registry import ActionContext, ActionRegistry
@@ -60,26 +61,34 @@ class TreeContextMenuController:
             return
         vfs = self._workspace.require_vfs()
         nodes: list[NodeDTO] = []
+        structure_lock = ""
         if index.isValid():
             selected = list(self._view.selectionModel().selectedRows())
-            nodes = self._context_dtos(vfs, selected)
+            nodes, structure_lock = self._context_dtos(vfs, selected)
             if not nodes:
-                nodes = self._context_dtos(vfs, [index])
+                nodes, structure_lock = self._context_dtos(vfs, [index])
         if not nodes:
             pnode = vfs.get(ROOT_NODE_ID)
             if pnode is not None:
                 nodes.append(pnode)
         menu = QMenu(self._host.widget())
-        ctx = ActionContext(vfs=vfs, host=self._host, selected_nodes=nodes)
+        ctx = ActionContext(
+            vfs=vfs,
+            host=self._host,
+            selected_nodes=nodes,
+            structure_lock=structure_lock,
+        )
         self._action_registry.populate_menu(menu, ctx)
         menu.exec(self._view.mapToGlobal(pos))
 
-    def _context_dtos(self, vfs: VirtualFsService, indexes: list) -> list[NodeDTO]:
-        """树索引导出 VFS 节点；虚拟 Excel 工作表行解析为其工作簿（同一工作簿去重）。"""
+    def _context_dtos(self, vfs: VirtualFsService, indexes: list) -> tuple[list[NodeDTO], str]:
+        """树索引导出 VFS 节点，并标出这次选择是不是引用投影。"""
         if self._model is None:
-            return []
+            return [], ""
         seen: set[str] = set()
         out: list[NodeDTO] = []
+        projected = False
+        reference_hits = 0
         for idx in indexes:
             if not idx.isValid():
                 continue
@@ -92,6 +101,17 @@ class TreeContextMenuController:
                         out.append(n)
                         seen.add(wb_id)
                 continue
+            link = self._model.reference_link_from_index(idx)
+            if link is not None:
+                projected = True
+                _anchor_id, target_id = link
+                if target_id in seen:
+                    continue
+                n = vfs.get(target_id)
+                if n is not None:
+                    out.append(n)
+                    seen.add(target_id)
+                continue
             nid = self._model.node_id_from_index(idx)
             if nid is None or nid in seen:
                 continue
@@ -99,7 +119,13 @@ class TreeContextMenuController:
             if n is not None:
                 out.append(n)
                 seen.add(nid)
-        return out
+                if spec_from_extra(n.extra) is not None:
+                    reference_hits += 1
+        if projected:
+            return out, "projection"
+        if reference_hits == 1 and len(out) == 1:
+            return out, "reference"
+        return out, ""
 
     def _expand_all(self) -> None:
         if self._model is not None:

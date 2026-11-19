@@ -25,8 +25,14 @@ _FOLDER_PREFIX = "folder:"
 _PREVIEW_PREFIX = "preview:"
 
 
-def folder_tab_key(folder_id: str) -> str:
-    """文件夹浏览 Tab 的唯一键；同一文件夹只允许一个 Tab。"""
+def folder_tab_key(folder_id: str, *, projection_anchor: str | None = None) -> str:
+    """
+    文件夹浏览 Tab 的唯一键。
+
+    普通文件夹按节点 id。引用目录的只读投影单独成键，避免和源文件夹的浏览页签混成一个。
+    """
+    if projection_anchor:
+        return f"folder-ref:{projection_anchor}:{folder_id}"
     return f"{_FOLDER_PREFIX}{folder_id}"
 
 
@@ -39,6 +45,9 @@ def node_id_for_tab_key(key: object) -> str | None:
     """从 ``folder:`` / ``preview:`` 键中取出节点 id；固定功能页返回 ``None``。"""
     if not isinstance(key, str):
         return None
+    if key.startswith("folder-ref:"):
+        _anchor, _sep, folder_id = key[len("folder-ref:") :].partition(":")
+        return folder_id or None
     if key.startswith(_FOLDER_PREFIX):
         return key[len(_FOLDER_PREFIX) :]
     if key.startswith(_PREVIEW_PREFIX):

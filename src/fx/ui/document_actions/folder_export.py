@@ -82,16 +82,44 @@ def vfs_relative_path_within_folder(vfs: Any, file_node_id: str, folder_root_id:
     return Path(*parts)
 
 
+def _projection_relative_path(vfs: Any, file_id: str, match_ids: set[str]) -> Path:
+    """从匹配到的那一项算起，得到导出用的相对路径。"""
+    parts: list[str] = []
+    cur = vfs.get(file_id)
+    guard = 0
+    while cur is not None and guard < 64:
+        parts.append(cur.name)
+        if cur.id in match_ids:
+            break
+        parent_id = cur.parent_id
+        cur = vfs.get(parent_id) if parent_id else None
+        guard += 1
+    parts.reverse()
+    if not parts:
+        node = vfs.get(file_id)
+        return Path(node.name if node is not None else file_id)
+    return Path(*parts)
+
+
 def collect_files_for_folder_export(vfs: Any, folder_root: NodeDTO) -> list[tuple[NodeDTO, Path]]:
-    """收集文件夹子树内全部文件及相对路径。"""
+    """收集文件夹子树内全部文件及相对路径。引用目录导出匹配到的原文件。"""
+    from fx.domain.reference_directory import spec_from_extra
+    from fx.services.reference_directory import ReferenceDirectoryService
+
+    service = ReferenceDirectoryService(vfs)
+    spec = spec_from_extra(folder_root.extra)
+    match_ids = {node.id for node in service.matches(spec)} if spec is not None else set()
     out: list[tuple[NodeDTO, Path]] = []
-    for nid in vfs.subtree_node_ids(folder_root.id):
+    for nid in service.content_node_ids(folder_root.id):
         if nid == folder_root.id:
             continue
         node = vfs.get(nid)
         if node is None or not node.is_file:
             continue
-        rel = vfs_relative_path_within_folder(vfs, node.id, folder_root.id)
+        if spec is None:
+            rel = vfs_relative_path_within_folder(vfs, node.id, folder_root.id)
+        else:
+            rel = _projection_relative_path(vfs, node.id, match_ids)
         out.append((node, rel))
     out.sort(key=lambda t: str(t[1]).lower())
     return out

@@ -8,6 +8,7 @@ from fx.ui.actions.delete import DeleteNodeProvider
 from fx.ui.actions.file_menu import FileBasicContextMenuProvider
 from fx.ui.actions.folder_menu import FolderBasicContextMenuProvider
 from fx.ui.actions.python_info import PythonFileActionProvider
+from fx.ui.actions.reference_directory import ReferenceDirectoryProvider
 from fx.ui.document_actions.folder_export import FolderExportProvider
 from fx.ui.document_actions.merge import MergeDocxProvider, MergePdfProvider
 from fx.ui.document_actions.multi_file_convert import MultiFileLocalActionsProvider
@@ -24,6 +25,7 @@ def build_default_action_registry() -> ActionRegistry:
     reg.register(FolderExportProvider())
     reg.register(FolderBasicContextMenuProvider())
     reg.register(FileBasicContextMenuProvider())
+    reg.register(ReferenceDirectoryProvider())
     reg.register(NewFileProvider())
     reg.register(CopyNodeProvider())
     reg.register(DeleteNodeProvider())
