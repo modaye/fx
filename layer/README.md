@@ -30,8 +30,10 @@ finally:
 
 ## OCR 资源
 
-默认识别使用 RapidOCR（PP-OCRv6 medium）。首次识别会下载模型。
-设置 `LAYER_OCR_BACKEND=paddle` 可改用 PaddleOCR-json 1.4.1；RapidOCR 失败时也会退回它。
+默认使用 `oar-ocr-json` 常驻子进程（PP-OCRv6 **tiny**）。可通过 `LAYER_OAROCR_SIZE=tiny|small|medium`
+切换三款模型；FX 全局设置「OCR 模型设置」也会写入同一偏好。
+设置 `LAYER_OCR_BACKEND=paddle` 可改用 PaddleOCR-json 1.4.1；`rapidocr` 为进程内 RapidOCR。
+RapidOCR 失败时退回 PaddleOCR-json。
 
 PaddleOCR-json 需本机提供 `PaddleOCR-json.exe`，或通过环境变量指定：
 

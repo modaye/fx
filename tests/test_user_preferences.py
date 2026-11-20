@@ -7,11 +7,18 @@ from PySide6.QtCore import QSettings
 
 from fx.ui.user_preferences import (
     DEFAULT_NAVIGATION_SUBTITLE,
+    DEFAULT_OCR_MODEL,
     DEFAULT_SYSTEM_TITLE,
+    OCR_MODEL_MEDIUM,
+    OCR_MODEL_SMALL,
+    apply_ocr_engine_preferences,
     format_main_window_title,
+    normalize_ocr_model,
     read_navigation_subtitle,
+    read_ocr_model,
     read_system_title,
     write_navigation_subtitle,
+    write_ocr_model,
     write_system_title,
 )
 
@@ -56,3 +63,36 @@ class TestNavigationSubtitlePreferences:
         write_navigation_subtitle("临时")
         write_navigation_subtitle("   ")
         assert read_navigation_subtitle() == DEFAULT_NAVIGATION_SUBTITLE
+
+
+class TestOcrModelPreferences:
+    def test_default_is_tiny(self, isolated_qsettings) -> None:
+        assert DEFAULT_OCR_MODEL == "tiny"
+        assert read_ocr_model() == "tiny"
+        assert normalize_ocr_model("bogus") == "tiny"
+
+    def test_write_and_read_roundtrip(self, isolated_qsettings, monkeypatch) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def _fake_configure(*, backend: str | None = None, oar_size: str | None = None) -> None:
+            calls.append((str(backend), str(oar_size)))
+
+        monkeypatch.setattr("layer.ocr.engine.configure_ocr", _fake_configure)
+        write_ocr_model(OCR_MODEL_MEDIUM)
+        assert read_ocr_model() == OCR_MODEL_MEDIUM
+        assert calls == [("oar", OCR_MODEL_MEDIUM)]
+
+        write_ocr_model(OCR_MODEL_SMALL)
+        assert read_ocr_model() == OCR_MODEL_SMALL
+
+    def test_apply_preferences_pushes_oar_and_size(self, isolated_qsettings, monkeypatch) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def _fake_configure(*, backend: str | None = None, oar_size: str | None = None) -> None:
+            calls.append((str(backend), str(oar_size)))
+
+        monkeypatch.setattr("layer.ocr.engine.configure_ocr", _fake_configure)
+        write_ocr_model(OCR_MODEL_SMALL)
+        calls.clear()
+        apply_ocr_engine_preferences()
+        assert calls == [("oar", OCR_MODEL_SMALL)]

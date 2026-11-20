@@ -19,6 +19,7 @@ from fx.ui.dialogs.double_pdf_settings_dialog import DoublePdfSettingsDialog
 from fx.ui.dialogs.excel_goal_seek_settings_dialog import ExcelGoalSeekSettingsDialog
 from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
 from fx.ui.dialogs.navigation_panel_settings_dialog import NavigationPanelSettingsDialog
+from fx.ui.dialogs.ocr_settings_dialog import OcrSettingsDialog
 from fx.ui.dialogs.preferences_dialog import PreferencesDialog
 from fx.ui.dialogs.system_name_settings_dialog import SystemNameSettingsDialog
 from fx.ui.dialogs.template_library_dialog import TemplateLibraryDialog
@@ -70,6 +71,7 @@ class SettingsActions:
         menu.addAction("文件冲突设置…", self.open_file_conflict_settings)
         menu.addAction("模板库设置", self.open_template_library)
         menu.addAction("转换为双层 PDF 设置…", self.open_double_pdf_settings)
+        menu.addAction("OCR 模型设置…", self.open_ocr_settings)
         menu.addAction("有效期标识字符设置", self.open_validity_period_settings)
         menu.addAction("证件有效期规则…", self.open_cert_rule_settings)
         menu.addAction("证件信息提取设置…", self.open_cert_profile_settings)
@@ -107,6 +109,11 @@ class SettingsActions:
         """打开转换为双层 PDF 参数设置。"""
         if DoublePdfSettingsDialog(self._host.widget()).exec():
             self._host.status_bar.show_info("已保存转换为双层 PDF 设置", _SAVED_TIMEOUT_MS)
+
+    def open_ocr_settings(self) -> None:
+        """打开 OCR 模型（oar tiny/small/medium）全局设置。"""
+        if OcrSettingsDialog(self._host.widget()).exec():
+            self._host.status_bar.show_info("已保存 OCR 模型设置", _SAVED_TIMEOUT_MS)
 
     def open_validity_period_settings(self) -> None:
         """打开数据表「终止日期」整行底色相关全局设置。"""

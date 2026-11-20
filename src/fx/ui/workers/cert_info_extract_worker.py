@@ -23,7 +23,7 @@ __all__ = ["CertInfoExtractWorker", "default_ocr_engine"]
 
 
 def default_ocr_engine(image_bytes: bytes) -> list[dict]:
-    """使用项目自带的 PaddleOCR-json 引擎识别（延迟导入，仅真正开始时加载）。"""
+    """使用全局 OCR 设置识别（默认 oar tiny；延迟导入，仅真正开始时加载）。"""
     from layer.ocr.engine import ocr_image
 
     return ocr_image(image_bytes)

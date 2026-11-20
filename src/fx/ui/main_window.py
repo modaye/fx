@@ -717,6 +717,10 @@ def launch() -> None:
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")
 
+    from fx.ui.user_preferences import apply_ocr_engine_preferences
+
+    apply_ocr_engine_preferences()
+
     from fx.ui.single_instance import SingleInstanceGuard
 
     single_guard = SingleInstanceGuard(app)

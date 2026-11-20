@@ -21,7 +21,7 @@ __all__ = ["CertScanWorker", "default_ocr_engine"]
 
 def default_ocr_engine(image_bytes: bytes) -> list[dict]:
     """
-    使用项目自带的 PaddleOCR-json 引擎识别。
+    使用全局 OCR 设置识别（默认 oar tiny）。
 
     延迟导入 ``layer``：仅真正开始扫描时才加载 OCR 依赖与子进程。
     """

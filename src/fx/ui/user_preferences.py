@@ -56,6 +56,19 @@ _SETTINGS_KEY_GENERATION_RULES = "preferences/document_generation_rules"
 _SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES = "preferences/cert_scan_include_docx_images"
 """证件有效期扫描是否包含 Word 文档内嵌图片（默认开启）。"""
 
+_SETTINGS_KEY_OCR_MODEL = "preferences/ocr_model"
+"""OCR 模型尺寸：tiny / small / medium（默认 tiny）。"""
+
+OCR_MODEL_TINY = "tiny"
+OCR_MODEL_SMALL = "small"
+OCR_MODEL_MEDIUM = "medium"
+DEFAULT_OCR_MODEL = OCR_MODEL_TINY
+OCR_MODEL_CHOICES: tuple[tuple[str, str], ...] = (
+    (OCR_MODEL_TINY, "快速（oar tiny）— 最快，适合大批量扫描"),
+    (OCR_MODEL_SMALL, "均衡（oar small）— 速度与精度折中"),
+    (OCR_MODEL_MEDIUM, "精细（oar medium）— 更准，更慢"),
+)
+
 _DEFAULT_GOAL_SEEK_PRESETS: tuple[GoalSeekPreset, ...] = (
     GoalSeekPreset(
         id="default-fengwang",
@@ -300,6 +313,42 @@ def write_cert_scan_include_docx_images(value: bool) -> None:
     settings.setValue(_SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES, bool(value))
 
 
+def normalize_ocr_model(value: object) -> str:
+    """将偏好值规范为 tiny/small/medium；非法值回落默认 tiny。"""
+    token = "" if value is None else str(value).strip().lower()
+    allowed = {item[0] for item in OCR_MODEL_CHOICES}
+    if token in allowed:
+        return token
+    return DEFAULT_OCR_MODEL
+
+
+def read_ocr_model() -> str:
+    """读取全局 OCR 模型尺寸（默认 tiny）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_OCR_MODEL, DEFAULT_OCR_MODEL)
+    return normalize_ocr_model(raw)
+
+
+def write_ocr_model(value: str) -> None:
+    """持久化 OCR 模型尺寸，并立刻应用到 layer OCR 运行时。"""
+    model = normalize_ocr_model(value)
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_OCR_MODEL, model)
+    apply_ocr_engine_preferences()
+
+
+def apply_ocr_engine_preferences() -> None:
+    """
+    把 QSettings 中的 OCR 模型同步到 layer 运行时。
+
+    固定后端为 oar-ocr-json；尺寸取自 :func:`read_ocr_model`。
+    环境变量 ``LAYER_OCR_BACKEND`` / ``LAYER_OAROCR_SIZE`` 仍可覆盖。
+    """
+    from layer.ocr.engine import configure_ocr
+
+    configure_ocr(backend="oar", oar_size=read_ocr_model())
+
+
 def read_goal_seek_presets() -> list[GoalSeekPreset]:
     """读取全局 Excel 单变量求解规则列表（正则匹配表头）。"""
     settings = QSettings()
@@ -416,14 +465,22 @@ def write_document_generation_rules(rules: list[DocumentGenerationRule]) -> None
 
 __all__ = [
     "DEFAULT_NAVIGATION_SUBTITLE",
+    "DEFAULT_OCR_MODEL",
     "DEFAULT_SYSTEM_TITLE",
+    "OCR_MODEL_CHOICES",
+    "OCR_MODEL_MEDIUM",
+    "OCR_MODEL_SMALL",
+    "OCR_MODEL_TINY",
+    "apply_ocr_engine_preferences",
     "format_main_window_title",
+    "normalize_ocr_model",
     "read_cert_scan_include_docx_images",
     "read_document_generation_rules",
     "read_file_conflict_strategy",
     "read_goal_seek_presets",
     "read_layer_double_pdf_dpi",
     "read_navigation_subtitle",
+    "read_ocr_model",
     "read_save_as_reveal_in_explorer",
     "read_system_title",
     "read_validity_column_substring",
@@ -439,6 +496,7 @@ __all__ = [
     "write_goal_seek_presets",
     "write_layer_double_pdf_dpi",
     "write_navigation_subtitle",
+    "write_ocr_model",
     "write_save_as_reveal_in_explorer",
     "write_system_title",
     "write_validity_column_substring",

@@ -116,6 +116,13 @@ def test_open_template_library_never_shows_saved_hint(monkeypatch: pytest.Monkey
     assert host.status_bar.messages == []
 
 
+def test_open_ocr_settings_shows_saved_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _dialog_stub(monkeypatch, "OcrSettingsDialog", accepted=True)
+    host = _FakeHost()
+    SettingsActions(host).open_ocr_settings()
+    assert host.status_bar.messages == ["已保存 OCR 模型设置"]
+
+
 def test_workspace_filter_box_opens_tab_after_debounce(qtbot) -> None:
     class _Host:
         status_bar = _FakeStatusBar()

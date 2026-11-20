@@ -13,11 +13,18 @@ from base64 import b64encode  # base64 编码
 
 
 class PPOCR_pipe:  # 调用OCR（管道模式）
-    def __init__(self, exePath: str, modelsPath: str = None, argument: dict = None):
+    def __init__(
+        self,
+        exePath: str,
+        modelsPath: str = None,
+        argument: dict = None,
+        extraArgs: list | None = None,
+    ):
         """初始化识别器（管道模式）。\n
         `exePath`: 识别器`PaddleOCR_json.exe`的路径。\n
         `modelsPath`: 识别库`models`文件夹的路径。若为None则默认识别库与识别器在同一目录下。\n
-        `argument`: 启动参数，字典`{"键":值}`。参数说明见 https://github.com/hiroi-sora/PaddleOCR-json
+        `argument`: 启动参数，字典`{"键":值}`。参数说明见 https://github.com/hiroi-sora/PaddleOCR-json\n
+        `extraArgs`: 追加在 exe 后的位置参数列表（供 oar-ocr-json 等兼容进程使用）。
         """
         # 私有成员变量
         self.__ENABLE_CLIPBOARD = False
@@ -25,6 +32,8 @@ class PPOCR_pipe:  # 调用OCR（管道模式）
         exePath = os.path.abspath(exePath)
         cwd = os.path.abspath(os.path.join(exePath, os.pardir))  # 获取exe父文件夹
         cmds = [exePath]
+        if extraArgs:
+            cmds += [str(item) for item in extraArgs]
         # 处理启动参数
         if modelsPath is not None:
             if os.path.exists(modelsPath) and os.path.isdir(modelsPath):
@@ -319,18 +328,23 @@ class PPOCR_socket(PPOCR_pipe):
 
 
 def GetOcrApi(
-    exePath: str, modelsPath: str = None, argument: dict = None, ipcMode: str = "pipe"
+    exePath: str,
+    modelsPath: str = None,
+    argument: dict = None,
+    ipcMode: str = "pipe",
+    extraArgs: list | None = None,
 ):
     """获取识别器API对象。\n
     `exePath`: 识别器`PaddleOCR_json.exe`的路径。\n
     `modelsPath`: 识别库`models`文件夹的路径。若为None则默认识别库与识别器在同一目录下。\n
     `argument`: 启动参数，字典`{"键":值}`。参数说明见 https://github.com/hiroi-sora/PaddleOCR-json\n
-    `ipcMode`: 进程通信模式，可选值为套接字模式`socket` 或 管道模式`pipe`。用法上完全一致。
+    `ipcMode`: 进程通信模式，可选值为套接字模式`socket` 或 管道模式`pipe`。用法上完全一致。\n
+    `extraArgs`: 追加在 exe 后的位置参数（pipe 模式有效）。
     """
     if ipcMode == "socket":
         return PPOCR_socket(exePath, modelsPath, argument)
     elif ipcMode == "pipe":
-        return PPOCR_pipe(exePath, modelsPath, argument)
+        return PPOCR_pipe(exePath, modelsPath, argument, extraArgs=extraArgs)
     else:
         raise Exception(
             f'ipcMode可选值为 套接字模式"socket" 或 管道模式"pipe" ，不允许{ipcMode}。'
