@@ -27,3 +27,7 @@ dist/
 .pyscn/
 _bench_*.xlsx
 *.rar
+
+# 本地试用的 Rust 依赖/实验工程（源码可自备；勿提交构建产物）
+vendor/
+layer/oar-ocr-json/target/

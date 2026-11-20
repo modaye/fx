@@ -1,6 +1,6 @@
 [project]
 name = "docxtpl"
-version = "0.20.2+fx.1"
+version = "0.20.2+fx.2"
 description = "FX 本地 fork：基于 docxtpl 0.20.2，子文档合并默认保留样式（docxcompose preserve_styles）"
 readme = "README.md"
 authors = [
