@@ -1,7 +1,7 @@
-"""OCR 适配：把 PaddleOCR-json 的输出转成 :class:`~fx_certscan.types.OcrLine`。
+"""OCR 适配：把管道协议的识别行转成 :class:`~fx_certscan.types.OcrLine`。
 
-OCR 引擎由宿主注入（``ocr_callable``），因此本包不直接依赖 ``layer``：
-测试可传入假引擎，宿主可用项目自带的 PaddleOCR，也可换别的实现。
+OCR 引擎由宿主注入（``ocr_callable``），因此本包不直接依赖 ``layer``。
+每行需含 ``box``、``score``、``text``。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ SUPPORTED_IMAGE_SUFFIXES: frozenset[str] = frozenset(
 )
 
 OcrEngine = Callable[[bytes], Sequence[dict[str, Any]]]
-"""``(图片字节) -> PaddleOCR 风格的原始结果行``。"""
+"""``(图片字节) ->`` 含 ``box`` / ``score`` / ``text`` 的识别行。"""
 
 
 def is_supported_image(path: Path) -> bool:
@@ -39,7 +39,7 @@ def lines_from_paddle_rows(rows: Sequence[dict[str, Any]]) -> list[OcrLine]:
     把 ``[{"box": [[x,y],...], "score": .., "text": ..}, ...]`` 转成 :class:`OcrLine`。
 
     兼容两种情况：
-    - ``box`` 是四点多边形（PaddleOCR 默认）；
+    - ``box`` 是四点多边形；
     - ``box`` 是 ``[x1, y1, x2, y2]`` 形式的矩形。
 
     无法解析坐标的行会被跳过（没有坐标就无法做版面打分），但保留其文本由调用方拼接。
@@ -61,7 +61,7 @@ def lines_from_paddle_rows(rows: Sequence[dict[str, Any]]) -> list[OcrLine]:
 
 
 def _rect_from_box(box: Any) -> Rect | None:
-    """把 PaddleOCR 的多边形或矩形统一成 :class:`Rect`。"""
+    """把四点多边形或矩形统一成 :class:`Rect`。"""
     if not box:
         return None
     try:

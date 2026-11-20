@@ -30,12 +30,14 @@ finally:
 
 ## OCR 资源
 
-默认使用 `oar-ocr-json` 常驻子进程（PP-OCRv6 **tiny**）。可通过 `LAYER_OAROCR_SIZE=tiny|small|medium`
+使用 `oar-ocr-json` 常驻子进程（PP-OCRv6 **small**）。可通过 `LAYER_OAROCR_SIZE=tiny|small|medium`
 切换三款模型；FX 全局设置「OCR 模型设置」也会写入同一偏好。
-设置 `LAYER_OCR_BACKEND=paddle` 可改用 PaddleOCR-json 1.4.1；`rapidocr` 为进程内 RapidOCR。
-RapidOCR 失败时退回 PaddleOCR-json。
 
-PaddleOCR-json 需本机提供 `PaddleOCR-json.exe`，或通过环境变量指定：
+可执行文件由 `layer/oar-ocr-json` 构建（`cargo build --release`）。
+编译结果在仓库 `build/oar-ocr-json/`，不留在 `layer` 里。
+发给同事时用 `uv run --with nox nox -s share`，它会把 exe 同步到 `runtime/oar-ocr-json/` 并打源码包。
 
-- `LAYER_PADDLEOCR_EXE`
-- `FX_LAYER_PADDLEOCR_EXE`
+也可以通过环境变量指定：
+
+- `LAYER_OAROCR_EXE`
+- `FX_LAYER_OAROCR_EXE`

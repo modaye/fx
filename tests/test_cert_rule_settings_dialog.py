@@ -11,6 +11,7 @@ from fx_certscan.rules import MatchMode, RuleSet, Strategy, ValidityRule
 from PySide6.QtWidgets import QApplication
 
 from fx.ui.dialogs import cert_rule_settings_dialog as dlg_mod
+from fx.ui.dialogs import validity_rules_editor as editor_mod
 
 
 @pytest.fixture(autouse=True)
@@ -152,17 +153,15 @@ def test_priority_column_is_hidden_and_row_order_is_saved(qapp: QApplication) ->
         dialog.deleteLater()
 
 
-def test_word_option_is_beside_reset_and_saved_on_accept(
+def test_word_option_is_saved_on_accept(
     qapp: QApplication,
     _isolate_rules_file: Path,
     _isolate_docx_preference,
 ) -> None:
-    """「同时检查 Word」在恢复默认右侧，点确定后写入设置。"""
+    """「同时检查 Word」选项在点确定后写入设置。"""
     dialog = _make_dialog(qapp)
     try:
-        labels = _button_row_labels(dialog)
-        reset_at = labels.index("恢复默认")
-        assert labels[reset_at + 1].startswith("同时检查 Word 文档")
+        assert dialog._include_docx.text().startswith("同时检查 Word 文档")
         dialog._include_docx.setChecked(False)
         dialog._table.setRowCount(0)
         dialog._append_rule(
@@ -178,29 +177,6 @@ def test_word_option_is_beside_reset_and_saved_on_accept(
         assert _isolate_rules_file.is_file()
     finally:
         dialog.deleteLater()
-
-
-def _button_row_labels(dialog: dlg_mod.CertRuleSettingsDialog) -> list[str]:
-    """取出规则表格下方那一行按钮和选项的文字。"""
-    root = dialog.layout()
-    assert root is not None
-    for index in range(root.count()):
-        nested = root.itemAt(index).layout()
-        if nested is None:
-            continue
-        labels = [widget.text() for widget in _widgets(nested) if hasattr(widget, "text")]
-        if "恢复默认" in labels:
-            return labels
-    raise AssertionError("没有找到规则操作按钮行")
-
-
-def _widgets(layout) -> list:
-    found = []
-    for index in range(layout.count()):
-        widget = layout.itemAt(index).widget()
-        if widget is not None:
-            found.append(widget)
-    return found
 
 
 def test_load_cert_rules_falls_back_to_defaults(tmp_path: Path) -> None:
@@ -251,8 +227,8 @@ def test_export_writes_xlsx_with_rules(
             )
         )
         with patch.object(
-            dlg_mod.QFileDialog, "getSaveFileName", return_value=(str(target), "")
-        ), patch.object(dlg_mod.QMessageBox, "information"):
+            editor_mod.QFileDialog, "getSaveFileName", return_value=(str(target), "")
+        ), patch.object(editor_mod.QMessageBox, "information"):
             dialog._export_rules()
 
         assert target.is_file()
@@ -271,8 +247,8 @@ def test_export_appends_xlsx_suffix_when_missing(
     target = tmp_path / "没后缀"
     try:
         with patch.object(
-            dlg_mod.QFileDialog, "getSaveFileName", return_value=(str(target), "")
-        ), patch.object(dlg_mod.QMessageBox, "information"):
+            editor_mod.QFileDialog, "getSaveFileName", return_value=(str(target), "")
+        ), patch.object(editor_mod.QMessageBox, "information"):
             dialog._export_rules()
 
         assert (tmp_path / "没后缀.xlsx").is_file()
@@ -307,7 +283,7 @@ def test_import_reads_xlsx_into_table(
     dialog = _make_dialog(qapp)
     try:
         with patch.object(
-            dlg_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
+            editor_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
         ):
             dialog._import_rules()
 
@@ -333,8 +309,8 @@ def test_import_of_bad_file_warns_and_keeps_table(
     before = dialog._table.rowCount()
     try:
         with patch.object(
-            dlg_mod.QFileDialog, "getOpenFileName", return_value=(str(broken), "")
-        ), patch.object(dlg_mod.QMessageBox, "warning") as warn:
+            editor_mod.QFileDialog, "getOpenFileName", return_value=(str(broken), "")
+        ), patch.object(editor_mod.QMessageBox, "warning") as warn:
             dialog._import_rules()
 
         assert warn.called
@@ -360,8 +336,8 @@ def test_import_reports_issues_once(
     dialog = _make_dialog(qapp)
     try:
         with patch.object(
-            dlg_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
-        ), patch.object(dlg_mod.QMessageBox, "information") as info:
+            editor_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
+        ), patch.object(editor_mod.QMessageBox, "information") as info:
             dialog._import_rules()
 
         assert info.called
@@ -386,7 +362,7 @@ def test_import_legacy_json_still_works(
     dialog = _make_dialog(qapp)
     try:
         with patch.object(
-            dlg_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
+            editor_mod.QFileDialog, "getOpenFileName", return_value=(str(source), "")
         ):
             dialog._import_rules()
 

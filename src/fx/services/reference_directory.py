@@ -109,15 +109,26 @@ class ReferenceDirectoryService:
         folder = self._vfs.create_folder(parent_id, name)
         return self._vfs.merge_node_extra(folder.id, {FX_REFERENCE_DIR_KEY: spec.as_dict()})
 
-    def plan_for(self, table: NodeDTO, data: bytes, *, place_parent_id: str) -> ReferenceBindingPlan:
+    def plan_for(
+        self,
+        table: NodeDTO,
+        data: bytes,
+        *,
+        place_parent_id: str,
+        preferred_sheet_name: str = "",
+    ) -> ReferenceBindingPlan:
         """
         按整张表猜一组合适的绑定。
 
         列和源文件夹按命中数来选。引用目录本身固定建在工作空间顶层，默认名称是「本次人员」，
         不跟数据表放在同一层。同级已有这个名字时加 `` (2)``。
+
+        ``preferred_sheet_name`` 非空且存在时，默认工作表固定用它（右键点在该表、或当前打开的表），
+        避免因另一张表命中更多而悄悄换表。打开中的表格快照优先于磁盘字节。
         """
         _ = place_parent_id
         parent_id = ROOT_NODE_ID
+        preferred = preferred_sheet_name.strip()
         choices = self.folder_choices()
         if not choices:
             choices = [(ROOT_NODE_ID, "工作空间")]
@@ -127,6 +138,8 @@ class ReferenceDirectoryService:
         sheets: list[SheetOption] = []
         best_rank: tuple[int, int, int, int, int] | None = None
         best: tuple[str, str, str] | None = None
+        preferred_rank: tuple[int, int, int, int] | None = None
+        preferred_best: tuple[str, str, str] | None = None
         for sheet_index, sheet_name in enumerate(sheet_names):
             try:
                 frame = self._sheets.load_sheet_from_bytes(data, name=table.name, sheet_name=sheet_name)
@@ -136,15 +149,20 @@ class ReferenceDirectoryService:
             columns: list[ColumnOption] = []
             sheet_best: tuple[int, int, int, int] | None = None
             sheet_column = ""
+            sheet_folder_id = ""
             for column_index in range(len(frame.columns)):
                 column = str(frame.columns[column_index]).strip()
                 if not column:
                     continue
-                values = [
-                    text
-                    for value in frame.iloc[:, column_index].tolist()
-                    if (text := cell_text(value))
-                ]
+                live = live_tables().values(table.id, sheet_name, column)
+                if live is not None:
+                    values = list(live)
+                else:
+                    values = [
+                        text
+                        for value in frame.iloc[:, column_index].tolist()
+                        if (text := cell_text(value))
+                    ]
                 folders = tuple(
                     sorted(
                         (
@@ -171,12 +189,19 @@ class ReferenceDirectoryService:
                 if sheet_best is None or rank > sheet_best:
                     sheet_best = rank
                     sheet_column = column
+                    sheet_folder_id = chosen.folder_id
                 overall = (*rank, -sheet_index)
                 if best_rank is None or overall > best_rank:
                     best_rank = overall
                     best = (sheet_name, column, chosen.folder_id)
             if columns:
                 sheets.append(SheetOption(sheet_name, tuple(columns), sheet_column or columns[0].name))
+                if preferred and sheet_name == preferred and sheet_best is not None:
+                    preferred_rank = sheet_best
+                    preferred_best = (sheet_name, sheet_column, sheet_folder_id)
+        if preferred_best is not None:
+            best = preferred_best
+            _ = preferred_rank
         if best is None:
             folder_id = choices[0][0]
             return ReferenceBindingPlan(

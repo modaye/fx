@@ -30,7 +30,7 @@ class OcrSettingsDialog(QDialog):
 
         hint = QLabel(
             "三款模型均为 oar-ocr-json 常驻进程（PP-OCRv6）。"
-            "默认「快速」最省时间；需要更高识别率时可改「均衡」或「精细」。"
+            "默认「均衡」兼顾速度与准确率；大批量可改「快速」，需要更高识别率时用「精细」。"
             "更改后下次识别生效；若已在识别中，会先关闭旧模型进程。"
         )
         hint.setWordWrap(True)

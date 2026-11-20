@@ -221,24 +221,77 @@ class ExternalEditService(QObject):
         - 临时文件仍存在且被占用（Word/Excel 打开时会持有文件锁）→ 外部窗口未关闭；
         - 或该文件存在尚未写入工作区的修改 → 现在退出会丢失这次编辑。
 
+        外部窗口已关但还有未入库改动时，先尝试同步一次，避免「已经关掉 Word
+        却仍被未同步标记拦住」的误报（例如打开时改了时间戳、关闭后才轮到写入）。
+
         返回去重后的显示名（用户看到的文件名），空列表表示可以安全退出。
         """
+        self._flush_closed_unsynced()
         labels: list[str] = []
-        unsynced = {self._watch_key_of(path) for path in self._watch.unsynced_paths()}
         for node_id, path in self._watch.registered_entries():
             try:
                 if not path.is_file():
                     continue
             except OSError:
                 continue
-            still_open = _is_open_in_external_app(path)
-            pending = self._watch_key_of(path) in unsynced
+            still_open = _is_open_in_external_app(path, settle_retries=2)
+            pending = self._watch.has_unsynced_change(path)
             if not still_open and not pending:
                 continue
             label = self._display_names.get(node_id) or path.name
             if label not in labels:
                 labels.append(label)
         return labels
+
+    def _flush_closed_unsynced(self) -> None:
+        """对已关闭但仍标为未同步的副本做一次即时入库。"""
+        for node_id, path in self._watch.registered_entries():
+            try:
+                if not path.is_file():
+                    continue
+            except OSError:
+                continue
+            if _is_open_in_external_app(path, settle_retries=1):
+                continue
+            if not self._watch.has_unsynced_change(path):
+                continue
+            self._sync_closed_copy_now(node_id, path)
+
+    def _sync_closed_copy_now(self, node_id: str, path: Path) -> None:
+        """外部已关时同步读入并写入工作区，成功则确认监听基线。"""
+        writer = self._write_file_bytes
+        if writer is None:
+            return
+        try:
+            before = path.stat()
+        except OSError:
+            return
+        signature = (before.st_mtime_ns, before.st_size)
+        try:
+            data = self._read_bytes(path)
+        except OSError:
+            return
+        if data is None:
+            return
+        try:
+            after = path.stat()
+        except OSError:
+            return
+        if (after.st_mtime_ns, after.st_size) != signature:
+            return
+        generation = self._watch.mark_inflight(path, signature)
+        if generation is None:
+            return
+        try:
+            writer(node_id, data)
+        except Exception:  # noqa: BLE001
+            self._watch.retry_path(path, generation)
+            return
+        if not self._watch.acknowledge(path, generation):
+            return
+        commit_generation = self._commit_generation.get(node_id, 0) + 1
+        self._commit_generation[node_id] = commit_generation
+        self.committed.emit(ExternalEditCommit(node_id, commit_generation, data))
 
     @staticmethod
     def _watch_key_of(path: Path) -> str:

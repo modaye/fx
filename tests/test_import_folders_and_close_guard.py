@@ -302,7 +302,26 @@ def test_unsynced_external_edit_is_reported(tmp_path: Path) -> None:
         assert service.open_copies_in_use() == []
 
         target.write_bytes(b"v2 changed outside")
+        # 没有绑定 writer 时无法在退出检查里刷掉未同步，仍应拦下。
         assert service.open_copies_in_use() == ["报价单.docx"]
+    finally:
+        service.shutdown()
+
+
+def test_closed_unsynced_copy_is_flushed_before_exit_warning(tmp_path: Path) -> None:
+    """外部已关且能写入工作区时，退出检查应先同步，不再误报未关闭。"""
+    target = tmp_path / "fx_open_flush.docx"
+    target.write_bytes(b"v1")
+    written: list[tuple[str, bytes]] = []
+
+    service = ExternalEditService(read_bytes=lambda path: path.read_bytes())
+    service.bind_writer(lambda node_id, data: written.append((node_id, data)))
+    service.register("node-flush", target)
+    service._display_names["node-flush"] = "养老保险.docx"
+    try:
+        target.write_bytes(b"v2 after close")
+        assert service.open_copies_in_use() == []
+        assert written == [("node-flush", b"v2 after close")]
     finally:
         service.shutdown()
 

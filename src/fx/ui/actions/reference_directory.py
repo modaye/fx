@@ -38,6 +38,7 @@ class ReferenceDirectoryProvider(ActionProvider):
                     ctx.vfs,
                     table,
                     default_parent_id=ROOT_NODE_ID,
+                    preferred_sheet_name=ctx.preferred_sheet_name,
                     parent=ctx.host.widget(),
                 )
             except Exception as exc:  # noqa: BLE001
@@ -54,7 +55,10 @@ class ReferenceDirectoryProvider(ActionProvider):
             except (VirtualFsError, Exception) as exc:  # noqa: BLE001
                 QMessageBox.warning(ctx.host.widget(), "创建引用目录", str(exc))
                 return
-            ctx.host.on_tree_node_created(created.parent_id or ROOT_NODE_ID, created.id)
+            parent_id = created.parent_id or ROOT_NODE_ID
+            ctx.host.on_tree_node_created(parent_id, created.id)
+            # 创建完成后定位到引用目录，避免还要在树里自己找。
+            ctx.host.reveal_tree_node(created.id, open_node=True)
 
         action = QAction("创建引用目录…", ctx.host.widget())
         action.setIcon(Icons.reference_folder())

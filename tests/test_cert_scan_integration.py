@@ -315,7 +315,10 @@ def test_progress_callback_sequence(vfs_fixture: VirtualFsService) -> None:
     )
 
     assert calls[0] == (0, 3)
-    assert [c[0] for c in calls[1:]] == [1, 2, 3]
+    dones = [c[0] for c in calls]
+    # 预取阶段会推进 1..N，主循环再汇报一遍；末次应为总数
+    assert 1 in dones and 2 in dones and 3 in dones
+    assert dones[-1] == 3
 
 
 def test_result_summary_text_includes_all_states() -> None:

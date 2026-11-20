@@ -1,6 +1,8 @@
-# 调用 PaddleOCR-json.exe 的 Python Api
-# 项目主页：
-# https://github.com/hiroi-sora/PaddleOCR-json
+"""oar-ocr-json 的 stdin/stdout JSON 管道客户端。
+
+就绪后输出一行 ``OCR init completed.``。单图请求使用 ``image_path`` 或
+``image_base64``，批量请求使用 ``images_base64``。
+"""
 
 import os
 import socket  # 套接字
@@ -21,9 +23,9 @@ class PPOCR_pipe:  # 调用OCR（管道模式）
         extraArgs: list | None = None,
     ):
         """初始化识别器（管道模式）。\n
-        `exePath`: 识别器`PaddleOCR_json.exe`的路径。\n
+        `exePath`: 识别器`oar-ocr-json.exe`的路径。\n
         `modelsPath`: 识别库`models`文件夹的路径。若为None则默认识别库与识别器在同一目录下。\n
-        `argument`: 启动参数，字典`{"键":值}`。参数说明见 https://github.com/hiroi-sora/PaddleOCR-json\n
+        `argument`: 启动参数，字典`{"键":值}`，会转成 ``--key=value``。\n
         `extraArgs`: 追加在 exe 后的位置参数列表（供 oar-ocr-json 等兼容进程使用）。
         """
         # 私有成员变量
@@ -188,9 +190,9 @@ class PPOCR_socket(PPOCR_pipe):
 
     def __init__(self, exePath: str, modelsPath: str = None, argument: dict = None):
         """初始化识别器（套接字模式）。\n
-        `exePath`: 识别器`PaddleOCR_json.exe`的路径。\n
+        `exePath`: 识别器`oar-ocr-json.exe`的路径。\n
         `modelsPath`: 识别库`models`文件夹的路径。若为None则默认识别库与识别器在同一目录下。\n
-        `argument`: 启动参数，字典`{"键":值}`。参数说明见 https://github.com/hiroi-sora/PaddleOCR-json
+        `argument`: 启动参数，字典`{"键":值}`，会转成 ``--key=value``。
         """
         # 处理参数
         if not argument:
@@ -335,9 +337,9 @@ def GetOcrApi(
     extraArgs: list | None = None,
 ):
     """获取识别器API对象。\n
-    `exePath`: 识别器`PaddleOCR_json.exe`的路径。\n
+    `exePath`: 识别器`oar-ocr-json.exe`的路径。\n
     `modelsPath`: 识别库`models`文件夹的路径。若为None则默认识别库与识别器在同一目录下。\n
-    `argument`: 启动参数，字典`{"键":值}`。参数说明见 https://github.com/hiroi-sora/PaddleOCR-json\n
+    `argument`: 启动参数，字典`{"键":值}`，会转成 ``--key=value``。\n
     `ipcMode`: 进程通信模式，可选值为套接字模式`socket` 或 管道模式`pipe`。用法上完全一致。\n
     `extraArgs`: 追加在 exe 后的位置参数（pipe 模式有效）。
     """

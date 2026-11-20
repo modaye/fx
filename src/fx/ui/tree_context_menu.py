@@ -62,11 +62,12 @@ class TreeContextMenuController:
         vfs = self._workspace.require_vfs()
         nodes: list[NodeDTO] = []
         structure_lock = ""
+        preferred_sheet = ""
         if index.isValid():
             selected = list(self._view.selectionModel().selectedRows())
-            nodes, structure_lock = self._context_dtos(vfs, selected)
+            nodes, structure_lock, preferred_sheet = self._context_dtos(vfs, selected)
             if not nodes:
-                nodes, structure_lock = self._context_dtos(vfs, [index])
+                nodes, structure_lock, preferred_sheet = self._context_dtos(vfs, [index])
         if not nodes:
             pnode = vfs.get(ROOT_NODE_ID)
             if pnode is not None:
@@ -77,24 +78,33 @@ class TreeContextMenuController:
             host=self._host,
             selected_nodes=nodes,
             structure_lock=structure_lock,
+            preferred_sheet_name=preferred_sheet,
         )
         self._action_registry.populate_menu(menu, ctx)
         menu.exec(self._view.mapToGlobal(pos))
 
-    def _context_dtos(self, vfs: VirtualFsService, indexes: list) -> tuple[list[NodeDTO], str]:
-        """树索引导出 VFS 节点，并标出这次选择是不是引用投影。"""
+    def _context_dtos(
+        self, vfs: VirtualFsService, indexes: list
+    ) -> tuple[list[NodeDTO], str, str]:
+        """树索引导出 VFS 节点，并标出这次选择是不是引用投影。
+
+        若点在 Excel 虚拟工作表行上，第三项返回该工作表名（多选时取第一个）。
+        """
         if self._model is None:
-            return [], ""
+            return [], "", ""
         seen: set[str] = set()
         out: list[NodeDTO] = []
         projected = False
         reference_hits = 0
+        preferred_sheet = ""
         for idx in indexes:
             if not idx.isValid():
                 continue
             sh = self._model.excel_sheet_from_index(idx)
             if sh is not None:
-                wb_id, _ = sh
+                wb_id, sheet_name = sh
+                if not preferred_sheet and sheet_name.strip():
+                    preferred_sheet = sheet_name.strip()
                 if wb_id not in seen:
                     n = vfs.get(wb_id)
                     if n is not None:
@@ -122,10 +132,10 @@ class TreeContextMenuController:
                 if spec_from_extra(n.extra) is not None:
                     reference_hits += 1
         if projected:
-            return out, "projection"
+            return out, "projection", preferred_sheet
         if reference_hits == 1 and len(out) == 1:
-            return out, "reference"
-        return out, ""
+            return out, "reference", preferred_sheet
+        return out, "", preferred_sheet
 
     def _expand_all(self) -> None:
         if self._model is not None:

@@ -1,26 +1,33 @@
 """
-Nox 会话：使用 uv 后端与 PyInstaller CLI 构建多文件发行包。
+Nox 会话：使用 uv 后端与 PyInstaller CLI 构建多文件发行包，以及同事源码分发包。
 
 用法（在项目根目录）::
 
     uv run --with nox nox -s exe
+    uv run --with nox nox -s share
+    uv run --with nox nox -s share -- --build-ocr
 
-构建结果目录 ``dist/fx/``，其中 ``fx.exe`` 与依赖在同一文件夹；
-``PaddleOCR-json_v1.4.1_windows_x64``、``poppler-24.02.0`` 及配置示例会复制到
+``exe`` 的结果目录是 ``dist/fx/``。``fx.exe`` 与依赖在同一文件夹；
+``oar-ocr-json.exe``（及同目录非空 DLL）、``poppler-24.02.0`` 及配置示例会复制到
 该目录（与 exe 同级，非 PyInstaller 内嵌资源）。
+
+``share`` 把源码、``runtime/oar-ocr-json`` 和 poppler 打成 ``dist/fx-share-<时间>.zip``，
+发给不编译 Rust 的同事。Cargo 中间目录 ``build/oar-ocr-json`` 不进入压缩包。
 
 应用依赖使用 ``uv sync --no-dev``，不包含 pytest 等开发依赖。
 打包参数在 :data:`PYINSTALLER_BASE_ARGS` 中维护；应用图标默认取项目根 ``icon.png``（非
 ``.ico`` 时构建过程会通过 Pillow 转为临时 ``.ico``，构建结束即删除）。
 
-中间产物目录（``build/``）完全交给 PyInstaller 自行管理，本文件不指定 ``--workpath``，
-也不读写其中的任何资源。
+PyInstaller 的工作目录仍由它自己管理（默认 ``build/``）。OCR 的 Cargo 输出
+单独放在 ``build/oar-ocr-json``，见 ``layer/oar-ocr-json/.cargo/config.toml``。
 """
 
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 import nox
@@ -36,10 +43,15 @@ DIST_APP_NAME = "fx"
 DIST_DIR = ROOT / "dist" / DIST_APP_NAME
 
 # 与 fx.exe 同级的外部目录（相对路径引用，不由 PyInstaller 收集）
-EXTERNAL_DIR_NAMES: tuple[str, ...] = (
-    "PaddleOCR-json_v1.4.1_windows_x64",
-    "poppler-24.02.0",
+EXTERNAL_DIR_NAMES: tuple[str, ...] = ("poppler-24.02.0",)
+
+# Cargo release 与同步后的运行时。release 优先用迁出 layer 之后的新路径。
+OAR_RELEASE_CANDIDATES: tuple[Path, ...] = (
+    ROOT / "build" / "oar-ocr-json" / "release",
+    ROOT / "layer" / "oar-ocr-json" / "target" / "release",
 )
+OAR_RUNTIME_DIR = ROOT / "runtime" / "oar-ocr-json"
+OAR_CRATE_MANIFEST = ROOT / "layer" / "oar-ocr-json" / "Cargo.toml"
 
 # 复制到发行目录的配置模板（存在才复制）
 CONFIG_FILE_NAMES: tuple[str, ...] = (
@@ -84,10 +96,6 @@ PYINSTALLER_BASE_ARGS: tuple[str, ...] = (
     "win32com.client",
     "--hidden-import",
     "docx2pdf",
-    "--hidden-import",
-    "rapidocr",
-    "--collect-data",
-    "rapidocr",
 )
 
 
@@ -174,10 +182,57 @@ def _copy_file(session: nox.Session, src: Path, dst: Path) -> None:
     session.log(f"已复制文件: {src.name} -> {dst}")
 
 
+def _import_share_bundle():
+    """延迟导入，避免 nox 收集会话时依赖脚本包的副作用。"""
+    root = str(ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from scripts.share_bundle import ColleagueShareArchive, OarRuntimeSync
+
+    return ColleagueShareArchive, OarRuntimeSync
+
+
+def _oar_release_dir() -> Path | None:
+    """返回已有 ``oar-ocr-json.exe`` 的 Cargo release 目录。"""
+    for directory in OAR_RELEASE_CANDIDATES:
+        if (directory / "oar-ocr-json.exe").is_file():
+            return directory
+    return None
+
+
+def _sync_oar_runtime(session: nox.Session) -> Path:
+    """把 Cargo release 里的 exe 与非空 DLL 同步到 ``runtime/oar-ocr-json``。"""
+    _, runtime_sync_type = _import_share_bundle()
+    release = _oar_release_dir()
+    if release is not None:
+        runtime_sync_type().sync(release, OAR_RUNTIME_DIR)
+        session.log(f"已同步 OCR 运行时: {release} -> {OAR_RUNTIME_DIR}")
+    return OAR_RUNTIME_DIR
+
+
+def _stage_oar_runtime(session: nox.Session) -> None:
+    """把已构建的 oar-ocr-json 及其同目录 DLL 放到 ``dist/fx/``。"""
+    runtime = _sync_oar_runtime(session)
+    exe = runtime / "oar-ocr-json.exe"
+    if not exe.is_file():
+        session.warn(
+            "未找到 oar-ocr-json.exe，发行包将无法做 OCR。"
+            "请先在 layer/oar-ocr-json 执行 cargo build --release，"
+            "或执行 nox -s share -- --build-ocr。"
+        )
+        return
+    _copy_file(session, exe, DIST_DIR / exe.name)
+    for dll in sorted(runtime.glob("*.dll")):
+        if dll.stat().st_size <= 0:
+            continue
+        _copy_file(session, dll, DIST_DIR / dll.name)
+
+
 def _stage_external_assets(session: nox.Session) -> None:
-    """将 OCR / poppler 与配置文件复制到 ``dist/fx/``（与 exe 同级）。"""
+    """将 oar-ocr-json、poppler 与配置文件复制到 ``dist/fx/``（与 exe 同级）。"""
     if not DIST_DIR.is_dir():
         session.error(f"未找到 PyInstaller 输出目录: {DIST_DIR}")
+    _stage_oar_runtime(session)
     for name in EXTERNAL_DIR_NAMES:
         _copy_tree(session, ROOT / name, DIST_DIR / name)
     for name in CONFIG_FILE_NAMES:
@@ -211,9 +266,50 @@ def build_exe(session: nox.Session) -> None:
 
     1. ``uv sync --no-dev`` 同步运行时依赖（含 workspace ``layer``）
     2. ``uv run --no-dev --with pyinstaller pyinstaller <PYINSTALLER_ARGS>``
-    3. 复制 PaddleOCR-json、poppler 与配置文件
+    3. 复制 oar-ocr-json、poppler 与配置文件
     """
     session.run("uv", "sync", "--no-dev", "--frozen", external=True)
     _run_pyinstaller(session)
     _stage_external_assets(session)
     session.log(f"完成。运行: {DIST_DIR / 'fx.exe'}")
+
+
+@nox.session(name="share")
+def share_with_colleagues(session: nox.Session) -> None:
+    """打包源码与运行资源，生成可发给同事的 zip。
+
+    默认使用已经编好的 Cargo release，并先同步到 ``runtime/oar-ocr-json``。
+    传入 ``--build-ocr`` 时会先 ``cargo build --release``。
+
+    压缩包在 ``dist/fx-share-<时间>.zip``。不含虚拟环境、Cargo 中间文件和本地密钥。
+    """
+    unknown = [arg for arg in session.posargs if arg != "--build-ocr"]
+    if unknown:
+        session.error("无法识别的参数: " + " ".join(unknown) + "。仅支持 --build-ocr")
+    if "--build-ocr" in session.posargs:
+        session.log("编译 oar-ocr-json release")
+        session.run(
+            "cargo",
+            "build",
+            "--release",
+            "--manifest-path",
+            str(OAR_CRATE_MANIFEST),
+            external=True,
+        )
+
+    archive_type, runtime_sync_type = _import_share_bundle()
+    release = _oar_release_dir()
+    exe = OAR_RUNTIME_DIR / "oar-ocr-json.exe"
+    if release is not None:
+        runtime_sync_type().sync(release, OAR_RUNTIME_DIR)
+        session.log(f"已同步 OCR 运行时: {release} -> {OAR_RUNTIME_DIR}")
+    elif not exe.is_file():
+        session.error(
+            "未找到 oar-ocr-json.exe。请先 cargo build --release，"
+            "或执行 nox -s share -- --build-ocr。"
+        )
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    destination = ROOT / "dist" / f"fx-share-{stamp}.zip"
+    written = archive_type(ROOT).write(destination)
+    session.log(f"同事分发包: {written}")

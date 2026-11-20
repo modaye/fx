@@ -45,7 +45,7 @@ def _box(row_index: int) -> list[list[int]]:
 
 
 def ocr_lines(*texts: str) -> list[dict]:
-    """把若干行文本包成 PaddleOCR 风格结果。"""
+    """把若干行文本包成 ``box`` / ``score`` / ``text`` 识别结果。"""
     return [
         {"box": _box(index), "score": 0.95, "text": text}
         for index, text in enumerate(texts)

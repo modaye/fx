@@ -24,9 +24,9 @@ def _user_message_for_layer_failure(exc: BaseException) -> str:
     ):
         msg += (
             "\n\n【排查】\n"
-            "• PaddleOCR-json：设置环境变量 LAYER_PADDLEOCR_EXE 指向 PaddleOCR-json.exe，"
-            "或将 PaddleOCR-json_v1.4.1_windows_x64 放在 layer 项目根目录（与 pyproject 同级）"
-            "或 layer 包目录下。\n"
+            "• oar-ocr-json：设置环境变量 LAYER_OAROCR_EXE 指向 oar-ocr-json.exe，"
+            "或在 layer/oar-ocr-json 下执行 cargo build --release"
+            "（产物在 build/oar-ocr-json/release，分发用 nox -s share）。\n"
             "• Office：需本机可调用 Word/Excel；确认源文件可被打开。\n"
             "完整错误见日志（logging / 控制台）。"
         )
@@ -37,7 +37,7 @@ class LayerDoublePdfWorker(QThread):
     """
     将单个 Word/Excel 转为双层 PDF（页面栅格化为图像层，并根据 OCR 写入可选中透明文本层）。
 
-    实际转换由 ``layer`` 工作区包完成（Office COM + PyMuPDF + PaddleOCR-json）；本线程只做调度，
+    实际转换由 ``layer`` 工作区包完成（Office COM + PyMuPDF + oar-ocr-json）；本线程只做调度，
     以便主界面响应。宿主应为 :class:`~PySide6.QtCore.QObject` 子类（如主窗口），便于随窗口释放。
 
     ``layer`` 在 :meth:`run` 内惰性导入，避免在仅加载 fx 模块时即初始化 OCR 子进程。
@@ -84,7 +84,7 @@ class LayerDoublePdfWorker(QThread):
                 self._dpi,
             )
             self._emit_status("正在转换 Office → 双层 PDF（可能较久）…")
-            # 惰性导入：避免 import fx 时拉起 PaddleOCR-json 子进程
+            # 惰性导入：避免 import fx 时拉起 oar-ocr-json 子进程
             from layer import main as layer_office_to_double_pdf
 
             out = layer_office_to_double_pdf(

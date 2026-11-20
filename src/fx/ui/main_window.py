@@ -43,6 +43,7 @@ from fx.ui.cert_info_extract_ui import (
 from fx.ui.cert_scan_ui import CertScanController, run_cert_scan_for_local_folder
 from fx.services.external_edit import ExternalEditCommit, ExternalEditService
 from fx.ui.background_tasks import BackgroundTaskBoard
+from fx.ui.dialogs.cert_profile_settings_dialog import load_cert_extract_rules
 from fx.ui.dialogs.cert_rule_settings_dialog import load_cert_rules
 from fx.ui.dialogs.local_document_ops_dialog import show_local_document_ops_dialog
 from fx.ui.dialogs.license_activation_dialog import ensure_license_for_startup
@@ -127,7 +128,7 @@ class MainWindow(QMainWindow):
             status_bar=self._status_bar,
             signals=self._signals,
             task_center=self._generation_task_center,
-            run_rules_provider=load_cert_rules,
+            run_rules_provider=load_cert_extract_rules,
             refresh_host=self,
         )
         self.background_tasks = BackgroundTaskBoard()
@@ -748,6 +749,23 @@ def launch() -> None:
     win = MainWindow(app_paths, wid)
     single_guard.activated.connect(win.bring_to_front)
     win.show()
+    # 主窗口显示后再后台预热 OCR，避免第一次扫描干等引擎冷启动
+    from PySide6.QtCore import QTimer
+
+    def _warm_ocr_later() -> None:
+        import threading
+
+        def _run() -> None:
+            try:
+                from layer.ocr.engine import warm_ocr_engine
+
+                warm_ocr_engine()
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_run, name="ocr-warmup", daemon=True).start()
+
+    QTimer.singleShot(800, _warm_ocr_later)
     sys.exit(app.exec())
 
 

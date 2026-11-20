@@ -203,7 +203,7 @@ def _path_key(path: str | Path) -> str:
     return os.path.normcase(text)
 
 
-def is_open_in_external_app(path: Path) -> bool:
+def is_open_in_external_app(path: Path, *, settle_retries: int = 2) -> bool:
     """
     判断文件是否仍被外部程序（如 Word / Excel 窗口）打开着。
 
@@ -213,11 +213,26 @@ def is_open_in_external_app(path: Path) -> bool:
     2. 以独占方式尝试打开失败 —— 说明有别进程序持有文件句柄。
 
     第 2 步只用于兜底非 Office 程序（如 PDF 阅读器、记事本）；只读打开无法判定占用，
-    因此用 ``0x10000000``（GENERIC_READ）+ 不共享写的方式实测。
+    因此用 ``GENERIC_READ`` + 不共享写的方式实测。
+
+    Word 关闭后句柄可能短暂残留；``settle_retries`` 在 ROT 已无该文档时短暂重试独占打开，
+    减轻退出时「文件已关仍提示未关闭」的误报。
     """
     if _path_matches_running_office_document(path):
         return True
-    return not _can_open_exclusively(path)
+    attempts = max(0, settle_retries) + 1
+    for index in range(attempts):
+        if _can_open_exclusively(path):
+            return False
+        if index + 1 >= attempts:
+            break
+        try:
+            import time
+
+            time.sleep(0.12)
+        except Exception:  # noqa: BLE001
+            break
+    return True
 
 
 def _path_matches_running_office_document(path: Path) -> bool:

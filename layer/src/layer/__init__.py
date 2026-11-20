@@ -11,8 +11,6 @@ from layer.conversion import (
     is_word,
     run_task,
 )
-from layer.ocr.engine import get_ocr_engine
-from layer.paths import resolve_paddleocr_exe
 
 
 def main(file, dpi=300, output_path=None):
@@ -24,11 +22,9 @@ __all__ = [
     "OfficeSession",
     "begin_batch",
     "end_batch",
-    "get_ocr_engine",
     "is_excel",
     "is_supported",
     "is_word",
     "main",
-    "resolve_paddleocr_exe",
     "run_task",
 ]

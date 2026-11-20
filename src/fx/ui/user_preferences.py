@@ -57,15 +57,15 @@ _SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES = "preferences/cert_scan_include_docx_images
 """证件有效期扫描是否包含 Word 文档内嵌图片（默认开启）。"""
 
 _SETTINGS_KEY_OCR_MODEL = "preferences/ocr_model"
-"""OCR 模型尺寸：tiny / small / medium（默认 tiny）。"""
+"""OCR 模型尺寸：tiny / small / medium（默认 small，兼顾准确率与速度）。"""
 
 OCR_MODEL_TINY = "tiny"
 OCR_MODEL_SMALL = "small"
 OCR_MODEL_MEDIUM = "medium"
-DEFAULT_OCR_MODEL = OCR_MODEL_TINY
+DEFAULT_OCR_MODEL = OCR_MODEL_SMALL
 OCR_MODEL_CHOICES: tuple[tuple[str, str], ...] = (
-    (OCR_MODEL_TINY, "快速（oar tiny）— 最快，适合大批量扫描"),
-    (OCR_MODEL_SMALL, "均衡（oar small）— 速度与精度折中"),
+    (OCR_MODEL_TINY, "快速（oar tiny）— 最快，大批量时可选用"),
+    (OCR_MODEL_SMALL, "均衡（oar small）— 默认，速度与精度折中"),
     (OCR_MODEL_MEDIUM, "精细（oar medium）— 更准，更慢"),
 )
 
@@ -341,8 +341,8 @@ def apply_ocr_engine_preferences() -> None:
     """
     把 QSettings 中的 OCR 模型同步到 layer 运行时。
 
-    固定后端为 oar-ocr-json；尺寸取自 :func:`read_ocr_model`。
-    环境变量 ``LAYER_OCR_BACKEND`` / ``LAYER_OAROCR_SIZE`` 仍可覆盖。
+    固定使用 oar-ocr-json；尺寸取自 :func:`read_ocr_model`。
+    环境变量 ``LAYER_OAROCR_SIZE`` 仍可覆盖尺寸。
     """
     from layer.ocr.engine import configure_ocr
 

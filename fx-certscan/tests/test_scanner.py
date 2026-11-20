@@ -224,7 +224,7 @@ def test_scan_folder_applies_rules(tmp_path: Path) -> None:
 
 
 def test_lines_from_paddle_rows_parses_polygon_and_rect() -> None:
-    """兼容 PaddleOCR 的四点多边形与矩形两种坐标格式。"""
+    """兼容四点多边形与矩形两种坐标格式。"""
     rows = [
         {"box": [[0, 0], [100, 0], [100, 30], [0, 30]], "score": 0.9, "text": "甲"},
         {"box": [0, 40, 100, 70], "score": 0.8, "text": "乙"},

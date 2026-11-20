@@ -158,6 +158,17 @@ class ExternalEditWatch(QObject):
             if node_id is not None and self._node_to_path.get(node_id) == key:
                 self._node_to_path.pop(node_id, None)
 
+    def mark_inflight(self, path: Path | str, signature: tuple[int, int]) -> int | None:
+        """手动同步前登记在途签名，返回这一代编号；路径未登记时返回 ``None``。"""
+        key = _watch_key(path)
+        with self._lock:
+            if key not in self._path_to_node:
+                return None
+            generation = self._generation.get(key, 0) + 1
+            self._generation[key] = generation
+            self._inflight[key] = signature
+            return generation
+
     def acknowledge(self, path: Path | str, generation: int) -> bool:
         """确认这一代变更已经成功写入工作区。过期的确认不会覆盖较新的保存。"""
         key = _watch_key(path)

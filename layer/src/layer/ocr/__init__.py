@@ -1,5 +1,21 @@
-"""OCR 引擎封装。默认 RapidOCR，可用环境变量切回 PaddleOCR-json。"""
+"""OCR 引擎封装。使用 oar-ocr-json，可切换模型尺寸与 worker 数。"""
 
-from layer.ocr.engine import get_ocr_engine, lock, ocr_image
+from layer.ocr.engine import (
+    configure_ocr,
+    effective_ocr_workers,
+    lock,
+    map_ocr,
+    ocr_image,
+    ocr_many,
+    reset_ocr_engines,
+)
 
-__all__ = ["get_ocr_engine", "lock", "ocr_image"]
+__all__ = [
+    "configure_ocr",
+    "effective_ocr_workers",
+    "lock",
+    "map_ocr",
+    "ocr_image",
+    "ocr_many",
+    "reset_ocr_engines",
+]

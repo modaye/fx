@@ -168,7 +168,7 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
     """
     单选 Word/Excel：通过 ``layer`` 生成双层 PDF（图像层 + OCR 透明文本层）。
 
-    依赖本机 Office、PaddleOCR-json 及 ``layer`` 包内配置的可执行路径；耗时通常长于普通 docx2pdf。
+    依赖本机 Office 与 oar-ocr-json；耗时通常长于普通 docx2pdf。
     """
 
     @property

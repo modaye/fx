@@ -9,7 +9,7 @@
 
 | 模块 | 职责 |
 |------|------|
-| `fx_certscan.ocr` | 把 PaddleOCR 输出转成带坐标的 `OcrLine`（引擎由宿主注入） |
+| `fx_certscan.ocr` | 把 ``box`` / ``score`` / ``text`` 识别行转成带坐标的 `OcrLine`（引擎由宿主注入） |
 | `fx_certscan.dates` | 从文本中抽取所有日期并打分，选出最可能代表「到期日」的候选 |
 | `fx_certscan.payments` | 抽取缴费月份，核对「最近 N 个月连续缴费」，给出缺失月份 |
 | `fx_certscan.rules` | 规则模型（匹配条件 + 失效日策略）、求值与 JSON 存取 |
@@ -80,7 +80,7 @@ from fx_certscan.report import default_report_path, write_report
 
 
 def fake_ocr(image_bytes: bytes) -> list[dict]:
-    """替换为真实 OCR。PaddleOCR-json 的结果即可直接用。"""
+    """替换为真实 OCR。oar-ocr-json 的 ``box`` / ``score`` / ``text`` 行即可直接用。"""
     return []
 
 
@@ -92,12 +92,12 @@ for result in summary.results:
     print(result.filename, result.status.value, result.expires_text)
 ```
 
-真实使用时把 `fake_ocr` 换成项目里的 PaddleOCR 调用：
+真实使用时把 `fake_ocr` 换成项目里的 oar 调用：
 
 ```python
 from layer.ocr.engine import ocr_image
 
-def paddle_ocr(image_bytes: bytes) -> list[dict]:
+def recognize(image_bytes: bytes) -> list[dict]:
     return ocr_image(image_bytes)
 ```
 

@@ -246,6 +246,7 @@ def test_dialog_opens_with_the_suggested_binding(qapp, vfs: VirtualFsService) ->
     vfs.create_file(source.id, "乙.txt", b"b")
     table = vfs.create_file(parent.id, "名单.csv", "编号,姓名\n1,甲\n2,乙\n".encode())
     dialog = ReferenceDirectoryDialog(vfs, table, default_parent_id=parent.id)
+    dialog.ensure_planned_for_tests()
     spec = dialog.spec()
     assert dialog.directory_name() == "本次人员"
     assert dialog.place_parent_id() == ROOT_NODE_ID
@@ -253,6 +254,68 @@ def test_dialog_opens_with_the_suggested_binding(qapp, vfs: VirtualFsService) ->
     assert spec.source_folder_id == source.id
     assert spec.target_kind == "any"
     assert not dialog._form.isRowVisible(dialog._sheet)
+
+
+def test_plan_prefers_requested_sheet_over_higher_hit_count(vfs: VirtualFsService) -> None:
+    """右键点在「本次人员」时，不能因另一张表命中更多而默认换表。"""
+    import io
+
+    import openpyxl
+
+    source = vfs.create_folder(ROOT_NODE_ID, "人员")
+    for name in ("甲", "乙", "丙"):
+        vfs.create_file(source.id, f"{name}.txt", b"x")
+    book = openpyxl.Workbook()
+    yj = book.active
+    assert yj is not None
+    yj.title = "yj"
+    yj["A1"] = "姓名身份证"
+    yj["A2"] = "甲"
+    yj["A3"] = "乙"
+    yj["A4"] = "丙"
+    current = book.create_sheet("本次人员")
+    current["A1"] = "姓名身份证"
+    current["A2"] = "甲"
+    buf = io.BytesIO()
+    book.save(buf)
+    table = vfs.create_file(ROOT_NODE_ID, "date.xlsx", buf.getvalue())
+    service = ReferenceDirectoryService(vfs)
+    auto = service.plan_for(table, vfs.read_file_bytes(table.id), place_parent_id=ROOT_NODE_ID)
+    assert auto.sheet_name == "yj"
+    preferred = service.plan_for(
+        table,
+        vfs.read_file_bytes(table.id),
+        place_parent_id=ROOT_NODE_ID,
+        preferred_sheet_name="本次人员",
+    )
+    assert preferred.sheet_name == "本次人员"
+    column = preferred.column_option("本次人员", "姓名身份证")
+    assert column is not None
+    assert column.best_folder is not None
+    assert column.best_folder.match_count == 1
+
+
+def test_plan_uses_live_table_snapshot_for_match_counts(vfs: VirtualFsService) -> None:
+    """打开中的表格删到只剩一行时，规划预览应跟着变，而不是沿用磁盘旧数据。"""
+    source = vfs.create_folder(ROOT_NODE_ID, "人员")
+    vfs.create_file(source.id, "甲.txt", b"a")
+    vfs.create_file(source.id, "乙.txt", b"b")
+    table = vfs.create_file(ROOT_NODE_ID, "名单.csv", "姓名\n甲\n乙\n".encode("utf-8-sig"))
+    live_tables().clear()
+    live_tables().publish_frame(table.id, "名单", pd.DataFrame({"姓名": ["甲"]}))
+    try:
+        plan = ReferenceDirectoryService(vfs).plan_for(
+            table,
+            vfs.read_file_bytes(table.id),
+            place_parent_id=ROOT_NODE_ID,
+            preferred_sheet_name="名单",
+        )
+        column = plan.column_option("名单", "姓名")
+        assert column is not None
+        assert column.best_folder is not None
+        assert column.best_folder.match_count == 1
+    finally:
+        live_tables().clear()
 
 
 def test_open_table_snapshot_overrides_saved_bytes(vfs: VirtualFsService) -> None:

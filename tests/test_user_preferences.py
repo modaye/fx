@@ -66,10 +66,10 @@ class TestNavigationSubtitlePreferences:
 
 
 class TestOcrModelPreferences:
-    def test_default_is_tiny(self, isolated_qsettings) -> None:
-        assert DEFAULT_OCR_MODEL == "tiny"
-        assert read_ocr_model() == "tiny"
-        assert normalize_ocr_model("bogus") == "tiny"
+    def test_default_is_small(self, isolated_qsettings) -> None:
+        assert DEFAULT_OCR_MODEL == "small"
+        assert read_ocr_model() == "small"
+        assert normalize_ocr_model("bogus") == "small"
 
     def test_write_and_read_roundtrip(self, isolated_qsettings, monkeypatch) -> None:
         calls: list[tuple[str, str]] = []

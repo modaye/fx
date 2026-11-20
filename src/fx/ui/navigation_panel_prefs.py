@@ -26,6 +26,9 @@ NAV_CERT_INFO = "cert_info"
 
 _SETTINGS_KEY_NAV_ACTIONS = "preferences/navigation_panel_actions"
 _SETTINGS_KEY_CERT_NAV_PROMOTED = "preferences/navigation_panel_cert_promoted"
+# 旧版只在「恰好等于旧默认七项」时才补证件入口；自定义过导航的用户缺卡但仍已打标。
+# v2 再补一次：只要还缺证件入口就追加，之后用户取消勾选仍不会被加回。
+_SETTINGS_KEY_CERT_NAV_PROMOTED_V2 = "preferences/navigation_panel_cert_promoted_v2"
 
 NAVIGATION_PANEL_COLUMNS_PER_ROW = 4
 """导航面板快捷卡片每行最多显示数量；超出自动换到下一行。"""
@@ -255,33 +258,40 @@ def read_navigation_panel_action_ids() -> list[str]:
 
 def _promote_legacy_defaults(settings: QSettings, ids: list[str]) -> list[str]:
     """
-    旧的默认导航没有证件两项。
+    旧导航没有「检查证件有效期 / 提取证件信息」时补上，并默认展示。
 
-    只升级一次：保存内容恰好是那一套旧默认时补上并写回。
-    记过标记之后，用户再取消勾选也不会被加回来。
+    v2 升级一次：不论原先是旧默认还是已自定义过其它入口，只要还缺证件项就追加。
+    记过 v2 标记之后，用户再取消勾选也不会被加回来。
     """
-    if settings.value(_SETTINGS_KEY_CERT_NAV_PROMOTED):
+    if settings.value(_SETTINGS_KEY_CERT_NAV_PROMOTED_V2):
         return ids
+    settings.setValue(_SETTINGS_KEY_CERT_NAV_PROMOTED_V2, "1")
     settings.setValue(_SETTINGS_KEY_CERT_NAV_PROMOTED, "1")
-    if set(ids) != _LEGACY_DEFAULT_ACTION_IDS:
-        settings.sync()
-        return ids
     promoted = list(ids)
+    changed = False
     for action_id in (NAV_CERT_SCAN, NAV_CERT_INFO):
         if action_id not in promoted:
             promoted.append(action_id)
-    settings.setValue(_SETTINGS_KEY_NAV_ACTIONS, ",".join(promoted))
+            changed = True
+    if changed:
+        settings.setValue(_SETTINGS_KEY_NAV_ACTIONS, ",".join(promoted))
     settings.sync()
+    _ = _LEGACY_DEFAULT_ACTION_IDS
     return promoted
 
 
 def write_navigation_panel_action_ids(action_ids: Sequence[str]) -> None:
-    """持久化导航面板可见快捷项；至少保留一项。"""
+    """持久化导航面板可见快捷项；至少保留一项。
+
+    用户主动保存时一并打上证件入口升级标记，避免下次读取又把取消勾选的项加回来。
+    """
     ids = _normalize_action_ids(list(action_ids))
     if not ids:
         ids = list(DEFAULT_NAVIGATION_ACTION_IDS)
     settings = QSettings()
     settings.setValue(_SETTINGS_KEY_NAV_ACTIONS, ",".join(ids))
+    settings.setValue(_SETTINGS_KEY_CERT_NAV_PROMOTED, "1")
+    settings.setValue(_SETTINGS_KEY_CERT_NAV_PROMOTED_V2, "1")
     settings.sync()
 
 

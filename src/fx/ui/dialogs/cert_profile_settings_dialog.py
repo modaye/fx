@@ -1,12 +1,13 @@
-"""「证件信息提取设置」：维护证件类型、列映射和字段提取规则。
+"""「证件信息提取设置」：维护证件类型、列映射、字段提取规则与有效期判定。
 
-两个页：
+三个页：
 
 - 「证件类型与列」：类型名、匹配关键词、列（列名、字段键、列宽）；
-- 「字段提取规则」：显示名、取值方式、同义词。抽取时用这份规则，不再只认代码里的内置表；
-- 底部：导入 / 导出类型档案、恢复内置默认、确定 / 取消。
+- 「字段提取规则」：显示名、取值方式、同义词；
+- 「有效期判定规则」：与「检查证件有效期」同款可编辑规则，但单独存一份配置。
 
-类型档案见 :mod:`fx_certscan.cert_profile`，字段规则见 :mod:`fx_certscan.field_rules`。
+类型档案见 :mod:`fx_certscan.cert_profile`，字段规则见 :mod:`fx_certscan.field_rules`，
+有效期规则见 :mod:`fx_certscan.rules`。
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from fx.ui.dialogs.cert_field_rule_editor import (
     field_rules_file_path,
     load_cert_field_rules,
 )
+from fx.ui.dialogs.validity_rules_editor import ValidityRulesEditor
 from fx_certscan.field_rules import save_field_rules
 from fx_certscan.cert_profile import (
     CertColumn,
@@ -55,10 +57,13 @@ from fx_certscan.profile_excel import (
     write_profile_set,
 )
 from fx_certscan.fields import FIELD_REGISTRY, field_label
+from fx_certscan.rules import RuleSet, load_rules, save_rules
 
 __all__ = [
     "CertProfileSettingsDialog",
+    "extract_rules_file_path",
     "field_rules_file_path",
+    "load_cert_extract_rules",
     "profiles_file_path",
 ]
 
@@ -67,12 +72,34 @@ _PROFILE_FILE_NAME = "cert_profiles.json"
 _PROFILE_EXPORT_FILE_NAME = "证件类型档案.xlsx"
 """「导出…」对话框里的默认文件名。生效中的档案仍存在 JSON 里。"""
 
+_EXTRACT_RULE_FILE_NAME = "cert_extract_rules.json"
+_EXTRACT_RULE_EXPORT_FILE_NAME = "证件提取有效期规则.xlsx"
+
+_VALIDITY_HINT = (
+    "本页只影响「提取证件信息」报表里的状态 / 到期日 / 剩余天数，"
+    "与菜单「证件有效期规则…」（检查扫描）互不影响，可分别配置。\n"
+    "例如：质检员证可改成发证日 + 3 年，不必改检查扫描那一套。"
+    "参保证明、职称永久、质检员年限等都可在此直接改，无需动代码。"
+)
+
 
 def profiles_file_path() -> Path:
     """档案文件位置：应用数据目录下 ``cert_profiles.json``。"""
     from fx.paths import get_app_data_dir
 
     return get_app_data_dir() / _PROFILE_FILE_NAME
+
+
+def extract_rules_file_path() -> Path:
+    """提取功能专用的有效期规则文件（与扫描规则分文件）。"""
+    from fx.paths import get_app_data_dir
+
+    return get_app_data_dir() / _EXTRACT_RULE_FILE_NAME
+
+
+def load_cert_extract_rules() -> RuleSet:
+    """读取「提取证件信息」使用的有效期规则；缺失时退回内置默认。"""
+    return load_rules(extract_rules_file_path())
 
 
 class CertProfileSettingsDialog(QDialog):
@@ -90,6 +117,12 @@ class CertProfileSettingsDialog(QDialog):
 
         self._field_editor = FieldRuleEditor(self)
         self._field_editor.load_rules(load_cert_field_rules())
+        self._validity_editor = ValidityRulesEditor(
+            self,
+            export_default_name=_EXTRACT_RULE_EXPORT_FILE_NAME,
+            hint_text=_VALIDITY_HINT,
+        )
+        self._validity_editor.load(load_cert_extract_rules())
 
         tabs = QTabWidget(self)
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -99,6 +132,7 @@ class CertProfileSettingsDialog(QDialog):
         splitter.setSizes([420, 560])
         tabs.addTab(splitter, "证件类型与列")
         tabs.addTab(self._field_editor, "字段提取规则")
+        tabs.addTab(self._validity_editor, "有效期判定规则")
         tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(tabs, stretch=1)
 
@@ -124,7 +158,8 @@ class CertProfileSettingsDialog(QDialog):
             "列表越靠上，同分时越优先。\n"
             "「字段键」决定怎么清洗值（日期会转成 yyyy-mm-dd，身份证号会校验并派生"
             "性别与出生日期）。抽不到的字段在表里留空，不会填猜测值。\n"
-            "标签和同义词在「字段提取规则」页修改，不需要改程序。",
+            "标签和同义词在「字段提取规则」页修改；"
+            "信息表里的有效期状态在「有效期判定规则」页单独配置，与检查扫描互不影响。",
             self,
         )
         hint.setWordWrap(True)
@@ -545,6 +580,13 @@ class CertProfileSettingsDialog(QDialog):
                     f"「{profile.name}」的列引用了未定义的字段：{'、'.join(missing)}。"
                     "请在「字段提取规则」中补上，或改用已有字段。"
                 )
+        invalid_rules = self._validity_editor.validation_problems()
+        if invalid_rules:
+            problems.append(
+                "有效期判定规则未填写「匹配字符」："
+                + "、".join(invalid_rules)
+                + "。请补全或禁用这些规则。"
+            )
         if problems:
             QMessageBox.warning(
                 self,
@@ -555,6 +597,7 @@ class CertProfileSettingsDialog(QDialog):
         try:
             save_field_rules(field_rules_file_path(), field_rules)
             save_profiles(profiles_file_path(), profile_set)
+            save_rules(extract_rules_file_path(), self._validity_editor.collect())
         except OSError as exc:
             QMessageBox.warning(self, "保存失败", str(exc))
             return

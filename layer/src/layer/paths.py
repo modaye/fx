@@ -5,32 +5,65 @@ from __future__ import annotations
 import os
 import pathlib
 import sys
+from collections.abc import Sequence
 
 from loguru import logger
 
-
-def _paddleocr_relative_exe() -> pathlib.Path:
-    """相对于资源根目录的 PaddleOCR-json 可执行文件路径。"""
-    return pathlib.Path(
-        "PaddleOCR-json_v1.4.1_windows_x64/PaddleOCR-json_v1.4.1/PaddleOCR-json.exe"
-    )
+_EXE_NAME = "oar-ocr-json.exe"
 
 
-def _oarocr_relative_candidates() -> tuple[pathlib.Path, ...]:
-    """oar-ocr-json 常见相对路径（开发构建优先 release）。"""
-    return (
-        pathlib.Path("oar-ocr-json/target/release/oar-ocr-json.exe"),
-        pathlib.Path("oar-ocr-json/target/debug/oar-ocr-json.exe"),
-        pathlib.Path("oar-ocr-json.exe"),
-    )
+def layer_project_root() -> pathlib.Path:
+    """返回 ``layer`` 项目根（包含 ``pyproject.toml`` 的目录）。"""
+    return pathlib.Path(__file__).resolve().parents[2]
+
+
+def oarocr_candidate_paths(
+    workspace_root: pathlib.Path,
+    layer_root: pathlib.Path,
+    extra_roots: Sequence[pathlib.Path] = (),
+) -> list[pathlib.Path]:
+    """按查找优先级列出 oar-ocr-json 可执行文件。
+
+    本机 Cargo 产物优先于已同步的 ``runtime/``，这样重新编译后不用先打包
+    也会用到新的 exe。同事机器上没有 ``build/``，会落到 ``runtime/``。
+    """
+    ordered = [
+        workspace_root / "build" / "oar-ocr-json" / "release" / _EXE_NAME,
+        workspace_root / "build" / "oar-ocr-json" / "debug" / _EXE_NAME,
+        layer_root / "oar-ocr-json" / "target" / "release" / _EXE_NAME,
+        layer_root / "oar-ocr-json" / "target" / "debug" / _EXE_NAME,
+        workspace_root / "runtime" / "oar-ocr-json" / _EXE_NAME,
+    ]
+    for root in extra_roots:
+        ordered.append(root / "runtime" / "oar-ocr-json" / _EXE_NAME)
+        ordered.append(root / _EXE_NAME)
+    return _unique_paths(ordered)
+
+
+def first_existing_file(candidates: Sequence[pathlib.Path]) -> pathlib.Path | None:
+    """返回候选列表中第一个真实存在的文件。"""
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _unique_paths(paths: Sequence[pathlib.Path]) -> list[pathlib.Path]:
+    seen: set[pathlib.Path] = set()
+    unique: list[pathlib.Path] = []
+    for path in paths:
+        if path in seen:
+            continue
+        seen.add(path)
+        unique.append(path)
+    return unique
 
 
 def get_runtime_root() -> pathlib.Path:
     """返回运行时资源根目录（PyInstaller 解压目录或 layer 项目根）。"""
     if hasattr(sys, "_MEIPASS"):
         return pathlib.Path(getattr(sys, "_MEIPASS"))
-    pkg_dir = pathlib.Path(__file__).resolve().parent
-    return pkg_dir.parent.parent
+    return layer_project_root()
 
 
 def resource_path(*parts: str) -> pathlib.Path:
@@ -38,90 +71,27 @@ def resource_path(*parts: str) -> pathlib.Path:
     return get_runtime_root().joinpath("resources", *parts)
 
 
-def _layer_roots() -> list[pathlib.Path]:
-    """用于搜索配套 exe 的根目录列表。"""
-    pkg_dir = pathlib.Path(__file__).resolve().parent
-    layer_project_root = pkg_dir.parent.parent
-    cwd = pathlib.Path.cwd()
-    roots: list[pathlib.Path] = [pkg_dir, layer_project_root, cwd]
+def _search_roots() -> list[pathlib.Path]:
+    """除仓库根以外、还要单独找 exe 的目录（当前目录、冻结包目录）。"""
+    roots: list[pathlib.Path] = [pathlib.Path.cwd()]
     if getattr(sys, "frozen", False):
         roots.insert(0, pathlib.Path(sys.executable).resolve().parent)
     if hasattr(sys, "_MEIPASS"):
         roots.insert(0, pathlib.Path(getattr(sys, "_MEIPASS")))
-    # 去重且保序
-    seen: set[pathlib.Path] = set()
-    unique: list[pathlib.Path] = []
-    for root in roots:
-        if root in seen:
-            continue
-        seen.add(root)
-        unique.append(root)
-    return unique
-
-
-def resolve_paddleocr_exe() -> pathlib.Path:
-    """
-    解析 PaddleOCR-json.exe 的绝对路径（不依赖进程当前工作目录）。
-
-    解析顺序：
-
-    1. 环境变量 ``LAYER_PADDLEOCR_EXE`` 或 ``FX_LAYER_PADDLEOCR_EXE``；
-    2. 冻结发行包可执行文件同级目录；
-    3. PyInstaller ``_MEIPASS``；
-    4. ``layer`` 包目录；
-    5. ``layer`` 项目根目录；
-    6. ``resources/`` 下的约定相对路径；
-    7. 当前工作目录（兼容旧行为）。
-
-    Returns:
-        存在的可执行文件路径。
-
-    Raises:
-        FileNotFoundError: 所有候选路径均不存在。
-    """
-    rel = _paddleocr_relative_exe()
-
-    for env_key in ("LAYER_PADDLEOCR_EXE", "FX_LAYER_PADDLEOCR_EXE"):
-        raw = (os.environ.get(env_key) or "").strip()
-        if not raw:
-            continue
-        env_cand = pathlib.Path(raw).expanduser().resolve()
-        if env_cand.is_file():
-            logger.info("PaddleOCR-json（环境变量 {}）: {}", env_key, env_cand)
-            return env_cand
-        logger.error("环境变量 {} 指向的路径不是可执行文件: {}", env_key, env_cand)
-
-    candidates: list[pathlib.Path] = []
-    for root in _layer_roots():
-        candidates.append(root / rel)
-    candidates.append(resource_path(*rel.parts))
-
-    logger.debug("PaddleOCR-json 候选路径:")
-    for cand in candidates:
-        ok = cand.is_file()
-        logger.debug("  exists={} -> {}", ok, cand)
-        if ok:
-            logger.info("PaddleOCR-json（自动发现）: {}", cand)
-            return cand
-
-    lines = "\n".join(f"    - {c}" for c in candidates)
-    raise FileNotFoundError(
-        "未找到 PaddleOCR-json.exe（不应仅依赖当前工作目录）。\n"
-        "请将 PaddleOCR-json 发行目录放到 layer 包或 layer 项目根下，或设置环境变量：\n"
-        "  LAYER_PADDLEOCR_EXE 或 FX_LAYER_PADDLEOCR_EXE = exe 的完整路径\n"
-        f"已尝试的路径：\n{lines}"
-    )
+    return _unique_paths(roots)
 
 
 def resolve_oarocr_exe() -> pathlib.Path:
     """
-    解析 oar-ocr-json 可执行文件路径（PaddleOCR-json 兼容管道协议）。
+    解析 oar-ocr-json 可执行文件路径（stdin/stdout JSON 管道协议）。
 
     解析顺序：
 
     1. 环境变量 ``LAYER_OAROCR_EXE`` / ``FX_LAYER_OAROCR_EXE``；
-    2. ``layer/oar-ocr-json/target/{release,debug}/oar-ocr-json.exe``；
-    3. 各资源根下的 ``oar-ocr-json.exe``。
+    2. ``build/oar-ocr-json/{release,debug}/oar-ocr-json.exe``；
+    3. 旧布局 ``layer/oar-ocr-json/target/{release,debug}/``；
+    4. ``runtime/oar-ocr-json/oar-ocr-json.exe``（同事分发包）；
+    5. 冻结程序同目录下的 ``oar-ocr-json.exe``。
 
     Returns:
         存在的可执行文件路径。
@@ -139,31 +109,32 @@ def resolve_oarocr_exe() -> pathlib.Path:
             return env_cand
         logger.error("环境变量 {} 指向的路径不是可执行文件: {}", env_key, env_cand)
 
-    candidates: list[pathlib.Path] = []
-    for root in _layer_roots():
-        for rel in _oarocr_relative_candidates():
-            candidates.append(root / rel)
+    layer_root = layer_project_root()
+    candidates = oarocr_candidate_paths(layer_root.parent, layer_root, _search_roots())
 
     logger.debug("oar-ocr-json 候选路径:")
+    found = first_existing_file(candidates)
     for cand in candidates:
-        ok = cand.is_file()
-        logger.debug("  exists={} -> {}", ok, cand)
-        if ok:
-            logger.info("oar-ocr-json（自动发现）: {}", cand)
-            return cand
+        logger.debug("  exists={} -> {}", cand.is_file(), cand)
+    if found is not None:
+        logger.info("oar-ocr-json（自动发现）: {}", found)
+        return found
 
     lines = "\n".join(f"    - {c}" for c in candidates)
     raise FileNotFoundError(
         "未找到 oar-ocr-json.exe。\n"
-        "请先在 layer/oar-ocr-json 下执行 cargo build --release，或设置环境变量：\n"
-        "  LAYER_OAROCR_EXE 或 FX_LAYER_OAROCR_EXE = exe 的完整路径\n"
+        "请在 layer/oar-ocr-json 下执行 cargo build --release（产物在 build/oar-ocr-json/release），\n"
+        "或执行 uv run --with nox nox -s share 同步到 runtime/oar-ocr-json 并打同事包。\n"
+        "也可以设置环境变量 LAYER_OAROCR_EXE 或 FX_LAYER_OAROCR_EXE 为 exe 的完整路径。\n"
         f"已尝试的路径：\n{lines}"
     )
 
 
 __all__ = [
+    "first_existing_file",
     "get_runtime_root",
+    "layer_project_root",
+    "oarocr_candidate_paths",
     "resource_path",
     "resolve_oarocr_exe",
-    "resolve_paddleocr_exe",
 ]

@@ -358,7 +358,7 @@ def run_cert_scan(
         vfs: 工作区服务。
         folder_id: 要扫描的文件夹节点。
         rule_set: 有效期规则。
-        ocr: OCR 引擎，接收图片字节、返回 PaddleOCR 风格结果。
+        ocr: OCR 引擎，接收图片字节、返回含 ``box`` / ``score`` / ``text`` 的行。
         today: 判定基准日，默认系统日期。
         progress: ``(已完成, 总数, 当前文件名)`` 回调。
         should_stop: 返回 ``True`` 时中断（已完成部分保留）。
@@ -401,13 +401,28 @@ def run_cert_scan(
 
     summary = ScanSummary()
     summary.duplicate_skipped = result.duplicate_skipped
+    # 独立图片先读字节并分块 OCR；分块过程中持续汇报进度，避免进度条长时间停在 0。
+    prefetched = _prefetch_standalone_image_ocr(
+        units,
+        vfs,
+        ocr,
+        rule_set=rule_set,
+        today=today,
+        display=display,
+        progress=progress,
+        progress_total=total,
+    )
     for index, unit in enumerate(units, start=1):
         if should_stop is not None and should_stop():
             result.cancelled = True
             summary.cancelled = True
             break
         node_path = display(unit.node.id)
-        scan = _scan_unit(unit, vfs, node_path, rule_set, ocr, today)
+        cached = prefetched.get(index - 1)
+        if cached is not None:
+            scan = cached
+        else:
+            scan = _scan_unit(unit, vfs, node_path, rule_set, ocr, today)
         summary.results.append(scan)
         _accumulate(result, scan, node_path, unit)
         if progress is not None:
@@ -598,21 +613,161 @@ def _ocr_embedded_images(
         logger.warning("枚举 Word 内嵌图片失败: {} ({})", name, exc)
         return [], []
 
-    lines: list[OcrLine] = []
-    texts: list[str] = []
+    payloads: list[bytes] = []
+    kept_refs: list = []
     for ref in refs:
         try:
-            data = read_docx_image(payload, ref.part_name)
-            rows = ocr(data)
+            payloads.append(read_docx_image(payload, ref.part_name))
+            kept_refs.append(ref)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Word 内嵌图片读取失败: {} {} ({})", name, ref.part_name, exc)
+    rows_list = _map_ocr(ocr, payloads)
+
+    lines: list[OcrLine] = []
+    texts: list[str] = []
+    for ref, rows in zip(kept_refs, rows_list, strict=False):
+        try:
+            recognized = lines_from_paddle_rows(rows)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Word 内嵌图片 OCR 失败: {} {} ({})", name, ref.part_name, exc)
             continue
-        recognized = lines_from_paddle_rows(rows)
         if not recognized:
             continue
         lines.extend(recognized)
         texts.append("\n".join(line.text for line in recognized))
     return lines, texts
+
+
+def _map_ocr(ocr: Callable[[bytes], list[dict]], payloads: list[bytes]) -> list[list[dict]]:
+    """批量 OCR：默认引擎走 worker 池；其它回调逐张调用（异常交给调用方）。"""
+    if not payloads:
+        return []
+    try:
+        from layer.ocr.engine import map_ocr as engine_map_ocr
+        from layer.ocr.engine import ocr_image as engine_ocr_image
+
+        if ocr is engine_ocr_image:
+            return engine_map_ocr(ocr, payloads)
+    except Exception:  # noqa: BLE001
+        pass
+    return [ocr(item) for item in payloads]
+
+
+def _prefetch_standalone_image_ocr(
+    units: list,
+    vfs: VirtualFsService,
+    ocr: Callable[[bytes], list[dict]],
+    *,
+    rule_set: RuleSet,
+    today: date | None,
+    display: Callable[[str], str],
+    progress: Callable[[int, int, str], None] | None = None,
+    progress_total: int | None = None,
+) -> dict[int, ImageScanResult]:
+    """
+    预先读取并分块 OCR 所有「非整份 Word」扫描单元。
+
+    返回 ``{unit_index: ImageScanResult}``；读取失败的单元也放入结果，
+    主循环命中缓存后不再访问 vfs。整份 Word 不在此预取（内部再并发其内嵌图）。
+
+    分块识别时持续调用 ``progress``，避免引擎冷启动 + 整批 OCR 期间进度条卡死。
+    取消仍由主循环的 ``should_stop`` 处理（预取阶段以进度刷新为主）。
+    """
+    indexed_payloads: list[tuple[int, object, bytes, str]] = []
+    ready: dict[int, ImageScanResult] = {}
+    total = progress_total if progress_total is not None else len(units)
+    for index, unit in enumerate(units):
+        if unit.whole_document:
+            continue
+        node_path = display(unit.node.id)
+        try:
+            payload = vfs.read_file_bytes(unit.node.id)
+            data = read_docx_image(payload, unit.doc_part) if unit.doc_part else payload
+        except Exception as exc:  # noqa: BLE001
+            detail = (
+                f"读取 {unit.node.name} 的{unit.image_label} 失败：{exc}"
+                if unit.from_docx
+                else f"读取失败：{exc}"
+            )
+            ready[index] = _error_scan(
+                node_path,
+                unit.node.name,
+                detail,
+                image_index=unit.image_index,
+                image_total=unit.image_total,
+            )
+            continue
+        indexed_payloads.append((index, unit, data, node_path))
+
+    if not indexed_payloads:
+        return ready
+
+    if progress is not None:
+        progress(0, total, "正在加载 OCR 引擎…")
+    _ensure_ocr_engine_ready(ocr)
+
+    chunk = _ocr_prefetch_chunk_size()
+    for start in range(0, len(indexed_payloads), chunk):
+        part = indexed_payloads[start : start + chunk]
+        try:
+            rows_list: list[list[dict] | BaseException] = list(
+                _map_ocr(ocr, [item[2] for item in part])
+            )
+        except Exception:  # noqa: BLE001
+            rows_list = []
+            for _index, _unit, data, _node_path in part:
+                try:
+                    rows_list.append(ocr(data))
+                except Exception as exc:  # noqa: BLE001
+                    rows_list.append(exc)
+        for (index, unit, _data, node_path), rows in zip(part, rows_list, strict=False):
+            if isinstance(rows, BaseException):
+                ready[index] = _error_scan(
+                    node_path,
+                    unit.node.name,
+                    f"OCR 失败：{rows}",
+                    image_index=unit.image_index,
+                    image_total=unit.image_total,
+                )
+            else:
+                ready[index] = _scan_bytes(
+                    unit.node,
+                    b"",
+                    rule_set,
+                    ocr,
+                    today,
+                    node_path=node_path,
+                    image_index=unit.image_index,
+                    image_total=unit.image_total,
+                    precomputed_rows=rows,
+                )
+            if progress is not None:
+                progress(index + 1, total, unit.node.name)
+    return ready
+
+
+def _ensure_ocr_engine_ready(ocr: Callable[[bytes], list[dict]]) -> None:
+    """在真正识别前拉起 oar 池，便于进度文案覆盖冷启动等待。"""
+    try:
+        from layer.ocr.engine import effective_ocr_backend, get_oar_pool, lock, ocr_image
+    except Exception:  # noqa: BLE001
+        return
+    if ocr is not ocr_image:
+        return
+    if effective_ocr_backend() != "oar":
+        return
+    with lock:
+        get_oar_pool()
+
+
+def _ocr_prefetch_chunk_size() -> int:
+    """预取分块大小：与 image_batch 对齐，保证进度能阶段性刷新。"""
+    try:
+        from layer.ocr.engine import effective_oar_image_batch
+
+        return max(1, int(effective_oar_image_batch()))
+    except Exception:  # noqa: BLE001
+        return 1
 
 
 def _lines_from_plain_text(text: str) -> list[OcrLine]:
@@ -668,6 +823,7 @@ def _scan_bytes(
     node_path: str | None = None,
     image_index: int = 0,
     image_total: int = 0,
+    precomputed_rows: list[dict] | None = None,
 ) -> ImageScanResult:
     """
     对单个图片字节做 OCR + 判定，异常收敛成 ERROR。
@@ -677,11 +833,12 @@ def _scan_bytes(
             报告里的「完整路径」列直接取这个值，因此必须由调用方传入。
         image_index: Word 内图片序号（1 基）；独立图片为 0。
         image_total: Word 内图片总数；独立图片为 0。
+        precomputed_rows: 已并发算好的 OCR 行；给出时跳过再次调用 ``ocr``。
     """
     display_path = node_path or node.name
     doc_name = node.name if image_index else ""
     try:
-        rows = ocr(data)
+        rows = precomputed_rows if precomputed_rows is not None else ocr(data)
     except Exception as exc:  # noqa: BLE001
         logger.warning("证件 OCR 失败: {} ({})", node.name, exc)
         return ImageScanResult(

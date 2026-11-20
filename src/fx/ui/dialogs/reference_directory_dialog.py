@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -25,7 +28,10 @@ from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 
 
 class ReferenceDirectoryDialog(QDialog):
-    """确认自动选出的列和源文件夹；名称跟着列走，除非用户自己改过。"""
+    """确认自动选出的列和源文件夹；名称跟着列走，除非用户自己改过。
+
+    先立刻弹出窗体并显示「正在分析」，再在下一拍算匹配，避免右键后长时间无反馈。
+    """
 
     def __init__(
         self,
@@ -33,21 +39,31 @@ class ReferenceDirectoryDialog(QDialog):
         table: NodeDTO,
         *,
         default_parent_id: str,
+        preferred_sheet_name: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._vfs = vfs
         self._table = table
+        self._default_parent_id = default_parent_id
+        self._preferred_sheet_name = preferred_sheet_name.strip()
         self._directories = ReferenceDirectoryService(vfs)
-        data = vfs.read_file_bytes(table.id)
-        self._plan = self._directories.plan_for(table, data, place_parent_id=default_parent_id)
+        self._plan = ReferenceBindingPlan(
+            sheets=(),
+            sheet_name="",
+            column="",
+            source_folder_id=ROOT_NODE_ID,
+            directory_name="本次人员",
+            place_parent_id=ROOT_NODE_ID,
+        )
         self._name_edited = False
         self._source_touched = False
         self._applying = False
+        self._plan_started = False
         self.setWindowTitle("创建引用目录")
         self.resize(480, 240)
         self._build()
-        self._apply_plan(self._plan)
+        self._set_planning_ui()
 
     def spec(self) -> ReferenceDirSpec:
         """确定后要写入引用目录的绑定。"""
@@ -65,6 +81,19 @@ class ReferenceDirectoryDialog(QDialog):
 
     def place_parent_id(self) -> str:
         return self._plan.place_parent_id or ROOT_NODE_ID
+
+    def showEvent(self, event) -> None:  # noqa: ANN001
+        super().showEvent(event)
+        if not self._plan_started:
+            self._plan_started = True
+            QTimer.singleShot(0, self._run_plan)
+
+    def ensure_planned_for_tests(self) -> None:
+        """测试用：同步跑完规划（不依赖 showEvent）。"""
+        if self._plan_started and self._plan.sheets:
+            return
+        self._plan_started = True
+        self._run_plan()
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
@@ -105,6 +134,44 @@ class ReferenceDirectoryDialog(QDialog):
         buttons.rejected.connect(self.reject)
         self._ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
         root.addWidget(buttons)
+
+    def _set_planning_ui(self) -> None:
+        self._preview.setText("正在分析匹配，请稍候…")
+        self._name.setEnabled(False)
+        self._sheet.setEnabled(False)
+        self._column.setEnabled(False)
+        self._source.setEnabled(False)
+        if self._ok is not None:
+            self._ok.setEnabled(False)
+
+    def _set_ready_ui(self) -> None:
+        self._name.setEnabled(True)
+        self._sheet.setEnabled(True)
+        self._column.setEnabled(True)
+        self._source.setEnabled(True)
+
+    def _run_plan(self) -> None:
+        QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+        QApplication.processEvents()
+        try:
+            data = self._vfs.read_file_bytes(self._table.id)
+            plan = self._directories.plan_for(
+                self._table,
+                data,
+                place_parent_id=self._default_parent_id,
+                preferred_sheet_name=self._preferred_sheet_name,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._set_ready_ui()
+            self._preview.setText(f"分析失败：{exc}")
+            if self._ok is not None:
+                self._ok.setEnabled(False)
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._plan = plan
+        self._set_ready_ui()
+        self._apply_plan(plan)
 
     def _apply_plan(self, plan: ReferenceBindingPlan) -> None:
         self._applying = True

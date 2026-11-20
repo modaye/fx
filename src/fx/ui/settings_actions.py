@@ -139,7 +139,7 @@ class SettingsActions:
             self._host.status_bar.show_info("已保存证件有效期规则", _SAVED_TIMEOUT_MS)
 
     def open_cert_profile_settings(self) -> None:
-        """打开「提取证件信息」的证件类型、列映射和字段提取规则设置。"""
+        """打开「提取证件信息」的证件类型、列映射、字段规则与有效期判定设置。"""
         if CertProfileSettingsDialog(self._host.widget()).exec():
             self._host.status_bar.show_info("已保存证件类型档案", _SAVED_TIMEOUT_MS)
 

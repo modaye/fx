@@ -23,12 +23,16 @@ class ActionContext:
     - ``""``：普通节点，菜单与平时一致。
     - ``"projection"``：选中的是引用目录里的投影，不能改名、删除、移动或往里写入。
     - ``"reference"``：选中的是引用目录本身，可以改名或删除这个目录，不能往里面新建或导入。
+
+    ``preferred_sheet_name``：右键点在 Excel 虚拟工作表行上时带上该表名，
+    创建引用目录等动作应优先用这张表，而不是按命中数另挑一张。
     """
 
     vfs: VirtualFsService
     host: HostShell
     selected_nodes: Sequence[NodeDTO]
     structure_lock: str = ""
+    preferred_sheet_name: str = ""
 
 
 class ActionProvider(ABC):

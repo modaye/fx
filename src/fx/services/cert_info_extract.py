@@ -190,7 +190,7 @@ def run_cert_info_extract(
     Args:
         vfs: 工作区服务。
         folder_id: 要处理的文件夹节点。
-        ocr: OCR 引擎（接收图片字节、返回 PaddleOCR 风格结果）。
+        ocr: OCR 引擎（接收图片字节、返回含 ``box`` / ``score`` / ``text`` 的行）。
         profile_set: 证件类型档案；``None`` 表示用内置默认。
         rule_set: 有效期规则；给出时信息表额外带上「状态 / 到期日 / 剩余天数」。
         today: 判定基准日，默认系统日期。
@@ -222,6 +222,15 @@ def run_cert_info_extract(
     if progress is not None:
         progress(0, total, f"共发现 {total} 项")
 
+    # 独立图片材料先分块 OCR（带进度），Word 材料仍在循环内处理。
+    image_ocr_cache = _prefetch_image_material_ocr(
+        materials,
+        vfs,
+        ocr,
+        result,
+        progress=progress,
+        progress_total=total,
+    )
     rows: list[InfoRow] = []
     for index, material in enumerate(materials, start=1):
         if should_stop is not None and should_stop():
@@ -238,6 +247,7 @@ def run_cert_info_extract(
             today=today,
             result=result,
             field_registry=field_registry,
+            precomputed_image_rows=image_ocr_cache.get(index - 1),
         )
         if row is not None:
             rows.append(row)
@@ -290,9 +300,16 @@ def _extract_from_material(
     today: date | None,
     result: CertInfoExtractResult,
     field_registry: Mapping[str, FieldSpec] | None = None,
+    precomputed_image_rows: list[dict] | None = None,
 ) -> InfoRow | None:
     """处理一份材料，返回可写入报表的一行；失败时只记录并返回 ``None``。"""
-    lines, image_texts, structured_months = _collect_lines(material, vfs, ocr, result)
+    lines, image_texts, structured_months = _collect_lines(
+        material,
+        vfs,
+        ocr,
+        result,
+        precomputed_image_rows=precomputed_image_rows,
+    )
     if lines is None:
         return None
     if not lines:
@@ -413,6 +430,8 @@ def _collect_lines(
     vfs: VirtualFsService,
     ocr: Callable[[bytes], list[dict]],
     result: CertInfoExtractResult,
+    *,
+    precomputed_image_rows: list[dict] | None = None,
 ) -> tuple[list[OcrLine] | None, list[str], list]:
     """
     取一份材料的全部文字。
@@ -420,6 +439,10 @@ def _collect_lines(
     Returns:
         ``(行列表, 按图片分开的文本, Word 缴费月份列)``；读取失败时行列表为 ``None``。
     """
+    if not material.whole_document and precomputed_image_rows is not None:
+        lines = lines_from_paddle_rows(precomputed_image_rows)
+        return lines, ["\n".join(line.text for line in lines)], []
+
     payload = _read_node_bytes(vfs, material.node)
     if payload is None:
         result.error_count += 1
@@ -439,6 +462,81 @@ def _collect_lines(
     )
     body_lines = _lines_from_plain_text(extracted.body_text)
     return body_lines + image_lines, image_texts, list(extracted.pay_months)
+
+
+def _prefetch_image_material_ocr(
+    materials: list[_Material],
+    vfs: VirtualFsService,
+    ocr: Callable[[bytes], list[dict]],
+    result: CertInfoExtractResult,
+    *,
+    progress: Callable[[int, int, str], None] | None = None,
+    progress_total: int | None = None,
+) -> dict[int, list[dict]]:
+    """独立图片材料：主线程读字节，分块 OCR 并刷新进度。"""
+    indexed: list[tuple[int, bytes, str, str]] = []
+    for index, material in enumerate(materials):
+        if material.whole_document:
+            continue
+        payload = _read_node_bytes(vfs, material.node)
+        if payload is None:
+            result.error_count += 1
+            result.add_detail(material.node.id, "-", f"{material.node.name} — 读取文件失败。")
+            continue
+        indexed.append((index, payload, material.node.name, material.node.id))
+    if not indexed:
+        return {}
+
+    total = progress_total if progress_total is not None else len(materials)
+    if progress is not None:
+        progress(0, total, "正在加载 OCR 引擎…")
+    _ensure_ocr_engine_ready(ocr)
+
+    out: dict[int, list[dict]] = {}
+    chunk = _ocr_prefetch_chunk_size()
+    for start in range(0, len(indexed), chunk):
+        part = indexed[start : start + chunk]
+        rows_list = _map_ocr(ocr, [item[1] for item in part])
+        for (index, _payload, name, node_id), rows in zip(part, rows_list, strict=False):
+            out[index] = rows
+            _ = (name, node_id)
+            if progress is not None:
+                progress(index + 1, total, name)
+    return out
+
+
+def _ensure_ocr_engine_ready(ocr: Callable[[bytes], list[dict]]) -> None:
+    try:
+        from layer.ocr.engine import effective_ocr_backend, get_oar_pool, lock, ocr_image
+    except Exception:  # noqa: BLE001
+        return
+    if ocr is not ocr_image or effective_ocr_backend() != "oar":
+        return
+    with lock:
+        get_oar_pool()
+
+
+def _ocr_prefetch_chunk_size() -> int:
+    try:
+        from layer.ocr.engine import effective_oar_image_batch
+
+        return max(1, int(effective_oar_image_batch()))
+    except Exception:  # noqa: BLE001
+        return 1
+
+
+def _map_ocr(ocr: Callable[[bytes], list[dict]], payloads: list[bytes]) -> list[list[dict]]:
+    if not payloads:
+        return []
+    try:
+        from layer.ocr.engine import map_ocr as engine_map_ocr
+        from layer.ocr.engine import ocr_image as engine_ocr_image
+
+        if ocr is engine_ocr_image:
+            return engine_map_ocr(ocr, payloads)
+    except Exception:  # noqa: BLE001
+        pass
+    return [ocr(item) for item in payloads]
 
 
 def _ocr_bytes(
@@ -482,15 +580,19 @@ def _document_image_lines(
         result.add_detail(node_id, "-", f"{name} — 读取内嵌图片失败：{exc}")
         return [], []
 
-    lines: list[OcrLine] = []
-    texts: list[str] = []
+    payloads: list[bytes] = []
+    kept_refs: list = []
     for ref in refs:
         try:
-            data = read_docx_image(payload, ref.part_name)
-            rows = ocr(data)
+            payloads.append(read_docx_image(payload, ref.part_name))
+            kept_refs.append(ref)
         except Exception as exc:  # noqa: BLE001 - 单张图片失败继续
-            logger.warning("Word 内嵌图片 OCR 失败: {} {} ({})", name, ref.part_name, exc)
-            continue
+            logger.warning("Word 内嵌图片读取失败: {} {} ({})", name, ref.part_name, exc)
+    rows_list = _map_ocr(ocr, payloads)
+
+    lines: list[OcrLine] = []
+    texts: list[str] = []
+    for ref, rows in zip(kept_refs, rows_list, strict=False):
         recognized = lines_from_paddle_rows(rows)
         if not recognized:
             continue
