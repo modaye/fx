@@ -30,6 +30,9 @@ def type_label(node: NodeDTO) -> str:
     name = node.name.lower()
     mapping = {
         ".pdf": "PDF",
+        ".ovkml": "奥维地图",
+        ".kml": "奥维地图",
+        ".ovobj": "奥维对象",
         ".docx": "Word 文档",
         ".xlsx": "Excel",
         ".txt": "文本",

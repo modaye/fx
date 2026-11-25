@@ -40,6 +40,8 @@ def test_type_label_covers_known_and_unknown_extensions() -> None:
     assert type_label(_node("合同", is_folder=True)) == "文件夹"
     assert type_label(_node("报告.docx")) == "Word 文档"
     assert type_label(_node("表.xlsx")) == "Excel"
+    assert type_label(_node("线路.ovkml")) == "奥维地图"
+    assert type_label(_node("对象.ovobj")) == "奥维对象"
     assert type_label(_node("data.qpX")) == "QPX 文件"
     assert type_label(_node("README")) == "文件"
 

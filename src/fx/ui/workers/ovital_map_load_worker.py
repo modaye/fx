@@ -1,0 +1,66 @@
+"""后台线程解析奥维地图。
+
+``.ovobj`` 要逐字节扫描坐标头。真实样本约 1.3MB、二十万个点，
+放在主线程会卡住界面。解析完成后只把 :class:`MapDocument` 交回主线程绘制。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QObject, QThread, Signal
+from loguru import logger
+
+from fx.services.ovital import OvitalMapError, read_ovital_bytes
+from fx.services.virtual_fs import VirtualFsService
+
+__all__ = ["OvitalMapLoadWorker"]
+
+
+class OvitalMapLoadWorker(QThread):
+    """在后台读出节点字节并解析成地图文档。"""
+
+    finished_ok = Signal(object)
+    """成功时携带 :class:`~fx.services.ovital.MapDocument`。"""
+
+    failed = Signal(str)
+    """失败时携带面向用户的中文说明。"""
+
+    def __init__(
+        self,
+        vfs: VirtualFsService,
+        node_id: str,
+        filename: str,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._vfs = vfs
+        self._node_id = node_id
+        self._filename = filename
+
+    def run(self) -> None:  # type: ignore[override]
+        try:
+            data = self._vfs.read_file_bytes(self._node_id)
+            if self.isInterruptionRequested():
+                return
+            document = read_ovital_bytes(
+                data,
+                filename=self._filename,
+                should_stop=self.isInterruptionRequested,
+            )
+            if self.isInterruptionRequested():
+                return
+            self.finished_ok.emit(document)
+        except Exception as exc:  # noqa: BLE001
+            if self.isInterruptionRequested():
+                return
+            logger.exception("奥维地图加载失败: node_id={} file={!r}", self._node_id, self._filename)
+            self.failed.emit(_describe_failure(exc))
+
+
+def _describe_failure(exc: BaseException) -> str:
+    """把异常收成短句。读取错误的原文已经是中文，其它异常不带路径。"""
+    if isinstance(exc, OvitalMapError):
+        text = str(exc).strip()
+        return text or "无法读取这份奥维地图。"
+    if isinstance(exc, FileNotFoundError):
+        return "找不到地图文件。"
+    return f"打开地图失败：{type(exc).__name__}"
