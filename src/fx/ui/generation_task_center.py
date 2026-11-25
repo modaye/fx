@@ -18,6 +18,12 @@ from fx.domain.generation_tasks import BatchGenerationTaskRecord
 from fx.services.docx_integrity import DocxIntegrityTaskResult
 from fx.services.template_marker_validation import TemplateMarkerValidationResult
 from fx.services.virtual_fs import VirtualFsService
+from fx.ui.local_output_reveal import collect_local_output_paths, primary_local_reveal_path
+
+
+def _is_cert_info_result(result: Any) -> bool:
+    """判断是否为证件信息提取结果。同样用类名，避免本模块强依赖 OCR 包。"""
+    return type(result).__name__ == "CertInfoExtractResult"
 
 
 def _is_cert_scan_result(result: Any) -> bool:
@@ -255,6 +261,9 @@ class GenerationTaskCenter(QObject):
         if isinstance(result, TemplateMarkerValidationResult):
             self._finish_template_marker_validation_task(task_id, result)
             return
+        if _is_cert_info_result(result):
+            self._finish_cert_info_extract_task(task_id, result)
+            return
         if _is_cert_scan_result(result):
             self._finish_cert_scan_task(task_id, result)
             return
@@ -365,8 +374,13 @@ class GenerationTaskCenter(QObject):
         if len(node_ids) != len(rec.row_details):
             node_ids = [None] * len(rec.row_details)
         rec.row_detail_output_node_ids = node_ids
+        local_paths = collect_local_output_paths(result)
+        rec.output_local_paths = local_paths or None
         rec.output_display_path = getattr(result, "report_display_path", "") or "—"
         rec.output_anchor_node_id = getattr(result, "report_node_id", "") or None
+        if local_paths and (not rec.output_display_path or rec.output_display_path == "—"):
+            target = primary_local_reveal_path(local_paths)
+            rec.output_display_path = str(target) if target is not None else local_paths[0]
         report_tip = getattr(result, "report_display_path", "")
         rec.error_detail = f"报告文件：{report_tip}" if report_tip else None
         # 扫描范围（是否含 Word 内嵌图片）写进状态说明，避免用户误以为漏扫了 Word
@@ -378,6 +392,46 @@ class GenerationTaskCenter(QObject):
             except Exception:  # noqa: BLE001
                 scope_tip = ""
         rec.status_message = scope_tip or rec.status_message
+        self._persist(task_id)
+        self.changed.emit()
+
+    def _finish_cert_info_extract_task(self, task_id: str, result: Any) -> None:
+        """写入证件信息提取的逐条结果，并记下本机信息表路径以便在资源管理器中选中。"""
+        rec = self._by_id.get(task_id)
+        if rec is None:
+            return
+        rec.task_kind = "cert_info_extract"
+        rec.state = "completed"
+        rec.finished_at = datetime.now()
+        rec.summary = result.summary_text()
+        rec.total_rows = int(getattr(result, "total", 0))
+        rec.current = int(getattr(result, "processed", 0))
+        rec.row_details = list(getattr(result, "row_details", []) or [])
+        node_ids = list(getattr(result, "row_detail_node_ids", []) or [])
+        if len(node_ids) != len(rec.row_details):
+            node_ids = [None] * len(rec.row_details)
+        rec.row_detail_output_node_ids = node_ids
+        local_paths = collect_local_output_paths(result)
+        rec.output_local_paths = local_paths or None
+        files = list(getattr(result, "info_files", []) or [])
+        anchor = next((str(getattr(item, "node_id", "") or "") for item in files if getattr(item, "node_id", "")), "")
+        rec.output_anchor_node_id = anchor or None
+        location = str(getattr(result, "output_location", "") or "").strip()
+        if local_paths:
+            target = primary_local_reveal_path(local_paths)
+            rec.output_display_path = str(target) if target is not None else local_paths[0]
+        elif location:
+            rec.output_display_path = location
+        elif files:
+            rec.output_display_path = str(getattr(files[0], "file_name", "") or "—")
+        else:
+            rec.output_display_path = "—"
+        scope_text = getattr(result, "scope_text", None)
+        if callable(scope_text):
+            try:
+                rec.status_message = str(scope_text()) or rec.status_message
+            except Exception:  # noqa: BLE001
+                pass
         self._persist(task_id)
         self.changed.emit()
 
@@ -394,6 +448,7 @@ class GenerationTaskCenter(QObject):
         rec.row_detail_output_node_ids = None
         rec.output_anchor_node_id = None
         rec.output_display_path = "—"
+        rec.output_local_paths = None
         self._persist(task_id)
         self.changed.emit()
 

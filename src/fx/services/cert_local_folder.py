@@ -13,6 +13,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from fx.services.cert_export_options import cert_extract_fit_columns, cert_scan_fit_columns
 from fx.services.cert_info_extract_result import CertInfoExtractResult, CertInfoFile
 from fx.services.cert_scan import document_lines, is_supported_docx, judge_docx_bytes
 from fx.services.cert_scan_result import CertScanTaskResult
@@ -84,7 +85,7 @@ def scan_local_folder(
     if summary.results:
         output = default_report_path(folder)
         try:
-            write_report(summary, output)
+            write_report(summary, output, fit_columns=cert_scan_fit_columns())
         except Exception as exc:  # noqa: BLE001 - 报告失败不影响已经扫完的计数
             logger.warning("写入本机有效期报告失败: {} ({})", output, exc)
         else:
@@ -322,12 +323,10 @@ def _info_row(
     shown: str,
     source_name: str,
 ) -> InfoRow:
-    return InfoRow(
+    return InfoRow.from_verdict(
         profile_key=profile.key,
-        values=dict(fields.values),
-        status=verdict.status if verdict is not None else None,
-        expires_on=verdict.expires_on if verdict is not None else None,
-        days_left=verdict.days_left if verdict is not None else None,
+        values=fields.values,
+        verdict=verdict,
         source_path=shown,
         source_name=source_name,
     )
@@ -361,7 +360,7 @@ def _write_local_books(
         name = sheet.file_name(stamp=used_stamp)
         target = directory / name
         try:
-            target.write_bytes(write_info_workbook(sheet))
+            target.write_bytes(write_info_workbook(sheet, fit_columns=cert_extract_fit_columns()))
         except Exception as exc:  # noqa: BLE001
             logger.warning("写入本机信息表失败: {} ({})", target, exc)
             result.add_detail(None, sheet.profile.name, f"写入「{name}」失败：{exc}")

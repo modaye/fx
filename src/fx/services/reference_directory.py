@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from loguru import logger
 
@@ -10,8 +10,10 @@ from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import (
     FX_REFERENCE_DIR_KEY,
     TARGET_KIND_ANY,
+    MatchExplanation,
     ReferenceDirSpec,
     column_name_bias,
+    explain_child_matches,
     match_child_nodes,
     spec_from_extra,
     suggested_directory_name,
@@ -79,6 +81,20 @@ class ReferenceBindingPlan:
                 return item
         return sheet.columns[0] if sheet.columns else None
 
+    def with_sheet(self, sheet: SheetOption) -> ReferenceBindingPlan:
+        """换入某一张表的列。其它表保持原样，方便对话框按需再读表头。"""
+        found = False
+        sheets: list[SheetOption] = []
+        for item in self.sheets:
+            if item.name == sheet.name:
+                sheets.append(sheet)
+                found = True
+            else:
+                sheets.append(item)
+        if not found:
+            sheets.append(sheet)
+        return replace(self, sheets=tuple(sheets))
+
 
 class ReferenceDirectoryService:
     """协调虚拟目录与表格字节，不持有界面状态。"""
@@ -118,107 +134,46 @@ class ReferenceDirectoryService:
         preferred_sheet_name: str = "",
     ) -> ReferenceBindingPlan:
         """
-        按整张表猜一组合适的绑定。
+        列出可选列和源文件夹，供用户自己选定。
 
-        列和源文件夹按命中数来选。引用目录本身固定建在工作空间顶层，默认名称是「本次人员」，
-        不跟数据表放在同一层。同级已有这个名字时加 `` (2)``。
+        只读当前工作表的表头，其它表等用户点开再读。不把每一列拿到每个文件夹里比对。
+        默认列优先用看起来像姓名或文件名的表头；默认源文件夹是离数据表最近的目录。
+        引用目录本身固定建在工作空间顶层，默认名称是「本次人员」。同级已有这个名字时加 `` (2)``。
 
-        ``preferred_sheet_name`` 非空且存在时，默认工作表固定用它（右键点在该表、或当前打开的表），
-        避免因另一张表命中更多而悄悄换表。打开中的表格快照优先于磁盘字节。
+        ``preferred_sheet_name`` 非空且存在时，默认工作表固定用它（右键点在该表、或当前打开的表）。
+        打开中的表格快照优先于磁盘字节。
         """
         _ = place_parent_id
         parent_id = ROOT_NODE_ID
         preferred = preferred_sheet_name.strip()
-        choices = self.folder_choices()
-        if not choices:
-            choices = [(ROOT_NODE_ID, "工作空间")]
-        distances = self._folder_distances(table, [folder_id for folder_id, _label in choices])
-        children = {folder_id: self._vfs.list_children_ordered(folder_id) for folder_id, _label in choices}
+        folders = self._placeholder_folders(table)
+        default_folder_id = folders[0].folder_id
         sheet_names = self._sheets.get_sheet_names_from_bytes(data, name=table.name) or [table.name]
+        selected_name = preferred if preferred in sheet_names else (sheet_names[0] if sheet_names else "")
         sheets: list[SheetOption] = []
-        best_rank: tuple[int, int, int, int, int] | None = None
-        best: tuple[str, str, str] | None = None
-        preferred_rank: tuple[int, int, int, int] | None = None
-        preferred_best: tuple[str, str, str] | None = None
-        for sheet_index, sheet_name in enumerate(sheet_names):
-            try:
-                frame = self._sheets.load_sheet_from_bytes(data, name=table.name, sheet_name=sheet_name)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("引用目录预读工作表失败 sheet={} : {}", sheet_name, exc)
+        for sheet_name in sheet_names:
+            if sheet_name != selected_name:
+                sheets.append(SheetOption(sheet_name, (), ""))
                 continue
-            columns: list[ColumnOption] = []
-            sheet_best: tuple[int, int, int, int] | None = None
-            sheet_column = ""
-            sheet_folder_id = ""
-            for column_index in range(len(frame.columns)):
-                column = str(frame.columns[column_index]).strip()
-                if not column:
-                    continue
-                live = live_tables().values(table.id, sheet_name, column)
-                if live is not None:
-                    values = list(live)
-                else:
-                    values = [
-                        text
-                        for value in frame.iloc[:, column_index].tolist()
-                        if (text := cell_text(value))
-                    ]
-                folders = tuple(
-                    sorted(
-                        (
-                            self._folder_option(
-                                folder_id,
-                                label,
-                                distances[folder_id],
-                                values,
-                                children[folder_id],
-                            )
-                            for folder_id, label in choices
-                        ),
-                        key=lambda item: (-item.match_count, item.distance, item.label.casefold()),
-                    )
-                )
-                columns.append(ColumnOption(column, folders))
-                chosen = folders[0]
-                rank = (
-                    chosen.match_count,
-                    column_name_bias(column),
-                    -chosen.distance,
-                    -column_index,
-                )
-                if sheet_best is None or rank > sheet_best:
-                    sheet_best = rank
-                    sheet_column = column
-                    sheet_folder_id = chosen.folder_id
-                overall = (*rank, -sheet_index)
-                if best_rank is None or overall > best_rank:
-                    best_rank = overall
-                    best = (sheet_name, column, chosen.folder_id)
-            if columns:
-                sheets.append(SheetOption(sheet_name, tuple(columns), sheet_column or columns[0].name))
-                if preferred and sheet_name == preferred and sheet_best is not None:
-                    preferred_rank = sheet_best
-                    preferred_best = (sheet_name, sheet_column, sheet_folder_id)
-        if preferred_best is not None:
-            best = preferred_best
-            _ = preferred_rank
-        if best is None:
-            folder_id = choices[0][0]
+            option = self._sheet_option(table, data, sheet_name, folders)
+            if option is not None:
+                sheets.append(option)
+        selected = self._selected_sheet(sheets, preferred)
+        if selected is None:
             return ReferenceBindingPlan(
                 sheets=(),
                 sheet_name="",
                 column="",
-                source_folder_id=folder_id,
+                source_folder_id=default_folder_id,
                 directory_name=self.available_directory_name(parent_id, ""),
                 place_parent_id=parent_id,
             )
-        sheet_name, column, folder_id = best
         return ReferenceBindingPlan(
             sheets=tuple(sheets),
-            sheet_name=sheet_name,
-            column=column,
-            source_folder_id=folder_id,
-            directory_name=self.available_directory_name(parent_id, column),
+            sheet_name=selected.name,
+            column=selected.recommended_column,
+            source_folder_id=default_folder_id,
+            directory_name=self.available_directory_name(parent_id, selected.recommended_column),
             place_parent_id=parent_id,
         )
 
@@ -240,6 +195,24 @@ class ReferenceDirectoryService:
             return []
         children = self._vfs.list_children_ordered(spec.source_folder_id)
         return match_child_nodes(self.column_values(spec), children, spec.target_kind)
+
+    def check_binding(self, spec: ReferenceDirSpec) -> str:
+        """
+        核对当前这一列在指定源文件夹里的匹配。
+
+        只查这一列、这一个文件夹，供创建对话框的「校验」按钮使用。
+        不扫描其它列，避免用户自己选列之后又把界面卡住。
+        """
+        source = self._vfs.get(spec.source_folder_id)
+        if source is None or not source.is_folder:
+            return "校验失败：源文件夹不存在。"
+        children = self._vfs.list_children_ordered(spec.source_folder_id)
+        explanation: MatchExplanation = explain_child_matches(
+            self.column_values(spec),
+            children,
+            spec.target_kind,
+        )
+        return explanation.summary(column=spec.column, folder_label=self.display_path(spec.source_folder_id))
 
     def listing(self, anchor_id: str, folder_id: str) -> list[NodeDTO]:
         """
@@ -335,6 +308,79 @@ class ReferenceDirectoryService:
         parts.reverse()
         return " / ".join(parts) if parts else "工作空间"
 
+    def sheet_option(self, table: NodeDTO, data: bytes, sheet_name: str) -> SheetOption | None:
+        """读取一张表的列名。对话框切换工作表时再用，避免打开时读完全部表。"""
+        return self._sheet_option(table, data, sheet_name, self._placeholder_folders(table))
+
+    def _placeholder_folders(self, table: NodeDTO) -> tuple[FolderOption, ...]:
+        """源文件夹列表。这里不算命中数，只按离数据表的远近排序。"""
+        choices = self.folder_choices()
+        if not choices:
+            choices = [(ROOT_NODE_ID, "工作空间")]
+        distances = self._folder_distances(table, [folder_id for folder_id, _label in choices])
+        ordered = sorted(choices, key=lambda item: (distances[item[0]], item[1].casefold()))
+        return tuple(
+            FolderOption(
+                folder_id=folder_id,
+                label=label,
+                distance=distances[folder_id],
+                match_count=0,
+                sample_names=(),
+            )
+            for folder_id, label in ordered
+        )
+
+    def _sheet_option(
+        self,
+        table: NodeDTO,
+        data: bytes,
+        sheet_name: str,
+        folders: tuple[FolderOption, ...],
+    ) -> SheetOption | None:
+        columns = self._column_names(table, data, sheet_name)
+        if not columns:
+            return None
+        return SheetOption(
+            sheet_name,
+            tuple(ColumnOption(name, folders) for name in columns),
+            self._recommended_column(columns),
+        )
+
+    def _column_names(self, table: NodeDTO, data: bytes, sheet_name: str) -> list[str]:
+        """打开中的表头优先；否则只读已保存文件的表头。"""
+        live = live_tables().sheet_column_names(table.id, sheet_name)
+        if live is not None:
+            return [name for name in live if name.strip()]
+        try:
+            return self._sheets.column_names_from_bytes(data, name=table.name, sheet_name=sheet_name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("引用目录读取表头失败 sheet={} : {}", sheet_name, exc)
+            return []
+
+    @staticmethod
+    def _recommended_column(columns: list[str]) -> str:
+        """没有扫描命中数时，优先看起来像姓名或文件名的列，否则用最左边一列。"""
+        best = columns[0]
+        best_rank = (column_name_bias(best), 0)
+        for index, name in enumerate(columns):
+            rank = (column_name_bias(name), -index)
+            if rank > best_rank:
+                best = name
+                best_rank = rank
+        return best
+
+    @staticmethod
+    def _selected_sheet(sheets: list[SheetOption], preferred: str) -> SheetOption | None:
+        """指定了工作表且已经读出列时用它，否则用第一张有列的表。"""
+        if preferred:
+            for sheet in sheets:
+                if sheet.name == preferred and sheet.columns:
+                    return sheet
+        for sheet in sheets:
+            if sheet.columns:
+                return sheet
+        return sheets[0] if sheets else None
+
     def _values_from_file(self, spec: ReferenceDirSpec) -> list[str]:
         node = self._vfs.get(spec.table_node_id)
         if node is None or not node.is_file:
@@ -375,23 +421,6 @@ class ReferenceDirectoryService:
             else:
                 distances[folder_id] = 3
         return distances
-
-    @staticmethod
-    def _folder_option(
-        folder_id: str,
-        label: str,
-        distance: int,
-        values: list[str],
-        children: list[NodeDTO],
-    ) -> FolderOption:
-        matched = match_child_nodes(values, children, TARGET_KIND_ANY)
-        return FolderOption(
-            folder_id=folder_id,
-            label=label,
-            distance=distance,
-            match_count=len(matched),
-            sample_names=tuple(node.name for node in matched[:4]),
-        )
 
 
 __all__ = [

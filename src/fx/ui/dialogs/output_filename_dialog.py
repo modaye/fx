@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QDialog,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
+
+from fx.ui.dialogs.accept_reject_buttons import add_accept_reject_buttons
 
 from fx.domain.windows_filename import sanitize_windows_filename, windows_filename_problem
 
@@ -49,16 +49,12 @@ class OutputFilenameDialog(QDialog):
         self._name_edit.selectAll()
         layout.addWidget(self._name_edit)
 
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        cancel_btn = QPushButton("取消", self)
-        cancel_btn.clicked.connect(self.reject)
-        buttons.addWidget(cancel_btn)
-        confirm_btn = QPushButton("确定", self)
-        confirm_btn.setProperty("primary", True)
-        confirm_btn.clicked.connect(self._on_confirm)
-        buttons.addWidget(confirm_btn)
-        layout.addLayout(buttons)
+        add_accept_reject_buttons(
+            layout,
+            self,
+            on_accept=self._on_confirm,
+            on_reject=self.reject,
+        )
 
     def normalized_filename(self) -> str | None:
         """用户确认后的文件名（含后缀）；取消或无效则为 ``None``。"""

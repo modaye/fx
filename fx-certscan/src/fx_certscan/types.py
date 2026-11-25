@@ -114,6 +114,14 @@ class Verdict:
     months_source: str = ""
     """缴费月份的来源，例如「Word表格列」「图片OCR」「全文泛匹配」。"""
 
+    configured_period: str = ""
+    """
+    命中期限类规则时，「有效期限」列应写的文字。
+
+    质检员规则配成「发证日 + 3 年」时为 ``3年``，永久有效为 ``长期``。
+    空串表示这一列仍用证件上抽到的原文，不拿规则覆盖。
+    """
+
 
 @dataclass
 class ImageScanResult:

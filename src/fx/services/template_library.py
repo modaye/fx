@@ -11,6 +11,9 @@ from pathlib import Path
 
 from fx.paths import get_app_data_dir
 
+TEMPLATE_LIBRARY_SNAPSHOT_DIR = ".fx-template-library"
+"""工作空间备份里存放模板库快照的目录名。不进入虚拟目录树。"""
+
 
 @dataclass(frozen=True, slots=True)
 class TemplateLibraryItem:
@@ -147,6 +150,66 @@ class TemplateLibraryService:
             kept.append(row)
         self._write_rows(kept)
 
+    def write_snapshot(self, dest: Path) -> bool:
+        """
+        把当前模板库写成一份快照。
+
+        只复制清单里仍然存在的文件。库是空的时返回 ``False``，调用方不必写入备份。
+        """
+        rows = [row for row in self._read_rows() if self._snapshot_file(row).is_file()]
+        if not rows:
+            return False
+        files_dir = dest / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        for row in rows:
+            stored = str(row.get("stored_filename", ""))
+            shutil.copy2(self._snapshot_file(row), files_dir / stored)
+        (dest / "templates.json").write_text(
+            json.dumps(rows, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return True
+
+    def merge_snapshot(self, snapshot: Path) -> int:
+        """
+        把备份里的模板库合并进当前库。
+
+        相同 id 用备份覆盖文件和名称；当前库里多出来的模板保留。返回实际合并的条数。
+        """
+        manifest = snapshot / "templates.json"
+        if not manifest.is_file():
+            return 0
+        try:
+            incoming = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return 0
+        if not isinstance(incoming, list):
+            return 0
+        current = self._read_rows()
+        by_id = {str(row.get("id", "")): row for row in current if row.get("id")}
+        order = [str(row.get("id", "")) for row in current if row.get("id")]
+        merged = 0
+        self._files_dir.mkdir(parents=True, exist_ok=True)
+        for row in incoming:
+            if not isinstance(row, dict) or not row.get("id") or not row.get("stored_filename"):
+                continue
+            stored = str(row["stored_filename"])
+            source = snapshot / "files" / stored
+            if not source.is_file():
+                continue
+            shutil.copy2(source, self._files_dir / stored)
+            template_id = str(row["id"])
+            by_id[template_id] = {key: str(value) for key, value in row.items()}
+            if template_id not in order:
+                order.append(template_id)
+            merged += 1
+        if merged:
+            self._write_rows([by_id[template_id] for template_id in order if template_id in by_id])
+        return merged
+
+    def _snapshot_file(self, row: dict[str, str]) -> Path:
+        return self._files_dir / str(row.get("stored_filename", ""))
+
     def read_template_bytes(self, template_id: str) -> bytes:
         """读取模板文件内容。"""
         for item in self.list_templates():
@@ -165,4 +228,8 @@ class TemplateLibraryService:
         )
 
 
-__all__ = ["TemplateLibraryItem", "TemplateLibraryService"]
+__all__ = [
+    "TEMPLATE_LIBRARY_SNAPSHOT_DIR",
+    "TemplateLibraryItem",
+    "TemplateLibraryService",
+]

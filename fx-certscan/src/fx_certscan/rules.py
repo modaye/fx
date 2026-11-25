@@ -52,6 +52,7 @@ __all__ = [
     "RuleSet",
     "Strategy",
     "ValidityRule",
+    "configured_period_text",
     "default_rules",
     "evaluate",
     "load_rules",
@@ -444,10 +445,40 @@ def evaluate(
             structured_months=structured_months,
             image_texts=image_texts,
         )
-        if verdict is not None:
-            return verdict
+        if verdict is None:
+            # 例如「发证日 + N 年」但证面上没有发证日：状态仍按日期兜底，
+            # 「有效期限」列仍要写出规则里配置的年限。
+            verdict = _evaluate_by_dates(hits, has_long_term, reference, rule_set)
+        return _attach_configured_period(verdict, rule)
 
     return _evaluate_by_dates(hits, has_long_term, reference, rule_set)
+
+
+def configured_period_text(rule: ValidityRule) -> str:
+    """
+    规则要求写进信息表「有效期限」列的文字。
+
+    只覆盖「发证日偏移」和「永久有效」：这两类的期限来自配置，
+    而不是证面上印的「5 年」或一段日期。其余策略返回空串，列里保留抽取原文。
+    """
+    if rule.strategy is Strategy.PERMANENT:
+        return "长期"
+    if rule.strategy is not Strategy.OFFSET_FROM_ISSUE:
+        return ""
+    parts: list[str] = []
+    if rule.offset_years:
+        parts.append(f"{rule.offset_years}年")
+    if rule.offset_days:
+        parts.append(f"{rule.offset_days}天")
+    return "".join(parts)
+
+
+def _attach_configured_period(verdict: Verdict, rule: ValidityRule) -> Verdict:
+    """把配置中的期限文字挂到结论上；规则不规定期限时原样返回。"""
+    period = configured_period_text(rule)
+    if not period:
+        return verdict
+    return replace(verdict, configured_period=period)
 
 
 def _apply_rule(

@@ -26,6 +26,7 @@ from pathlib import Path
 from loguru import logger
 
 from fx.domain.dtos import NodeDTO
+from fx.services.cert_export_options import cert_scan_fit_columns
 from fx.services.cert_result_folder import (
     RESULT_FOLDER_NAME,
     ensure_result_folder,
@@ -950,7 +951,7 @@ def _write_report_into_vfs(
 
     report_name = default_report_path(Path(folder_label)).name
     try:
-        payload = build_report_bytes(summary)
+        payload = build_report_bytes(summary, fit_columns=cert_scan_fit_columns())
     except Exception as exc:  # noqa: BLE001
         logger.warning("证件扫描报告生成失败: {}", exc)
         return

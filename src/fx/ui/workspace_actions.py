@@ -51,6 +51,7 @@ class WorkspaceActions:
         session: WorkspaceSession,
         open_workspace: Callable[[str], None],
         notify: Callable[[str, int], None],
+        on_settings_restored: Callable[[], None] | None = None,
     ) -> None:
         self._parent = parent
         self._app_paths = app_paths
@@ -58,6 +59,7 @@ class WorkspaceActions:
         self._session = session
         self._open_workspace = open_workspace
         self._notify = notify
+        self._on_settings_restored = on_settings_restored
         self._archive_worker: WorkspaceExportBackupWorker | WorkspaceImportBackupWorker | None = None
 
     def new_workspace(self) -> None:
@@ -144,7 +146,14 @@ class WorkspaceActions:
             "导出工作空间备份",
             "正在打包工作空间备份，完成前请勿操作主界面…",
         )
-        worker = WorkspaceExportBackupWorker(catalog.workspace_root, target, parent=self._parent)
+        from fx.ui.portable_preferences import capture_portable_app_settings
+
+        worker = WorkspaceExportBackupWorker(
+            catalog.workspace_root,
+            target,
+            portable_settings=capture_portable_app_settings(self._app_paths.app_data_dir),
+            parent=self._parent,
+        )
         self._archive_worker = worker
 
         def on_ok() -> None:
@@ -200,7 +209,14 @@ class WorkspaceActions:
         def on_ok(dto: object) -> None:
             if not isinstance(dto, WorkspaceSummaryDTO):
                 return
+            snapshot = worker.portable_settings
+            if snapshot is not None:
+                from fx.ui.portable_preferences import apply_portable_app_settings
+
+                apply_portable_app_settings(snapshot, self._app_paths.app_data_dir)
             self._open_workspace(dto.id)
+            if snapshot is not None and self._on_settings_restored is not None:
+                self._on_settings_restored()
             QMessageBox.information(self._parent, "完成", f"已创建并切换到工作空间：{dto.name}")
 
         def on_fail(message: str) -> None:

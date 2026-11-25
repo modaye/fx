@@ -11,7 +11,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.ui.user_preferences import read_save_as_reveal_in_explorer, write_save_as_reveal_in_explorer
+from fx.ui.user_preferences import (
+    read_cert_result_reveal_in_explorer,
+    read_save_as_reveal_in_explorer,
+    write_cert_result_reveal_in_explorer,
+    write_save_as_reveal_in_explorer,
+)
 
 
 class ExportFileSettingsDialog(QDialog):
@@ -33,6 +38,11 @@ class ExportFileSettingsDialog(QDialog):
         self._save_as_reveal = QCheckBox("另存为到本机成功后，在文件资源管理器中选中该文件")
         self._save_as_reveal.setChecked(read_save_as_reveal_in_explorer())
         misc_lay.addWidget(self._save_as_reveal)
+        self._cert_result_reveal = QCheckBox(
+            "检查证件有效期或提取证件信息完成后，在文件资源管理器中选中结果"
+        )
+        self._cert_result_reveal.setChecked(read_cert_result_reveal_in_explorer())
+        misc_lay.addWidget(self._cert_result_reveal)
         root.addWidget(misc_box)
 
         buttons = QDialogButtonBox(
@@ -44,6 +54,7 @@ class ExportFileSettingsDialog(QDialog):
 
     def _on_accept(self) -> None:
         write_save_as_reveal_in_explorer(self._save_as_reveal.isChecked())
+        write_cert_result_reveal_in_explorer(self._cert_result_reveal.isChecked())
         self.accept()
 
 

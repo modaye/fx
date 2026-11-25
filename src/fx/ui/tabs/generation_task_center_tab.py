@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
@@ -23,6 +25,8 @@ from fx.domain.generation_tasks import BatchGenerationTaskRecord
 from fx.ui.dialogs.copyable_text_result_dialog import CopyableTextResultDialog
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.host_shell import HostShell
+from fx.ui.local_output_reveal import primary_local_reveal_path
+from fx.ui.shell_reveal import reveal_file_in_os_file_manager
 
 
 class GenerationTaskCenterTab(QWidget):
@@ -80,6 +84,7 @@ class GenerationTaskCenterTab(QWidget):
         for c in range(self._table.columnCount()):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
         self._table.doubleClicked.connect(self._on_double_click)
+        self._table.cellClicked.connect(self._on_main_cell_clicked)
         self._table.itemSelectionChanged.connect(self._on_main_selection_changed)
 
         detail_wrap = QWidget(splitter)
@@ -219,15 +224,54 @@ class GenerationTaskCenterTab(QWidget):
             return None
         return self._visible_recs[row]
 
+    def _on_main_cell_clicked(self, row: int, column: int) -> None:
+        """单击「输出路径」时，在资源管理器或目录树中选中生成结果。"""
+        if column != 5 or row < 0 or row >= len(self._visible_recs):
+            return
+        self._reveal_record_output(self._visible_recs[row])
+
     def _on_detail_cell_clicked(self, row: int, _col: int) -> None:
-        """逐行表中单击某行时，在目录树中展开定位对应 VFS 节点（不打开预览）。"""
+        """
+        单击明细。
+
+        本机结果文件在资源管理器中选中；工作区文件仍在目录树中定位，不打开预览。
+        """
         rec = self._current_record()
         if rec is None:
             return
-        nid = self._detail_node_id_at_visible_row(rec, row)
+        paths = self._result_paths(rec)
+        if row < len(paths):
+            reveal_file_in_os_file_manager(Path(paths[row]))
+            return
+        nid = self._detail_node_id_at_visible_row(rec, row - len(paths))
         if not nid:
             return
         self._host.reveal_tree_node(nid, open_node=False)
+
+    def _reveal_record_output(self, rec: BatchGenerationTaskRecord) -> bool:
+        """选中这条任务的生成结果。本机文件走资源管理器，工作区文件走目录树。"""
+        paths = self._result_paths(rec)
+        if not paths:
+            display = (rec.output_display_path or "").strip()
+            if display and display != "—":
+                candidate = Path(display)
+                if candidate.is_absolute():
+                    paths = [display]
+        target = primary_local_reveal_path(paths)
+        if target is not None:
+            reveal_file_in_os_file_manager(target)
+            return True
+        if rec.output_anchor_node_id:
+            self._host.reveal_tree_node(rec.output_anchor_node_id, open_node=False)
+            return True
+        return False
+
+    @staticmethod
+    def _result_paths(rec: BatchGenerationTaskRecord) -> list[str]:
+        """证件检查和信息提取写到本机的结果文件。其它任务没有这份路径。"""
+        if rec.task_kind not in {"cert_scan", "cert_info_extract"}:
+            return []
+        return [path for path in (rec.output_local_paths or []) if str(path).strip()]
 
     def _detail_node_id_at_visible_row(self, rec: BatchGenerationTaskRecord, visible_row: int) -> str | None:
         rows = self._filtered_row_details(rec)
@@ -235,8 +279,8 @@ class GenerationTaskCenterTab(QWidget):
         if visible_row < 0 or visible_row >= len(rows) or visible_row >= len(ids):
             return None
         nid = ids[visible_row]
-        if rec.task_kind in {"docx_integrity", "cert_scan"}:
-            # 这两类任务的每行都直接对应一个文件节点
+        if rec.task_kind in {"docx_integrity", "cert_scan", "cert_info_extract"}:
+            # 这几类任务的每行都直接对应一个文件；本机结果行在前面单独处理
             return nid if isinstance(nid, str) and nid else None
         if rows[visible_row][1] != "成功":
             return None
@@ -279,6 +323,8 @@ class GenerationTaskCenterTab(QWidget):
         self._table.setItem(row, 4, item(prog))
         path_txt = rec.output_display_path or "—"
         path_it = item(path_txt)
+        if self._result_paths(rec) or rec.output_anchor_node_id:
+            path_it.setToolTip("单击在文件资源管理器或目录树中选中该结果")
         self._table.setItem(row, 5, path_it)
         if rec.state == "running":
             detail_txt = rec.status_message
@@ -307,6 +353,8 @@ class GenerationTaskCenterTab(QWidget):
         is_integrity = rec.task_kind == "docx_integrity"
         is_marker = rec.task_kind == "template_marker_validate"
         is_cert = rec.task_kind == "cert_scan"
+        is_info = rec.task_kind == "cert_info_extract"
+        result_paths = self._result_paths(rec)
         if is_integrity:
             self._detail_caption.setText("异常 Word 文件：")
             self._detail_table.setHorizontalHeaderLabels(["序号", "状态", "完整路径"])
@@ -314,20 +362,23 @@ class GenerationTaskCenterTab(QWidget):
             self._detail_caption.setText("模板标记校验（与数据表行号一致，从 1 起计）：")
             self._detail_table.setHorizontalHeaderLabels(["数据行", "状态", "说明"])
         elif is_cert:
-            self._detail_caption.setText("需处理的证件（含判定依据）：")
+            self._detail_caption.setText("需处理的证件（含判定依据）。结果文件可单击，在资源管理器中选中：")
+            self._detail_table.setHorizontalHeaderLabels(["序号", "状态", "文件与依据"])
+        elif is_info:
+            self._detail_caption.setText("提取结果与需核对的材料。结果文件可单击，在资源管理器中选中：")
             self._detail_table.setHorizontalHeaderLabels(["序号", "状态", "文件与依据"])
         else:
             self._detail_caption.setText("逐行结果（与数据表行号一致，从 1 起计）：")
             self._detail_table.setHorizontalHeaderLabels(["数据行", "状态", "说明"])
 
         rd = self._filtered_row_details(rec)
-        if is_integrity and not rd:
+        if is_integrity and not rd and not result_paths:
             self._detail_table.setRowCount(0)
             self._detail_empty_hint.setText("本次校验未发现损坏或无法读取的文件。")
             self._detail_empty_hint.setVisible(True)
             return
         self._detail_empty_hint.setVisible(False)
-        if not rd:
+        if not rd and not result_paths:
             self._detail_table.setRowCount(0)
             return
 
@@ -339,8 +390,14 @@ class GenerationTaskCenterTab(QWidget):
                 it.setForeground(QColor("#c62828"))
             return it
 
-        self._detail_table.setRowCount(len(rd))
-        for i, (row_index0, status, detail) in enumerate(rd):
+        self._detail_table.setRowCount(len(result_paths) + len(rd))
+        for i, path in enumerate(result_paths):
+            path_item = ditem(path)
+            path_item.setToolTip("单击在文件资源管理器中选中该文件")
+            self._detail_table.setItem(i, 0, ditem("—"))
+            self._detail_table.setItem(i, 1, ditem("结果文件"))
+            self._detail_table.setItem(i, 2, path_item)
+        for i, (row_index0, status, detail) in enumerate(rd, start=len(result_paths)):
             if is_integrity:
                 bad = True
             elif is_marker:
@@ -410,9 +467,11 @@ class GenerationTaskCenterTab(QWidget):
             return
         self._show_detail_dialog(rec)
 
-    def _on_double_click(self) -> None:
+    def _on_double_click(self, index) -> None:  # noqa: ANN001
         rec = self._current_record()
         if rec is None:
+            return
+        if index.column() == 5 and self._reveal_record_output(rec):
             return
         self._show_detail_dialog(rec)
 

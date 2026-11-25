@@ -203,22 +203,117 @@ def _path_key(path: str | Path) -> str:
     return os.path.normcase(text)
 
 
-def is_open_in_external_app(path: Path, *, settle_retries: int = 2) -> bool:
+def _looks_like_filesystem_path(text: str) -> bool:
+    """只接受盘符、UNC 或 file URL，避免把 ``Book1`` 这类标题解析成当前目录下的文件。"""
+    lowered = text.lower()
+    if lowered.startswith("file:"):
+        return True
+    if text.startswith("\\\\"):
+        return True
+    return len(text) >= 3 and text[0].isalpha() and text[1] == ":"
+
+
+def _office_display_path_key(display: str) -> str | None:
+    """把 Office 显示名或 ``FullName`` 收成可比较的路径键。不是文件路径时返回 ``None``。"""
+    text = display.replace("\x00", "").strip()
+    if text.startswith("!"):
+        text = text[1:].strip()
+    if not _looks_like_filesystem_path(text):
+        return None
+    return _path_key(text)
+
+
+def _document_path_key(doc: Any) -> str | None:
+    """读取已打开文档的路径键。读不到，或只是未保存标题时返回 ``None``。"""
+    try:
+        full_name = str(doc.FullName)
+    except Exception:  # noqa: BLE001
+        _LOG.debug("读取已打开文档路径失败", exc_info=True)
+        return None
+    return _office_display_path_key(full_name)
+
+
+def _exclusive_denial_means_locked(winerror: int) -> bool:
+    """独占打开失败时，只有共享冲突或拒绝访问才表示别的程序正占用该文件。"""
+    return winerror in _LOCKED_WINERRORS
+
+
+def snapshot_running_office_path_keys() -> set[str]:
     """
-    判断文件是否仍被外部程序（如 Word / Excel 窗口）打开着。
+    当前 Word / Excel 已打开文档的路径键。
 
-    两步判定，任一成立即视为「未关闭」：
-
-    1. 该文件仍出现在 Office 的「正在运行对象表」中（最准确，且不会误判）；
-    2. 以独占方式尝试打开失败 —— 说明有别进程序持有文件句柄。
-
-    第 2 步只用于兜底非 Office 程序（如 PDF 阅读器、记事本）；只读打开无法判定占用，
-    因此用 ``GENERIC_READ`` + 不共享写的方式实测。
-
-    Word 关闭后句柄可能短暂残留；``settle_retries`` 在 ROT 已无该文档时短暂重试独占打开，
-    减轻退出时「文件已关仍提示未关闭」的误报。
+    只收录能对上具体文件路径的文档。同一个 Excel 里开着另一个工作簿，
+    不会变成「所有 xlsx 都算打开」。枚举失败时返回空集，调用方再靠独占打开兜底。
     """
-    if _path_matches_running_office_document(path):
+    try:
+        return _collect_running_office_path_keys()
+    except Exception:  # noqa: BLE001
+        _LOG.debug("枚举已打开的 Office 文档失败", exc_info=True)
+        return set()
+
+
+def _collect_running_office_path_keys() -> set[str]:
+    keys: set[str] = set()
+    for display in _rot_file_display_names():
+        key = _office_display_path_key(display)
+        if key:
+            keys.add(key)
+    for doc in _active_office_documents():
+        key = _document_path_key(doc)
+        if key:
+            keys.add(key)
+    return keys
+
+
+def _rot_file_display_names() -> list[str]:
+    """正在运行对象表里的显示名。取不到时返回空列表，不启动 Office。"""
+    try:
+        import pythoncom
+    except ImportError:
+        return []
+    try:
+        context = pythoncom.CreateBindCtx(0)
+        running = pythoncom.GetRunningObjectTable()
+    except Exception:  # noqa: BLE001
+        _LOG.debug("无法枚举正在运行的 Office 文档", exc_info=True)
+        return []
+    names: list[str] = []
+    for moniker in running:
+        try:
+            names.append(str(moniker.GetDisplayName(context, None)))
+        except Exception:  # noqa: BLE001
+            continue
+    return names
+
+
+def _active_office_documents() -> list[Any]:
+    """已经在运行的 Word 文档和 Excel 工作簿。没启动过的程序不会被拉起来。"""
+    documents: list[Any] = []
+    documents.extend(_documents_from_active_app("Word.Application", "Documents"))
+    documents.extend(_documents_from_active_app("Excel.Application", "Workbooks"))
+    return documents
+
+
+def is_open_in_external_app(
+    path: Path,
+    *,
+    settle_retries: int = 2,
+    running_keys: set[str] | None = None,
+) -> bool:
+    """
+    判断这个文件是否仍被外部程序打开着。
+
+    Office 是否打开，只认「正在运行的文档路径就是这个文件」。
+    同一个 Excel 进程里开着别的工作簿，不能把本文件算成未关闭。
+    路径对不上时，再试独占打开；只有共享冲突或拒绝访问才算被占用。
+
+    ``running_keys`` 可传入 :func:`snapshot_running_office_path_keys` 的结果，
+    一次退出检查里复用同一份枚举，避免每个文件都去问一次 Word / Excel。
+
+    Word 关闭后句柄可能短暂残留；``settle_retries`` 在 Office 路径未命中时
+    短暂重试独占打开，减轻「文件已关仍提示未关闭」的误报。
+    """
+    if _marked_open_by_office(path, running_keys):
         return True
     attempts = max(0, settle_retries) + 1
     for index in range(attempts):
@@ -235,21 +330,37 @@ def is_open_in_external_app(path: Path, *, settle_retries: int = 2) -> bool:
     return True
 
 
+def _marked_open_by_office(path: Path, running_keys: set[str] | None) -> bool:
+    """这个路径是否出现在已打开的 Office 文档里。"""
+    if running_keys is not None:
+        return _path_key(path) in running_keys
+    return _path_matches_running_office_document(path)
+
+
 def _path_matches_running_office_document(path: Path) -> bool:
-    """该路径是否为某个已打开 Office 文档的 ``FullName``。"""
+    """该路径是否就是某个已打开 Office 文档的 ``FullName``。
+
+    运行对象表对不上路径时，活动进程会返回全部已打开文档。
+    不能把「列表非空」当成这个文件仍打开。
+    """
     try:
-        return bool(_running_documents_for(path))
+        documents = _running_documents_for(path)
     except Exception:  # noqa: BLE001
         _LOG.debug("检查 Office 打开状态失败: %s", path, exc_info=True)
         return False
+    target = _path_key(path)
+    for doc in documents:
+        if _document_path_key(doc) == target:
+            return True
+    return False
 
 
 def _can_open_exclusively(path: Path) -> bool:
     """
     以「不共享写」的方式打开文件，成功表示没有其它程序持有写入句柄。
 
-    用 ``os.open`` 便于精确控制共享标志；非 Windows 或检测失败时保守返回 ``True``，
-    避免在无相关能力的环境里造成退出误报。
+    非 Windows、检测过程本身失败，或失败原因不是共享冲突/拒绝访问时返回 ``True``，
+    避免把「文件不存在」这类错误当成仍被 Word / Excel 打开。
     """
     if os.name != "nt":
         return True
@@ -290,7 +401,11 @@ def _can_open_exclusively(path: Path) -> bool:
         )
         INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
         if handle == INVALID_HANDLE_VALUE or handle is None:
-            return False
+            err = ctypes.get_last_error()
+            if _exclusive_denial_means_locked(err):
+                return False
+            _LOG.debug("独占打开失败但不是文件占用: %s winerror=%s", path, err)
+            return True
         kernel32.CloseHandle(handle)
         return True
     except Exception:  # noqa: BLE001
@@ -304,4 +419,5 @@ __all__ = [
     "load_external_edit_bytes",
     "office_snapshot_is_complete",
     "read_locked_office_document",
+    "snapshot_running_office_path_keys",
 ]

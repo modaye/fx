@@ -21,9 +21,9 @@ from fx_certscan.sheet_style import (
     CONTENT_ROW_HEIGHT,
     HEADER_FILL,
     HEADER_FONT,
-    LEFT_ALIGN,
     STATUS_STYLES,
     TABLE_BORDER,
+    apply_fitted_widths,
     display_path,
     status_style,
 )
@@ -74,9 +74,6 @@ _SNIPPET_LIMIT = 300
 _STATUS_COLUMN = 4
 """「状态」列（1 基），需要加粗并跟随状态配色。"""
 
-_CENTER_COLUMNS = frozenset({1, 3, _STATUS_COLUMN, 5, 6})
-"""居中显示的列：序号、来源、状态、到期日、剩余天数。"""
-
 
 class ReportWriteError(RuntimeError):
     """报告写入失败（如目标文件被 Excel 占用）。"""
@@ -104,13 +101,14 @@ def default_report_path(folder: Path, *, now: datetime | None = None) -> Path:
     return result_directory(folder) / name
 
 
-def write_report(summary: ScanSummary, output_path: Path) -> Path:
+def write_report(summary: ScanSummary, output_path: Path, *, fit_columns: bool = True) -> Path:
     """
     写出 Excel 报告。
 
     Args:
         summary: 扫描汇总。
         output_path: 目标 ``.xlsx`` 路径；父目录不存在会自动创建。
+        fit_columns: 为真时按单元格内容调整列宽。默认开启。
 
     Returns:
         实际写入的路径。
@@ -118,7 +116,7 @@ def write_report(summary: ScanSummary, output_path: Path) -> Path:
     Raises:
         ReportWriteError: 目标文件被占用或无写权限。
     """
-    payload = build_report_bytes(summary)
+    payload = build_report_bytes(summary, fit_columns=fit_columns)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         output_path.write_bytes(payload)
@@ -128,7 +126,7 @@ def write_report(summary: ScanSummary, output_path: Path) -> Path:
     return output_path
 
 
-def build_report_bytes(summary: ScanSummary) -> bytes:
+def build_report_bytes(summary: ScanSummary, *, fit_columns: bool = True) -> bytes:
     """
     在内存中生成报告并返回字节。
 
@@ -141,6 +139,10 @@ def build_report_bytes(summary: ScanSummary) -> bytes:
       （正文、表格与内嵌图片已经合并判定）；
     - ``按文件汇总``：仅当仍有「一个 Word 拆成多张图片」的旧结果时生成，
       用来看同一文档里最差的那一张。整份合并判定的扫描不再多这一张表。
+
+    Args:
+        summary: 扫描汇总。
+        fit_columns: 为真时按单元格内容调整列宽。默认开启。
 
     Raises:
         ReportWriteError: openpyxl 生成失败。
@@ -155,10 +157,17 @@ def build_report_bytes(summary: ScanSummary) -> bytes:
         _write_row(sheet, row_index, seq, result)
         row_index += 1
 
-    _finalize(sheet, row_index - 1)
+    last_row = row_index - 1
+    _finalize(sheet, last_row)
+    if fit_columns:
+        apply_fitted_widths(sheet, column_count=len(_HEADERS), last_row=last_row)
 
     if _has_split_docx_images(summary):
-        _write_file_summary_sheet(workbook.create_sheet("按文件汇总"), summary)
+        _write_file_summary_sheet(
+            workbook.create_sheet("按文件汇总"),
+            summary,
+            fit_columns=fit_columns,
+        )
 
     buffer = io.BytesIO()
     try:
@@ -210,7 +219,7 @@ def _write_row(sheet: Worksheet, row: int, seq: int, result) -> None:  # noqa: A
             color=fg if column == _STATUS_COLUMN else "212121",
             bold=column == _STATUS_COLUMN,
         )
-        cell.alignment = CENTER_ALIGN if column in _CENTER_COLUMNS else LEFT_ALIGN
+        cell.alignment = CENTER_ALIGN
     sheet.row_dimensions[row].height = CONTENT_ROW_HEIGHT
 
 
@@ -269,7 +278,12 @@ _STATUS_SEVERITY: dict[CertStatus, int] = {
 }
 
 
-def _write_file_summary_sheet(sheet: Worksheet, summary: ScanSummary) -> None:
+def _write_file_summary_sheet(
+    sheet: Worksheet,
+    summary: ScanSummary,
+    *,
+    fit_columns: bool = True,
+) -> None:
     """
     按文件聚合：一个 Word 文档占一行，列出图片数、最差状态与状态分布。
 
@@ -309,14 +323,15 @@ def _write_file_summary_sheet(sheet: Worksheet, summary: ScanSummary) -> None:
                 cell.font = Font(size=10, color=fg, bold=True)
             else:
                 cell.font = Font(size=10, color="212121")
-            cell.alignment = (
-                CENTER_ALIGN if column in (1, 3, 4, 5) else LEFT_ALIGN
-            )
+            cell.alignment = CENTER_ALIGN
         sheet.row_dimensions[row].height = CONTENT_ROW_HEIGHT
         row += 1
 
-    if row >= 3:
-        sheet.auto_filter.ref = f"A1:{get_column_letter(len(_FILE_HEADERS))}{row - 1}"
+    last_row = row - 1
+    if last_row >= 2:
+        sheet.auto_filter.ref = f"A1:{get_column_letter(len(_FILE_HEADERS))}{last_row}"
+    if fit_columns:
+        apply_fitted_widths(sheet, column_count=len(_FILE_HEADERS), last_row=last_row)
 
 
 def _group_by_file(summary: ScanSummary) -> list[tuple[str, list]]:  # noqa: ANN401

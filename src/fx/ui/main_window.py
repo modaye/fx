@@ -103,6 +103,7 @@ class MainWindow(QMainWindow):
             session=self._workspace,
             open_workspace=self._open_workspace,
             notify=self._on_app_status_message,
+            on_settings_restored=self._refresh_after_imported_settings,
         )
 
         self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -469,6 +470,20 @@ class MainWindow(QMainWindow):
         self._tree_area.collapse_recursively(node_id)
 
     # -- 标题、导航面板与已打开数据表的批量刷新 --
+    def _refresh_after_imported_settings(self) -> None:
+        """工作空间备份里的应用设置写回之后，让已经打开的界面跟上。"""
+        from PySide6.QtCore import QSettings
+
+        from fx.ui.user_preferences import apply_ocr_engine_preferences
+
+        QSettings().sync()
+        apply_ocr_engine_preferences()
+        self.apply_main_window_title()
+        self.refresh_navigation_panel_actions()
+        self.refresh_all_spreadsheet_validity_highlights()
+        self.refresh_all_spreadsheet_goal_seek_ui()
+        self.refresh_all_spreadsheet_generation_ui()
+
     def apply_main_window_title(self, *, workspace_display: str | None = None) -> None:
         """按当前系统名称与工作空间名刷新主窗口标题与导航面板。"""
         if workspace_display is None and self._workspace.catalog is not None:

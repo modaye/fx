@@ -13,6 +13,7 @@ from pathlib import Path
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QApplication,
+    QDialogButtonBox,
     QListView,
     QProxyStyle,
     QStyle,
@@ -109,6 +110,12 @@ class SelectionAccentSuppressor(QProxyStyle):
             super().drawControl(element, self._with_transparent_accent(option), painter, widget)
             return
         super().drawControl(element, option, painter, widget)
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):  # noqa: N802
+        """对话框按钮固定为 Windows 顺序：确认在左，取消在右。"""
+        if hint == QStyle.StyleHint.SH_DialogButtonLayout:
+            return QDialogButtonBox.ButtonLayout.WinLayout.value
+        return super().styleHint(hint, option, widget, returnData)
 
 
 def suppress_selection_accent(app: QApplication) -> None:

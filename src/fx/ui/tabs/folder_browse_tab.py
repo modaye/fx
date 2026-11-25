@@ -128,7 +128,7 @@ class FolderBrowseTab(QWidget):
         self._banner.setWordWrap(True)
         self._banner.setStyleSheet(
             f"QLabel {{ background: {PROJECTION_BANNER_BG}; color: #4A148C; "
-            "border-radius: 4px; padding: 6px 8px; }}"
+            "border-radius: 4px; padding: 6px 8px; }"
         )
         self._banner.setText(
             "引用目录。名单按表格的一列匹配源文件夹，可以打开、检查和导出原文件；"

@@ -32,6 +32,7 @@ _SETTINGS_KEY_NAVIGATION_SUBTITLE = "preferences/navigation_subtitle"
 
 _SETTINGS_KEY_FILE_CONFLICT = "preferences/file_conflict_strategy"
 _SETTINGS_KEY_SAVE_AS_REVEAL = "preferences/save_as_reveal_in_explorer"
+_SETTINGS_KEY_CERT_RESULT_REVEAL = "preferences/cert_result_reveal_in_explorer"
 _SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI = "preferences/layer_double_pdf_dpi"
 _DEFAULT_LAYER_DOUBLE_PDF_DPI = 300
 
@@ -55,6 +56,12 @@ _SETTINGS_KEY_GENERATION_RULES = "preferences/document_generation_rules"
 
 _SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES = "preferences/cert_scan_include_docx_images"
 """证件有效期扫描是否包含 Word 文档内嵌图片（默认开启）。"""
+
+_SETTINGS_KEY_CERT_SCAN_EXCEL_AUTOFIT = "preferences/cert_scan_excel_autofit_columns"
+"""有效期报告是否按单元格内容调整列宽（默认开启）。"""
+
+_SETTINGS_KEY_CERT_EXTRACT_EXCEL_AUTOFIT = "preferences/cert_extract_excel_autofit_columns"
+"""信息提取表是否按单元格内容调整列宽（默认开启）。"""
 
 _SETTINGS_KEY_OCR_MODEL = "preferences/ocr_model"
 """OCR 模型尺寸：tiny / small / medium（默认 small，兼顾准确率与速度）。"""
@@ -166,6 +173,19 @@ def write_save_as_reveal_in_explorer(value: bool) -> None:
     """持久化「另存为后选中文件」选项。"""
     settings = QSettings()
     settings.setValue(_SETTINGS_KEY_SAVE_AS_REVEAL, bool(value))
+
+
+def read_cert_result_reveal_in_explorer() -> bool:
+    """证件检查或提取完成后，是否在文件资源管理器中选中结果（默认开启）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_CERT_RESULT_REVEAL, True)
+    return _bool_from_settings(raw, True)
+
+
+def write_cert_result_reveal_in_explorer(value: bool) -> None:
+    """持久化「证件结果完成后在资源管理器中选中」。"""
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_CERT_RESULT_REVEAL, bool(value))
 
 
 def read_layer_double_pdf_dpi() -> int:
@@ -311,6 +331,32 @@ def write_cert_scan_include_docx_images(value: bool) -> None:
     """持久化「扫描 Word 内嵌证件图片」开关。"""
     settings = QSettings()
     settings.setValue(_SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES, bool(value))
+
+
+def read_cert_scan_excel_autofit() -> bool:
+    """有效期报告是否按单元格内容调整列宽（默认开启）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_CERT_SCAN_EXCEL_AUTOFIT, True)
+    return _bool_from_settings(raw, True)
+
+
+def write_cert_scan_excel_autofit(value: bool) -> None:
+    """持久化有效期报告的列宽自适应开关。"""
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_CERT_SCAN_EXCEL_AUTOFIT, bool(value))
+
+
+def read_cert_extract_excel_autofit() -> bool:
+    """信息提取表是否按单元格内容调整列宽（默认开启）。"""
+    settings = QSettings()
+    raw = settings.value(_SETTINGS_KEY_CERT_EXTRACT_EXCEL_AUTOFIT, True)
+    return _bool_from_settings(raw, True)
+
+
+def write_cert_extract_excel_autofit(value: bool) -> None:
+    """持久化信息提取表的列宽自适应开关。"""
+    settings = QSettings()
+    settings.setValue(_SETTINGS_KEY_CERT_EXTRACT_EXCEL_AUTOFIT, bool(value))
 
 
 def normalize_ocr_model(value: object) -> str:
@@ -474,6 +520,9 @@ __all__ = [
     "apply_ocr_engine_preferences",
     "format_main_window_title",
     "normalize_ocr_model",
+    "read_cert_extract_excel_autofit",
+    "read_cert_result_reveal_in_explorer",
+    "read_cert_scan_excel_autofit",
     "read_cert_scan_include_docx_images",
     "read_document_generation_rules",
     "read_file_conflict_strategy",
@@ -490,6 +539,9 @@ __all__ = [
     "read_validity_urgent_within_days",
     "read_validity_warn_bg_color",
     "read_validity_warn_within_days",
+    "write_cert_extract_excel_autofit",
+    "write_cert_result_reveal_in_explorer",
+    "write_cert_scan_excel_autofit",
     "write_cert_scan_include_docx_images",
     "write_document_generation_rules",
     "write_file_conflict_strategy",

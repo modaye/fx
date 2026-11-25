@@ -95,4 +95,6 @@ class TaskRecordRow(SQLModel, table=True):
     row_detail_output_node_ids: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     output_anchor_node_id: str | None = Field(default=None, max_length=64)
     output_display_path: str = Field(default="", sa_column=Column(Text, nullable=False, default=""))
+    output_local_paths: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    """本机结果文件路径的 JSON 数组。老库没有这一列时由仓库补上。"""
     created_at: datetime = Field(default_factory=_utc_now)

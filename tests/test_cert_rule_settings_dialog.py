@@ -32,6 +32,16 @@ def _isolate_docx_preference():
         yield write_docx
 
 
+@pytest.fixture(autouse=True)
+def _isolate_autofit_preference():
+    """列宽开关也不要写进本机设置。"""
+    with (
+        patch.object(dlg_mod, "read_cert_scan_excel_autofit", return_value=True),
+        patch.object(dlg_mod, "write_cert_scan_excel_autofit") as write_fit,
+    ):
+        yield write_fit
+
+
 def _make_dialog(qapp: QApplication):
     return dlg_mod.CertRuleSettingsDialog()
 
@@ -175,6 +185,31 @@ def test_word_option_is_saved_on_accept(
         dialog._accept()
         _isolate_docx_preference.assert_called_once_with(False)
         assert _isolate_rules_file.is_file()
+    finally:
+        dialog.deleteLater()
+
+
+def test_excel_autofit_option_defaults_on_and_is_saved(
+    qapp: QApplication,
+    _isolate_autofit_preference,
+) -> None:
+    """「列宽按内容适应」默认勾选，取消后点确定会记住。"""
+    dialog = _make_dialog(qapp)
+    try:
+        assert dialog._fit_columns.isChecked()
+        assert dialog._fit_columns.text() == "输出 Excel 列宽按内容适应"
+        dialog._table.setRowCount(0)
+        dialog._append_rule(
+            ValidityRule(
+                name="有效规则",
+                match_substring="质量检查员",
+                strategy=Strategy.OFFSET_FROM_ISSUE,
+                offset_years=5,
+            )
+        )
+        dialog._fit_columns.setChecked(False)
+        dialog._accept()
+        _isolate_autofit_preference.assert_called_once_with(False)
     finally:
         dialog.deleteLater()
 

@@ -17,6 +17,8 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog, QWidget
 from fx.services.cert_info_extract import CertInfoExtractOptions
 from fx.services.cert_info_extract_result import CertInfoExtractResult
 from fx.ui.components.status_bar import AppStatusBar
+from fx.ui.local_output_reveal import collect_local_output_paths, reveal_local_outputs
+from fx.ui.user_preferences import read_cert_result_reveal_in_explorer
 from fx.ui.dialogs.cert_field_rule_editor import load_cert_field_rules
 from fx.ui.dialogs.cert_profile_settings_dialog import profiles_file_path
 from fx.ui.generation_task_center import GenerationTaskCenter
@@ -302,6 +304,7 @@ class CertInfoExtractController(QObject):
             total=result.total,
         )
         self._signals.generation_task_finished.emit(task_id, result)
+        self._reveal_local_result(result)
         self._notify(result)
 
     def _on_failed(self, message: str) -> None:
@@ -317,6 +320,12 @@ class CertInfoExtractController(QObject):
         self._task_id = None
 
     # -- 辅助 -------------------------------------------------------------- #
+
+    def _reveal_local_result(self, result: CertInfoExtractResult) -> None:
+        """导航面板写到本机的信息表，完成后按设置在资源管理器中选中。"""
+        if not read_cert_result_reveal_in_explorer():
+            return
+        reveal_local_outputs(collect_local_output_paths(result))
 
     def _notify(self, result: CertInfoExtractResult) -> None:
         """结果提示：列出生成的文件与行数，并说明未抽到字段的材料。"""

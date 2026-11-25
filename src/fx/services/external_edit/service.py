@@ -10,8 +10,11 @@ from typing import Literal
 from PySide6.QtCore import QObject, Qt, Signal
 
 from fx.services.external_edit.watch import ExternalEditWatch, is_allowed_temp_prefix, watch_key
-from fx.services.office_live_copy import is_open_in_external_app as _is_open_in_external_app
-from fx.services.office_live_copy import load_external_edit_bytes
+from fx.services.office_live_copy import (
+    is_open_in_external_app as _is_open_in_external_app,
+    load_external_edit_bytes,
+    snapshot_running_office_path_keys as _snapshot_running_office_path_keys,
+)
 
 # 成功提示要留到用户回到数据表点生成时还能看见；进行中的提示短一些，成功后会被盖掉。
 SYNC_SAVED_TIMEOUT_MS = 20_000
@@ -221,12 +224,16 @@ class ExternalEditService(QObject):
         - 临时文件仍存在且被占用（Word/Excel 打开时会持有文件锁）→ 外部窗口未关闭；
         - 或该文件存在尚未写入工作区的修改 → 现在退出会丢失这次编辑。
 
+        Office 是否打开按具体文件路径判断。同一个 Excel 里开着另一个工作簿，
+        不会把其余已经关掉的副本算进去。
+
         外部窗口已关但还有未入库改动时，先尝试同步一次，避免「已经关掉 Word
         却仍被未同步标记拦住」的误报（例如打开时改了时间戳、关闭后才轮到写入）。
 
         返回去重后的显示名（用户看到的文件名），空列表表示可以安全退出。
         """
-        self._flush_closed_unsynced()
+        running_keys = _snapshot_running_office_path_keys()
+        self._flush_closed_unsynced(running_keys)
         labels: list[str] = []
         for node_id, path in self._watch.registered_entries():
             try:
@@ -234,7 +241,11 @@ class ExternalEditService(QObject):
                     continue
             except OSError:
                 continue
-            still_open = _is_open_in_external_app(path, settle_retries=2)
+            still_open = _is_open_in_external_app(
+                path,
+                settle_retries=2,
+                running_keys=running_keys,
+            )
             pending = self._watch.has_unsynced_change(path)
             if not still_open and not pending:
                 continue
@@ -243,7 +254,7 @@ class ExternalEditService(QObject):
                 labels.append(label)
         return labels
 
-    def _flush_closed_unsynced(self) -> None:
+    def _flush_closed_unsynced(self, running_keys: set[str] | None = None) -> None:
         """对已关闭但仍标为未同步的副本做一次即时入库。"""
         for node_id, path in self._watch.registered_entries():
             try:
@@ -251,7 +262,7 @@ class ExternalEditService(QObject):
                     continue
             except OSError:
                 continue
-            if _is_open_in_external_app(path, settle_retries=1):
+            if _is_open_in_external_app(path, settle_retries=1, running_keys=running_keys):
                 continue
             if not self._watch.has_unsynced_change(path):
                 continue

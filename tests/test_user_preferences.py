@@ -14,9 +14,15 @@ from fx.ui.user_preferences import (
     apply_ocr_engine_preferences,
     format_main_window_title,
     normalize_ocr_model,
+    read_cert_extract_excel_autofit,
+    read_cert_result_reveal_in_explorer,
+    read_cert_scan_excel_autofit,
     read_navigation_subtitle,
     read_ocr_model,
     read_system_title,
+    write_cert_extract_excel_autofit,
+    write_cert_result_reveal_in_explorer,
+    write_cert_scan_excel_autofit,
     write_navigation_subtitle,
     write_ocr_model,
     write_system_title,
@@ -96,3 +102,23 @@ class TestOcrModelPreferences:
         calls.clear()
         apply_ocr_engine_preferences()
         assert calls == [("oar", OCR_MODEL_SMALL)]
+
+
+class TestCertResultRevealPreference:
+    def test_defaults_to_on_and_can_be_turned_off(self, isolated_qsettings) -> None:
+        assert read_cert_result_reveal_in_explorer() is True
+        write_cert_result_reveal_in_explorer(False)
+        assert read_cert_result_reveal_in_explorer() is False
+
+
+class TestCertExcelAutofitPreferences:
+    def test_both_default_on_and_roundtrip(self, isolated_qsettings) -> None:
+        assert read_cert_scan_excel_autofit() is True
+        assert read_cert_extract_excel_autofit() is True
+        write_cert_scan_excel_autofit(False)
+        write_cert_extract_excel_autofit(False)
+        assert read_cert_scan_excel_autofit() is False
+        assert read_cert_extract_excel_autofit() is False
+        write_cert_scan_excel_autofit(True)
+        assert read_cert_scan_excel_autofit() is True
+        assert read_cert_extract_excel_autofit() is False

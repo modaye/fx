@@ -20,7 +20,7 @@ from fx.services.cert_info_extract import (
 from fx.services.virtual_fs import VirtualFsService
 from fx.storage.port import StoragePort
 from fx_certscan.cert_profile import default_profile_set
-from fx_certscan.rules import default_rules
+from fx_certscan.rules import RuleSet, Strategy, ValidityRule, default_rules
 
 TODAY = date(2026, 11, 14)
 
@@ -212,6 +212,68 @@ def test_id_card_goes_to_id_card_sheet(vfs_fixture: VirtualFsService) -> None:
     assert row[6] == "2035-01-01"
 
 
+def test_social_insurance_report_includes_payment_months(vfs_fixture: VirtualFsService) -> None:
+    """参保证明信息表带上缴费月份和缺失月份，数值来自同一套缴费核对。"""
+    vfs = vfs_fixture
+    folder = vfs.ensure_folder("root", "证件")
+    make_png(vfs, folder.id, "参保证明.png")
+
+    def ocr(_data: bytes) -> list[dict]:
+        return ocr_lines(
+            "四川省社会保险个人参保证明",
+            "企业职工基本养老保险 参保缴费",
+            "姓名：王五",
+            "缴费月份 缴费基数",
+            "202608 22938",
+            "202609 22938",
+            "202610 22938",
+        )
+
+    result = run_cert_info_extract(
+        vfs, folder.id, ocr=ocr, rule_set=default_rules(), today=TODAY
+    )
+
+    assert [item.type_name for item in result.info_files] == ["参保证明"]
+    headers, row = _report(vfs, result.info_files[0].node_id)
+    path_at = headers.index("工作区内路径")
+    assert headers[path_at - 2 : path_at] == ["缴费月份", "缺失月份"]
+    covered = row[headers.index("缴费月份")]
+    assert "2026-08" in covered
+    assert "2026-09" in covered
+    assert "2026-10" in covered
+    assert row[headers.index("缺失月份")] == "无"
+
+
+def test_extract_column_width_follows_preference(
+    vfs_fixture: VirtualFsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """信息表列宽听从「按内容适应」开关：关掉用类型里的列宽，打开则按内容收窄。"""
+    vfs = vfs_fixture
+    folder = vfs.ensure_folder("root", "证件")
+    make_png(vfs, folder.id, "建造师.png")
+
+    def width_of(enabled: bool) -> float:
+        monkeypatch.setattr(
+            "fx.services.cert_info_extract.cert_extract_fit_columns",
+            lambda: enabled,
+        )
+        result = run_cert_info_extract(
+            vfs,
+            folder.id,
+            ocr=ocr_builder,
+            today=TODAY,
+            options=CertInfoExtractOptions(stamp="on" if enabled else "off"),
+        )
+        payload = vfs.read_file_bytes(result.info_files[0].node_id)
+        workbook = load_workbook(io.BytesIO(payload))
+        width = float(workbook.active.column_dimensions["A"].width)
+        workbook.close()
+        return width
+
+    assert width_of(False) == 12
+    assert width_of(True) < 12
+
+
 def test_report_appends_status_columns(vfs_fixture: VirtualFsService) -> None:
     """信息表末尾追加状态 / 到期日 / 剩余天数 / 路径四列，并保留过期着色。"""
     vfs = vfs_fixture
@@ -235,6 +297,57 @@ def test_report_appends_status_columns(vfs_fixture: VirtualFsService) -> None:
     assert row[13] == "2025-01-01"
     assert row[14] < 0
     assert row[15] == "建造师.png"
+
+
+def test_inspector_period_follows_configured_rule(vfs_fixture: VirtualFsService) -> None:
+    """质检员的有效期限按规则年限输出，到期日期只出现一次，且与该规则同一天。"""
+    vfs = vfs_fixture
+    folder = vfs.ensure_folder("root", "证件")
+    make_png(vfs, folder.id, "质检员.png")
+
+    def inspector_ocr(_data: bytes) -> list[dict]:
+        return ocr_lines(
+            "住房和城乡建设行业技能人员职业培训合格证",
+            "质量检查员",
+            "姓名：倩倩",
+            "身份证号：513822198802160221",
+            "专业：输电线路",
+            "工作单位：四川送变电建设公司",
+            "发证日期：2024年10月15日",
+            "证书编号：（川XL）第2024063号",
+            "本资格证书有效期5年",
+        )
+
+    rules = RuleSet(
+        rules=[
+            ValidityRule(
+                name="质量检查员（发证日 + 3 年）",
+                match_substring="质量检查员",
+                strategy=Strategy.OFFSET_FROM_ISSUE,
+                offset_years=3,
+                priority=100,
+            )
+        ]
+    )
+    result = run_cert_info_extract(
+        vfs, folder.id, ocr=inspector_ocr, rule_set=rules, today=TODAY
+    )
+
+    assert result.file_count == 1
+    assert result.info_files[0].file_name == "质检员证.xlsx"
+    payload = vfs.read_file_bytes(result.info_files[0].node_id)
+    workbook = load_workbook(io.BytesIO(payload))
+    sheet = workbook.active
+    headers = [cell.value for cell in sheet[1]]
+    row = [cell.value for cell in sheet[2]]
+    assert headers.count("到期日期") == 1
+    assert row[headers.index("有效期限")] == "3年"
+    assert row[headers.index("到期日期")] == "2027-10-15"
+    for cells in sheet.iter_rows(min_row=1, max_row=2, max_col=len(headers)):
+        for cell in cells:
+            assert cell.alignment.horizontal == "center"
+            assert cell.alignment.vertical == "center"
+    workbook.close()
 
 
 def test_type_split_into_separate_files(vfs_fixture: VirtualFsService) -> None:

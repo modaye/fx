@@ -326,6 +326,67 @@ def test_closed_unsynced_copy_is_flushed_before_exit_warning(tmp_path: Path) -> 
         service.shutdown()
 
 
+class _NamedWorkbook:
+    def __init__(self, full_name: str) -> None:
+        self.FullName = full_name
+
+
+def test_one_open_workbook_does_not_list_closed_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只剩一个 Excel 未关时，退出提醒不能把已经关掉的副本一起列出来。"""
+    open_path = tmp_path / "fx_xlsx_open_real.xlsx"
+    closed_path = tmp_path / "fx_xlsx_open_done.xlsx"
+    open_path.write_bytes(b"still-open")
+    closed_path.write_bytes(b"already-closed")
+
+    monkeypatch.setattr("fx.services.office_live_copy._rot_file_display_names", lambda: [])
+    monkeypatch.setattr(
+        "fx.services.office_live_copy._documents_from_active_app",
+        lambda prog_id, collection_name: [_NamedWorkbook(str(open_path.resolve()))],
+    )
+
+    service = ExternalEditService()
+    service.register("open-node", open_path)
+    service.register("closed-node", closed_path)
+    service._display_names["open-node"] = "建造师证.xlsx"
+    service._display_names["closed-node"] = "身份证.xlsx"
+    try:
+        assert service.open_copies_in_use() == ["建造师证.xlsx"]
+    finally:
+        service.shutdown()
+
+
+def test_closed_copy_still_flushes_while_another_workbook_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """别的工作簿还开着时，已经关掉的副本仍应先同步，而不是被当成未关闭。"""
+    open_path = tmp_path / "fx_xlsx_open_real.xlsx"
+    closed_path = tmp_path / "fx_xlsx_open_done.xlsx"
+    open_path.write_bytes(b"still-open")
+    closed_path.write_bytes(b"v1")
+    written: list[tuple[str, bytes]] = []
+
+    monkeypatch.setattr("fx.services.office_live_copy._rot_file_display_names", lambda: [])
+    monkeypatch.setattr(
+        "fx.services.office_live_copy._documents_from_active_app",
+        lambda prog_id, collection_name: [_NamedWorkbook(str(open_path.resolve()))],
+    )
+
+    service = ExternalEditService(read_bytes=lambda path: path.read_bytes())
+    service.bind_writer(lambda node_id, data: written.append((node_id, data)))
+    service.register("open-node", open_path)
+    service.register("closed-node", closed_path)
+    service._display_names["open-node"] = "建造师证.xlsx"
+    service._display_names["closed-node"] = "身份证.xlsx"
+    closed_path.write_bytes(b"v2 after close")
+    try:
+        assert service.open_copies_in_use() == ["建造师证.xlsx"]
+        assert ("closed-node", b"v2 after close") in written
+    finally:
+        service.shutdown()
+
+
 def test_deleted_copy_is_not_reported(tmp_path: Path) -> None:
     """临时副本已被删除时不应再报「未关闭」。"""
     target = tmp_path / "fx_open_gone.docx"

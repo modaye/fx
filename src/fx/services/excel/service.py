@@ -104,6 +104,40 @@ class SpreadsheetService:
         finally:
             wb.close()
 
+    def column_names_from_bytes(
+        self,
+        data: bytes,
+        *,
+        name: str,
+        sheet_name: str | None = None,
+    ) -> list[str]:
+        """
+        只读取表头，不扫描数据行。
+
+        创建引用目录时用来列出可选列。整表匹配会随着列数和文件夹数一起变慢，
+        列名本身不需要把每一格都读出来。
+        """
+        ext = self.detect_format_from_name(name)
+        if ext in {".xlsx", ".xlsm"}:
+            frame = self.load_sheet_from_bytes(
+                data,
+                name=name,
+                sheet_name=sheet_name,
+                max_data_rows=0,
+            )
+        elif ext == ".csv":
+            frame = pd.read_csv(BytesIO(data), encoding="utf-8-sig", nrows=0)
+            frame.columns = [str(column) for column in frame.columns]
+        elif ext == ".parquet":
+            frame = pd.read_parquet(BytesIO(data), engine="pyarrow")
+            frame = frame.iloc[:0]
+        elif ext == ".json":
+            frame = pd.read_json(BytesIO(data))
+            frame = frame.iloc[:0]
+        else:
+            frame = self.load_sheet_from_bytes(data, name=name, sheet_name=sheet_name)
+        return [text for column in frame.columns if (text := str(column).strip())]
+
     def load_sheet(
         self,
         file_path: Path,

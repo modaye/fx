@@ -29,6 +29,16 @@ def _isolate_profiles_file(tmp_path: Path):
         yield target
 
 
+@pytest.fixture(autouse=True)
+def _isolate_extract_autofit():
+    """列宽开关不要写进本机设置。"""
+    with (
+        patch.object(dlg_mod, "read_cert_extract_excel_autofit", return_value=True),
+        patch.object(dlg_mod, "write_cert_extract_excel_autofit") as write_fit,
+    ):
+        yield write_fit
+
+
 def _make_dialog(qapp: QApplication) -> dlg_mod.CertProfileSettingsDialog:
     return dlg_mod.CertProfileSettingsDialog()
 
@@ -431,6 +441,22 @@ class TestImportExport:
             assert dialog._profile_table.item(0, 0).text() == "建造师证"
         finally:
             dialog.deleteLater()
+
+
+def test_excel_autofit_option_defaults_on_and_is_saved(
+    qapp: QApplication,
+    _isolate_extract_autofit,
+) -> None:
+    """「列宽按内容适应」默认勾选，取消后点确定会记住。"""
+    dialog = _make_dialog(qapp)
+    try:
+        assert dialog._fit_columns.isChecked()
+        assert dialog._fit_columns.text() == "输出 Excel 列宽按内容适应"
+        dialog._fit_columns.setChecked(False)
+        dialog._accept()
+        _isolate_extract_autofit.assert_called_once_with(False)
+    finally:
+        dialog.deleteLater()
 
 
 def _profile_row(dialog: dlg_mod.CertProfileSettingsDialog, name: str) -> int:

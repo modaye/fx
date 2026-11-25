@@ -21,7 +21,9 @@ from PySide6.QtWidgets import (
 
 from fx.ui.dialogs.validity_rules_editor import ValidityRulesEditor
 from fx.ui.user_preferences import (
+    read_cert_scan_excel_autofit,
     read_cert_scan_include_docx_images,
+    write_cert_scan_excel_autofit,
     write_cert_scan_include_docx_images,
 )
 
@@ -56,15 +58,28 @@ class CertRuleSettingsDialog(QDialog):
         )
         root.addWidget(self._editor, stretch=1)
 
-        extras = QHBoxLayout()
+        extras = QVBoxLayout()
+        docx_row = QHBoxLayout()
         self._include_docx = QCheckBox("同时检查 Word 文档（正文、表格和插入的图片）", self)
         self._include_docx.setToolTip(
             "勾选后，.docx / .docm 按整份判定：正文、缴费月份表格和插入的图片"
             "合并成一条结论。确定后记住这个选项。"
         )
         self._include_docx.setChecked(read_cert_scan_include_docx_images())
-        extras.addWidget(self._include_docx)
-        extras.addStretch()
+        docx_row.addWidget(self._include_docx)
+        docx_row.addStretch()
+        extras.addLayout(docx_row)
+
+        fit_row = QHBoxLayout()
+        self._fit_columns = QCheckBox("输出 Excel 列宽按内容适应", self)
+        self._fit_columns.setToolTip(
+            "勾选后，检查证件有效期生成的 Excel 按单元格内容调整列宽，"
+            "较长的缴费月份不会被固定列宽截断。取消后使用固定列宽。默认勾选。"
+        )
+        self._fit_columns.setChecked(read_cert_scan_excel_autofit())
+        fit_row.addWidget(self._fit_columns)
+        fit_row.addStretch()
+        extras.addLayout(fit_row)
         root.addLayout(extras)
 
         buttons = QDialogButtonBox(
@@ -121,6 +136,7 @@ class CertRuleSettingsDialog(QDialog):
             QMessageBox.warning(self, "保存失败", str(exc))
             return
         write_cert_scan_include_docx_images(self._include_docx.isChecked())
+        write_cert_scan_excel_autofit(self._fit_columns.isChecked())
         self.accept()
 
 

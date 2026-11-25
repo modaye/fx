@@ -546,6 +546,12 @@ QDialog {
     background-color: #FFFFFF;
 }
 
+/* WinLayout：确定在左，取消在右。 */
+QDialogButtonBox,
+QMessageBox {
+    button-layout: 0;
+}
+
 QDialogButtonBox QPushButton {
     min-width: 80px;
 }

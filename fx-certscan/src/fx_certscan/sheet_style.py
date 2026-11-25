@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
@@ -25,13 +26,25 @@ __all__ = [
     "STATUS_STYLES",
     "TABLE_BORDER",
     "TEXT_COLOR",
+    "apply_fitted_widths",
     "display_path",
+    "fitted_column_width",
     "format_date_cell",
     "status_style",
     "write_header_row",
     "write_status_cell",
     "write_text_cell",
 ]
+
+
+_FIT_MIN_WIDTH = 8
+"""列宽下限。再窄的话，两个字的表头会被挤成省略号。"""
+
+_FIT_MAX_WIDTH = 120
+"""列宽上限。OCR 摘要可以很长，不设上限会把整张表撑到无法浏览。"""
+
+_FIT_PADDING = 2
+"""在最长文字之外再留出的字符数，避免文字贴着单元格右边框。"""
 
 
 HEADER_FILL = PatternFill("solid", fgColor="1976D2")
@@ -83,6 +96,46 @@ def display_path(path: Any) -> str:
     这里只做分隔符替换，不做 ``resolve()``，避免把虚拟路径变成磁盘绝对路径。
     """
     return str(path).replace("\\\\", "/").replace("\\", "/")
+
+
+def fitted_column_width(values: Iterable[object]) -> float:
+    """
+    按一列里已经写好的文字估算 Excel 列宽。
+
+    中文和全角字符按 2 计，英文和数字按 1 计，多行只看最长的那一行，
+    再留两个字符的边距。结果夹在 8 和 120 之间。
+    """
+    longest = 0.0
+    for value in values:
+        longest = max(longest, _text_display_units(value))
+    width = longest + _FIT_PADDING
+    if width < _FIT_MIN_WIDTH:
+        return float(_FIT_MIN_WIDTH)
+    if width > _FIT_MAX_WIDTH:
+        return float(_FIT_MAX_WIDTH)
+    return float(width)
+
+
+def apply_fitted_widths(sheet: Worksheet, *, column_count: int, last_row: int) -> None:
+    """按已写入的单元格（含表头）重设每一列的宽度。"""
+    bottom = max(1, last_row)
+    for column in range(1, column_count + 1):
+        values = [sheet.cell(row=row, column=column).value for row in range(1, bottom + 1)]
+        sheet.column_dimensions[get_column_letter(column)].width = fitted_column_width(values)
+
+
+def _text_display_units(value: object) -> float:
+    """一个单元格在 Excel 里大约占多少个字符宽。空值记 0。"""
+    if value is None:
+        return 0.0
+    longest = 0.0
+    for line in str(value).splitlines() or [""]:
+        units = 0.0
+        for char in line:
+            units += 2.0 if ord(char) > 127 else 1.0
+        if units > longest:
+            longest = units
+    return longest
 
 
 def write_header_row(

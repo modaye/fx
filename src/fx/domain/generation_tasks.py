@@ -38,6 +38,13 @@ class BatchGenerationTaskRecord:
     """首个成功生成文件的 VFS 节点 id；供摘要等场景使用。"""
     output_display_path: str = ""
     """相对工作区的展示路径（``名称 / 子文件夹 / 文件``）；无输出时为 ``—``。"""
+    output_local_paths: list[str] | None = None
+    """
+    本机结果文件的绝对路径。
+
+    导航面板的证件检查和信息提取不进工作区目录树，任务中心靠这份路径在资源管理器里选中。
+    工作区任务保持 ``None``。
+    """
     task_kind: str = "batch_generate"
     """
     ``batch_generate``：数据表批量生成 Word；

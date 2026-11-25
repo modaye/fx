@@ -18,6 +18,7 @@ class ReferenceLiveTable:
 
     def __init__(self) -> None:
         self._columns: dict[tuple[str, str, str], tuple[str, ...]] = {}
+        self._published: set[tuple[str, str]] = set()
 
     def publish_frame(self, node_id: str, sheet_name: str, frame: Any) -> None:
         """用当前内存中的整张表替换该工作表已发布的列。"""
@@ -29,6 +30,7 @@ class ReferenceLiveTable:
         stale = [key for key in self._columns if key[0] == node_id and key[1] == sheet]
         for key in stale:
             del self._columns[key]
+        self._published.add((node_id, sheet))
         for column in frame.columns:
             name = str(column).strip()
             if not name:
@@ -57,14 +59,31 @@ class ReferenceLiveTable:
             return hits[0]
         return None
 
+    def sheet_column_names(self, node_id: str, sheet_name: str) -> tuple[str, ...] | None:
+        """
+        已发布工作表的列名，顺序与表格页当前表头一致。
+
+        该工作表还没发布时返回 ``None``，调用方再去读已保存文件。
+        """
+        sheet = sheet_name.strip()
+        if not node_id or not sheet or (node_id, sheet) not in self._published:
+            return None
+        return tuple(
+            name
+            for (node, published_sheet, name) in self._columns
+            if node == node_id and published_sheet == sheet
+        )
+
     def clear_node(self, node_id: str) -> None:
         """表格页关闭或仍在截断加载时，去掉该文件的内存快照。"""
         for key in [key for key in self._columns if key[0] == node_id]:
             del self._columns[key]
+        self._published = {key for key in self._published if key[0] != node_id}
 
     def clear(self) -> None:
         """测试隔离用。"""
         self._columns.clear()
+        self._published.clear()
 
 
 def cell_text(value: object) -> str:

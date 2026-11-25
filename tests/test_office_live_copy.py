@@ -10,9 +10,11 @@ import pytest
 
 from fx.services.office_live_copy import (
     is_file_locked,
+    is_open_in_external_app,
     load_external_edit_bytes,
     office_snapshot_is_complete,
     read_locked_office_document,
+    snapshot_running_office_path_keys,
 )
 
 
@@ -95,3 +97,58 @@ def test_sharing_violation_counts_as_locked() -> None:
     assert is_file_locked(PermissionError(13, "denied"))
     assert is_file_locked(OSError(13, "sharing", None, 32))
     assert not is_file_locked(FileNotFoundError(2, "missing"))
+
+
+class _NamedDocument:
+    """只提供 ``FullName``，用来模拟已经打开的工作簿。"""
+
+    def __init__(self, full_name: str) -> None:
+        self.FullName = full_name
+
+
+def test_other_open_workbook_does_not_mark_this_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Excel 里开着别的工作簿时，不能把已经关掉的文件也算成未关闭。"""
+    target = tmp_path / "fx_xlsx_open_closed.xlsx"
+    other = tmp_path / "fx_xlsx_open_live.xlsx"
+    target.write_bytes(b"closed")
+    other.write_bytes(b"live")
+
+    monkeypatch.setattr(
+        "fx.services.office_live_copy._documents_from_running_object_table",
+        lambda path: [],
+    )
+    monkeypatch.setattr(
+        "fx.services.office_live_copy._documents_from_active_app",
+        lambda prog_id, collection_name: [_NamedDocument(str(other.resolve()))],
+    )
+
+    assert is_open_in_external_app(target, settle_retries=0) is False
+    assert is_open_in_external_app(other, settle_retries=0) is True
+
+
+def test_snapshot_keeps_only_the_open_workbook_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一次枚举只收录真正打开的路径，未保存的 ``Book1`` 不能当成某个文件。"""
+    open_book = tmp_path / "fx_xlsx_open_live.xlsx"
+    closed_book = tmp_path / "fx_xlsx_open_idle.xlsx"
+    open_book.write_bytes(b"live")
+    closed_book.write_bytes(b"idle")
+
+    monkeypatch.setattr("fx.services.office_live_copy._rot_file_display_names", lambda: ["Book1"])
+    monkeypatch.setattr(
+        "fx.services.office_live_copy._documents_from_active_app",
+        lambda prog_id, collection_name: [_NamedDocument(str(open_book.resolve()))],
+    )
+
+    keys = snapshot_running_office_path_keys()
+    assert is_open_in_external_app(open_book, settle_retries=0, running_keys=keys) is True
+    assert is_open_in_external_app(closed_book, settle_retries=0, running_keys=keys) is False
+
+
+def test_missing_file_is_not_reported_as_open(tmp_path: Path) -> None:
+    """文件已经不在了，独占打开失败不能被当成「仍在 Excel 中打开」。"""
+    missing = tmp_path / "fx_xlsx_open_missing.xlsx"
+    assert is_open_in_external_app(missing, settle_retries=0, running_keys=set()) is False

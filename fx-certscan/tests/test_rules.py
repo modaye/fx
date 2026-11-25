@@ -91,6 +91,7 @@ def test_scenario_2_permanent_by_rule() -> None:
 
     assert verdict.status is CertStatus.PERMANENT
     assert "工程师" in verdict.rule_name
+    assert verdict.configured_period == "长期"
     # 永久有效不给出到期日，避免误导
     assert verdict.expires_on is None
 
@@ -164,6 +165,7 @@ def test_scenario_3_offset_from_issue_expired() -> None:
 
     assert verdict.status is CertStatus.EXPIRED
     assert verdict.expires_on == date(2025, 5, 1)
+    assert verdict.configured_period == "5年"
     assert "质量检查员" in verdict.rule_name
 
 
@@ -196,6 +198,42 @@ def test_offset_years_handles_leap_day() -> None:
     )
 
     assert verdict.expires_on == date(2025, 2, 28)
+
+
+def test_configured_period_uses_rule_offset_not_printed_text() -> None:
+    """信息表的「有效期限」跟规则配置走：3 年 10 天，而不是证面上的 5 年。"""
+    custom = rule_set_of(
+        ValidityRule(
+            name="质检三年",
+            match_substring="质量检查员",
+            strategy=Strategy.OFFSET_FROM_ISSUE,
+            offset_years=3,
+            offset_days=10,
+        )
+    )
+    verdict = evaluate(
+        lines("质量检查员证书", "发证日期：2024年01月01日", "有效期限 5年"),
+        custom,
+        today=TODAY,
+    )
+
+    assert verdict.configured_period == "3年10天"
+    assert verdict.expires_on == date(2027, 1, 11)
+
+
+def test_configured_period_survives_missing_issue_date() -> None:
+    """没有发证日时到期日走兜底，配置的年限仍然要带出来。"""
+    custom = rule_set_of(
+        ValidityRule(
+            name="质检三年",
+            match_substring="质量检查员",
+            strategy=Strategy.OFFSET_FROM_ISSUE,
+            offset_years=3,
+        )
+    )
+    verdict = evaluate(lines("质量检查员证书", "没有日期"), custom, today=TODAY)
+
+    assert verdict.configured_period == "3年"
 
 
 # --------------------------------------------------------------------------- #

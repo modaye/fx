@@ -41,6 +41,32 @@ class TestFolderBrowseModelDecorationRefresh:
         assert icon_after.cacheKey() != icon_before.cacheKey()
 
 
+def test_folder_banner_stylesheet_parses(vfs, qapp) -> None:
+    """引用目录提示条的样式必须能被 Qt 解析，不能多一个花括号。"""
+    from PySide6.QtCore import qInstallMessageHandler
+
+    warnings: list[str] = []
+
+    def _capture(_mode, _context, message: str) -> None:  # noqa: ANN001
+        if "stylesheet" in message:
+            warnings.append(message)
+
+    previous = qInstallMessageHandler(_capture)
+    try:
+        tab = FolderBrowseTab(
+            ROOT_NODE_ID,
+            vfs,
+            build_default_file_icon_registry(),
+            _StubBrowseHost(),
+        )
+        tab.show()
+        qapp.processEvents()
+    finally:
+        qInstallMessageHandler(previous)
+    assert tab._banner.styleSheet().count("{") == tab._banner.styleSheet().count("}")
+    assert warnings == []
+
+
 def test_go_up_moves_to_parent_when_current_folder_is_visible(vfs, qapp) -> None:
     """非调试模式下，当前目录可见时「上一级」应进入父目录，而不是停在原地。"""
     line = vfs.create_folder(ROOT_NODE_ID, "输电线路")

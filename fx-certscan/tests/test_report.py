@@ -187,6 +187,34 @@ def test_write_report_truncates_long_ocr_text(tmp_path: Path) -> None:
     workbook.close()
 
 
+def test_report_cells_are_centered(tmp_path: Path) -> None:
+    """有效期扫描和按文件汇总的每个单元格都居中。"""
+    summary = ScanSummary(
+        results=[
+            make_result(
+                "过期.png",
+                CertStatus.EXPIRED,
+                expires_on=date(2025, 1, 1),
+                days_left=-10,
+            )
+        ]
+    )
+    summary.results[0].doc_name = "证件.docx"
+    summary.results[0].image_index = 1
+    summary.results[0].image_total = 2
+    out = tmp_path / "centered.xlsx"
+    write_report(summary, out)
+
+    workbook = load_workbook(out)
+    for name in ("有效期扫描", "按文件汇总"):
+        sheet = workbook[name]
+        for row in sheet.iter_rows(min_row=1, max_row=sheet.max_row, max_col=sheet.max_column):
+            for cell in row:
+                assert cell.alignment.horizontal == "center", name
+                assert cell.alignment.vertical == "center", name
+    workbook.close()
+
+
 def test_report_path_column_uses_full_workspace_path(tmp_path: Path) -> None:
     """
     路径列必须写入完整工作区路径，而不是仅文件名。
@@ -354,3 +382,22 @@ def test_detail_sheet_does_not_repeat_scope_summary(tmp_path: Path) -> None:
 
     assert "Word 内嵌图片" not in joined
     assert "已跳过重复图片" not in joined
+
+
+def test_fit_columns_widens_long_reason_and_can_be_turned_off(tmp_path: Path) -> None:
+    """判定依据很长时，列宽按内容拉开；关掉后回到固定列宽。"""
+    long_reason = "命中规则" * 40
+    summary = ScanSummary(results=[make_result("a.png", CertStatus.VALID, reason=long_reason)])
+    fitted = tmp_path / "fitted.xlsx"
+    fixed = tmp_path / "fixed.xlsx"
+    write_report(summary, fitted, fit_columns=True)
+    write_report(summary, fixed, fit_columns=False)
+
+    fitted_book = load_workbook(fitted)
+    fixed_book = load_workbook(fixed)
+    fitted_width = fitted_book.active.column_dimensions["J"].width
+    fixed_width = fixed_book.active.column_dimensions["J"].width
+    assert fitted_width > fixed_width
+    assert fixed_width == 56
+    fitted_book.close()
+    fixed_book.close()

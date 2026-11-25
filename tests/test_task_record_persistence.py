@@ -74,6 +74,28 @@ def test_completed_task_survives_restart(repository: TaskRecordRepository) -> No
     assert "成功 2" in rec.summary
     assert rec.row_details == [(0, "成功", "A.docx"), (1, "成功", "B.docx"), (2, "跳过", "已存在")]
     assert rec.row_detail_output_node_ids == ["n1", "n2", None]
+    assert rec.output_local_paths is None
+
+
+def test_local_output_paths_survive_restart(repository: TaskRecordRepository) -> None:
+    """本机结果路径要随任务记录一起留下，下次打开还能选中。"""
+    from fx.services.cert_scan_result import CertScanTaskResult
+
+    center = GenerationTaskCenter(repository=repository)
+    center.on_task_started("local", "证件有效期扫描", "证件", 1)
+    center.on_task_finished(
+        "local",
+        CertScanTaskResult(
+            report_display_path=r"D:\证件扫描结果\有效期.xlsx",
+            report_local_path=Path(r"D:\证件扫描结果\有效期.xlsx"),
+        ),
+    )
+
+    restored = GenerationTaskCenter(repository=repository).get_record("local")
+
+    assert restored is not None
+    assert restored.output_local_paths == [r"D:\证件扫描结果\有效期.xlsx"]
+    assert restored.task_kind == "cert_scan"
 
 
 def test_restart_turns_stale_running_into_failed(repository: TaskRecordRepository) -> None:

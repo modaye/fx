@@ -1,4 +1,4 @@
-"""创建引用目录：列、源文件夹和名称按表格自动填好，只在需要时改。"""
+"""创建引用目录：列出列名和源文件夹，由用户选定，不预先扫描全部匹配。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -28,9 +29,10 @@ from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 
 
 class ReferenceDirectoryDialog(QDialog):
-    """确认自动选出的列和源文件夹；名称跟着列走，除非用户自己改过。
+    """让用户选择匹配列和源文件夹；名称除非被改过，否则保持「本次人员」。
 
-    先立刻弹出窗体并显示「正在分析」，再在下一拍算匹配，避免右键后长时间无反馈。
+    先立刻弹出窗体，再读取当前表的表头。其它工作表等用户切换时再读。
+    不把每一列拿去和全部文件夹比对，避免大表卡住。用户点「校验」时才核对该列。
     """
 
     def __init__(
@@ -56,12 +58,13 @@ class ReferenceDirectoryDialog(QDialog):
             directory_name="本次人员",
             place_parent_id=ROOT_NODE_ID,
         )
+        self._table_bytes = b""
         self._name_edited = False
         self._source_touched = False
         self._applying = False
         self._plan_started = False
         self.setWindowTitle("创建引用目录")
-        self.resize(480, 240)
+        self.resize(520, 280)
         self._build()
         self._set_planning_ui()
 
@@ -98,7 +101,8 @@ class ReferenceDirectoryDialog(QDialog):
     def _build(self) -> None:
         root = QVBoxLayout(self)
         hint = QLabel(
-            "引用目录会建在工作空间顶层，默认名称是「本次人员」。列和源文件夹已按这张表选好。",
+            "请选择用来匹配的列和源文件夹。不确定时点「校验」，只核对该列和当前文件夹。"
+            "引用目录会建在工作空间顶层，默认名称是「本次人员」。",
             self,
         )
         hint.setWordWrap(True)
@@ -133,14 +137,21 @@ class ReferenceDirectoryDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         self._ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        check = buttons.addButton("校验", QDialogButtonBox.ButtonRole.ActionRole)
+        if not isinstance(check, QPushButton):
+            raise TypeError("校验按钮创建失败")
+        check.setToolTip("只核对该列和当前源文件夹，看看选得对不对。")
+        check.clicked.connect(self._on_check)
+        self._check = check
         root.addWidget(buttons)
 
     def _set_planning_ui(self) -> None:
-        self._preview.setText("正在分析匹配，请稍候…")
+        self._preview.setText("正在读取列名，请稍候…")
         self._name.setEnabled(False)
         self._sheet.setEnabled(False)
         self._column.setEnabled(False)
         self._source.setEnabled(False)
+        self._check.setEnabled(False)
         if self._ok is not None:
             self._ok.setEnabled(False)
 
@@ -155,6 +166,7 @@ class ReferenceDirectoryDialog(QDialog):
         QApplication.processEvents()
         try:
             data = self._vfs.read_file_bytes(self._table.id)
+            self._table_bytes = data
             plan = self._directories.plan_for(
                 self._table,
                 data,
@@ -187,6 +199,21 @@ class ReferenceDirectoryDialog(QDialog):
         self._sync_preview()
         self._refresh_accept()
 
+    def _on_check(self) -> None:
+        """只核对该列和当前源文件夹，把命中和未命中写到说明里。"""
+        if not self._current_column() or self._source.count() == 0:
+            return
+        self._check.setEnabled(False)
+        QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+        try:
+            message = self._directories.check_binding(self.spec())
+        except Exception as exc:  # noqa: BLE001
+            message = f"校验失败：{exc}"
+        finally:
+            QApplication.restoreOverrideCursor()
+            self._refresh_accept()
+        self._preview.setText(message)
+
     def _on_name_edited(self, _text: str) -> None:
         if not self._applying:
             self._name_edited = True
@@ -195,6 +222,7 @@ class ReferenceDirectoryDialog(QDialog):
     def _on_sheet_changed(self, _index: int) -> None:
         if self._applying:
             return
+        self._ensure_current_sheet_columns()
         sheet = self._plan.sheet(self._current_sheet())
         self._applying = True
         self._refill_columns(sheet.recommended_column if sheet is not None else "")
@@ -209,6 +237,24 @@ class ReferenceDirectoryDialog(QDialog):
         self._sync_visibility()
         self._sync_preview()
         self._refresh_accept()
+
+    def _ensure_current_sheet_columns(self) -> None:
+        """当前表还没有列名时再读表头，避免打开对话框时读完每一张表。"""
+        name = self._current_sheet()
+        current = next((item for item in self._plan.sheets if item.name == name), None)
+        if current is None or current.columns or not self._table_bytes:
+            return
+        QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+        try:
+            loaded = self._directories.sheet_option(self._table, self._table_bytes, name)
+        except Exception as exc:  # noqa: BLE001
+            self._preview.setText(f"读取列名失败：{exc}")
+            loaded = None
+        finally:
+            QApplication.restoreOverrideCursor()
+        if loaded is None:
+            return
+        self._plan = self._plan.with_sheet(loaded)
 
     def _on_column_changed(self, _index: int) -> None:
         if self._applying:
@@ -260,27 +306,23 @@ class ReferenceDirectoryDialog(QDialog):
 
     def _sync_visibility(self) -> None:
         self._form.setRowVisible(self._sheet, self._sheet.count() > 1)
-        self._form.setRowVisible(self._column, self._column.count() > 1)
+        self._form.setRowVisible(self._column, self._column.count() > 0)
         self._form.setRowVisible(self._source, self._source.count() > 1)
 
     def _sync_preview(self) -> None:
         folder = self._current_folder()
-        column = self._current_column() or "（没有可用的列）"
-        if folder is None:
+        column = self._current_column()
+        if folder is None or not column:
             self._preview.setText("这张表没有可用的列。")
             return
-        if folder.match_count == 0:
-            self._preview.setText(
-                f"用「{column}」在「{folder.label}」里还没有同名项。"
-                "创建后，表格或文件夹里一出现对应名字就会显示出来。"
-            )
-            return
-        shown = "、".join(folder.sample_names)
-        suffix = "" if folder.match_count <= len(folder.sample_names) else f" 等 {folder.match_count} 项"
-        self._preview.setText(f"用「{column}」在「{folder.label}」中匹配到 {folder.match_count} 项：{shown}{suffix}。")
+        self._preview.setText(
+            f"将用「{column}」在「{folder.label}」中按名称匹配。"
+            "创建后，表格或文件夹里出现对应名字就会显示出来。"
+        )
 
     def _refresh_accept(self) -> None:
         ready = bool(self._name.text().strip()) and bool(self._current_column()) and self._source.count() > 0
+        self._check.setEnabled(ready)
         if self._ok is not None:
             self._ok.setEnabled(ready)
 

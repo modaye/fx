@@ -11,6 +11,7 @@ from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import (
     TARGET_KIND_FILE,
     ReferenceDirSpec,
+    explain_child_matches,
     match_child_nodes,
     projection_parent_id,
     suggested_directory_name,
@@ -49,6 +50,42 @@ def test_match_prefers_exact_name_then_stem_and_skips_duplicates() -> None:
     ]
     matched = match_child_nodes(["甲", "", "乙", "甲", "没有"], children)
     assert [node.id for node in matched] == ["1", "2"]
+
+
+def test_explain_lists_hits_and_unique_misses() -> None:
+    children = [_node("1", "甲.txt"), _node("2", "乙")]
+    explained = explain_child_matches(["甲", "", "没有", "没有", "乙"], children)
+    assert [node.id for node in explained.matched] == ["1", "2"]
+    assert explained.missing == ("没有",)
+    assert explained.nonempty_count == 4
+    text = explained.summary(column="姓名", folder_label="人员")
+    assert "校验：" in text
+    assert "甲.txt" in text
+    assert "未匹配：没有" in text
+    none = explain_child_matches(["1", "2"], children)
+    assert "校验未通过" in none.summary(column="编号", folder_label="人员")
+    long = explain_child_matches([str(i) for i in range(9)], children)
+    assert "等 9 个" in long.summary(column="编号", folder_label="人员", sample_limit=8)
+
+
+def test_check_binding_uses_only_the_selected_column(vfs: VirtualFsService) -> None:
+    """校验只看当前列和当前文件夹，不把其它列拿去比对。"""
+    source = vfs.create_folder(ROOT_NODE_ID, "人员")
+    vfs.create_file(source.id, "甲.txt", b"a")
+    table = vfs.create_file(ROOT_NODE_ID, "名单.csv", "编号,姓名\n1,甲\n2,没有\n".encode())
+    service = ReferenceDirectoryService(vfs)
+    hit = service.check_binding(
+        ReferenceDirSpec(table_node_id=table.id, column="姓名", source_folder_id=source.id, sheet_name="名单")
+    )
+    miss = service.check_binding(
+        ReferenceDirSpec(table_node_id=table.id, column="编号", source_folder_id=source.id, sheet_name="名单")
+    )
+    assert "甲.txt" in hit
+    assert "没有" in hit
+    assert "校验未通过" in miss
+    assert service.check_binding(
+        ReferenceDirSpec(table_node_id=table.id, column="姓名", source_folder_id="missing", sheet_name="名单")
+    ) == "校验失败：源文件夹不存在。"
 
 
 def test_match_can_limit_kind() -> None:
@@ -114,7 +151,8 @@ def test_reference_directory_follows_saved_table_and_refuses_writes(vfs: Virtual
         assert "引用目录" in str(exc)
 
 
-def test_plan_picks_the_column_and_nearby_folder_with_more_hits(vfs: VirtualFsService) -> None:
+def test_plan_lists_columns_without_scanning_every_folder(vfs: VirtualFsService) -> None:
+    """列名交给用户选。默认偏向姓名类表头，源文件夹用离表最近的目录，不预先数命中。"""
     parent = vfs.create_folder(ROOT_NODE_ID, "项目")
     source = vfs.create_folder(parent.id, "人员")
     far = vfs.create_folder(ROOT_NODE_ID, "别处")
@@ -128,14 +166,16 @@ def test_plan_picks_the_column_and_nearby_folder_with_more_hits(vfs: VirtualFsSe
         place_parent_id=parent.id,
     )
     assert plan.column == "姓名"
-    assert plan.source_folder_id == source.id
+    assert [item.name for item in plan.sheet("名单").columns] == ["编号", "姓名"]
+    assert plan.source_folder_id == parent.id
     assert plan.directory_name == "本次人员"
     assert plan.place_parent_id == ROOT_NODE_ID
     column = plan.column_option("名单", "姓名")
     assert column is not None
     assert column.best_folder is not None
-    assert column.best_folder.match_count == 2
-    assert column.best_folder.sample_names == ("甲.txt", "乙.txt")
+    assert column.best_folder.folder_id == parent.id
+    assert column.best_folder.match_count == 0
+    assert {item.folder_id for item in column.folders} >= {parent.id, source.id, far.id}
 
 
 def test_plan_prefers_the_table_folder_when_hit_counts_tie(vfs: VirtualFsService) -> None:
@@ -174,7 +214,7 @@ def test_slash_in_column_name_still_creates_the_directory(vfs: VirtualFsService)
         ReferenceDirSpec(
             table_node_id=table.id,
             column=plan.column,
-            source_folder_id=plan.source_folder_id,
+            source_folder_id=source.id,
             sheet_name=plan.sheet_name,
         ),
     )
@@ -251,9 +291,69 @@ def test_dialog_opens_with_the_suggested_binding(qapp, vfs: VirtualFsService) ->
     assert dialog.directory_name() == "本次人员"
     assert dialog.place_parent_id() == ROOT_NODE_ID
     assert spec.column == "姓名"
-    assert spec.source_folder_id == source.id
+    assert spec.source_folder_id == parent.id
     assert spec.target_kind == "any"
     assert not dialog._form.isRowVisible(dialog._sheet)
+    assert dialog._form.isRowVisible(dialog._column)
+    assert dialog._column.findData("姓名") >= 0
+    assert dialog._column.findData("编号") >= 0
+
+
+def test_dialog_check_button_reports_the_current_column(qapp, vfs: VirtualFsService) -> None:
+    """点校验只核对该列；换列后再点，结果跟着变。"""
+    from fx.ui.dialogs.reference_directory_dialog import ReferenceDirectoryDialog
+
+    parent = vfs.create_folder(ROOT_NODE_ID, "项目")
+    vfs.create_file(parent.id, "甲.txt", b"a")
+    vfs.create_file(parent.id, "乙.txt", b"b")
+    table = vfs.create_file(parent.id, "名单.csv", "编号,姓名\n1,甲\n2,没有\n".encode())
+    dialog = ReferenceDirectoryDialog(vfs, table, default_parent_id=parent.id)
+    dialog.ensure_planned_for_tests()
+    assert dialog._check.isEnabled()
+    assert dialog.spec().column == "姓名"
+    dialog._check.click()
+    checked = dialog._preview.text()
+    assert "甲.txt" in checked
+    assert "未匹配：没有" in checked
+    assert "校验未通过" not in checked
+    dialog._column.setCurrentIndex(dialog._column.findData("编号"))
+    dialog._check.click()
+    missed = dialog._preview.text()
+    assert "校验未通过" in missed
+    assert "编号" in missed
+
+
+def test_dialog_reads_another_sheet_only_after_switching(qapp, vfs: VirtualFsService) -> None:
+    """打开时只读当前表；切到另一张表才读那张表的列。"""
+    import io
+
+    import openpyxl
+
+    from fx.ui.dialogs.reference_directory_dialog import ReferenceDirectoryDialog
+
+    book = openpyxl.Workbook()
+    first = book.active
+    assert first is not None
+    first.title = "名册"
+    first["A1"] = "姓名"
+    spare = book.create_sheet("备用")
+    spare["A1"] = "工号"
+    spare["B1"] = "备注"
+    buf = io.BytesIO()
+    book.save(buf)
+    parent = vfs.create_folder(ROOT_NODE_ID, "项目")
+    table = vfs.create_file(parent.id, "名单.xlsx", buf.getvalue())
+    dialog = ReferenceDirectoryDialog(vfs, table, default_parent_id=parent.id)
+    dialog.ensure_planned_for_tests()
+    assert dialog.spec().sheet_name == "名册"
+    assert dialog._column.findData("姓名") >= 0
+    unloaded = next(item for item in dialog._plan.sheets if item.name == "备用")
+    assert unloaded.columns == ()
+    dialog._sheet.setCurrentIndex(dialog._sheet.findData("备用"))
+    assert dialog.spec().sheet_name == "备用"
+    assert dialog._column.findData("工号") >= 0
+    assert dialog._column.findData("备注") >= 0
+    assert dialog._column.findData("姓名") < 0
 
 
 def test_plan_prefers_requested_sheet_over_higher_hit_count(vfs: VirtualFsService) -> None:
@@ -292,17 +392,23 @@ def test_plan_prefers_requested_sheet_over_higher_hit_count(vfs: VirtualFsServic
     column = preferred.column_option("本次人员", "姓名身份证")
     assert column is not None
     assert column.best_folder is not None
-    assert column.best_folder.match_count == 1
+    assert column.best_folder.match_count == 0
+    untouched = preferred.sheet("yj")
+    assert untouched is not None
+    assert untouched.columns == ()
+    loaded = service.sheet_option(table, vfs.read_file_bytes(table.id), "yj")
+    assert loaded is not None
+    assert loaded.recommended_column == "姓名身份证"
+    merged = preferred.with_sheet(loaded)
+    assert merged.sheet_name == "本次人员"
+    assert merged.column_option("yj", "姓名身份证") is not None
 
 
-def test_plan_uses_live_table_snapshot_for_match_counts(vfs: VirtualFsService) -> None:
-    """打开中的表格删到只剩一行时，规划预览应跟着变，而不是沿用磁盘旧数据。"""
-    source = vfs.create_folder(ROOT_NODE_ID, "人员")
-    vfs.create_file(source.id, "甲.txt", b"a")
-    vfs.create_file(source.id, "乙.txt", b"b")
+def test_plan_uses_live_table_snapshot_for_column_names(vfs: VirtualFsService) -> None:
+    """打开中的表格改了表头时，可选列跟着内存快照，而不是沿用磁盘旧表头。"""
     table = vfs.create_file(ROOT_NODE_ID, "名单.csv", "姓名\n甲\n乙\n".encode("utf-8-sig"))
     live_tables().clear()
-    live_tables().publish_frame(table.id, "名单", pd.DataFrame({"姓名": ["甲"]}))
+    live_tables().publish_frame(table.id, "名单", pd.DataFrame({"现用名": ["甲"]}))
     try:
         plan = ReferenceDirectoryService(vfs).plan_for(
             table,
@@ -310,10 +416,8 @@ def test_plan_uses_live_table_snapshot_for_match_counts(vfs: VirtualFsService) -
             place_parent_id=ROOT_NODE_ID,
             preferred_sheet_name="名单",
         )
-        column = plan.column_option("名单", "姓名")
-        assert column is not None
-        assert column.best_folder is not None
-        assert column.best_folder.match_count == 1
+        assert [item.name for item in plan.sheet("名单").columns] == ["现用名"]
+        assert plan.column == "现用名"
     finally:
         live_tables().clear()
 

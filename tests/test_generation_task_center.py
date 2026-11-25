@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from PySide6.QtCore import QObject
@@ -101,3 +102,74 @@ def test_on_task_finished_without_vfs_falls_back_to_node_id(vfs: VirtualFsServic
     rec = c.get_record("tid-novfs")
     assert rec is not None
     assert rec.output_display_path == f.id
+
+
+def test_local_cert_results_can_be_selected_from_the_task_center() -> None:
+    """导航面板写到本机的报告和信息表，要记在任务上，方便之后在资源管理器里选中。"""
+    from fx.services.cert_info_extract_result import CertInfoExtractResult, CertInfoFile
+    from fx.services.cert_scan_result import CertScanTaskResult
+    from fx.ui.local_output_reveal import primary_local_reveal_path
+
+    center = GenerationTaskCenter()
+    center.on_task_started("scan", "证件有效期扫描", "证件", 1)
+    center.on_task_finished(
+        "scan",
+        CertScanTaskResult(
+            total=1,
+            processed=1,
+            expired_count=1,
+            report_display_path=r"D:\证件扫描结果\有效期.xlsx",
+            report_local_path=Path(r"D:\证件扫描结果\有效期.xlsx"),
+        ),
+    )
+    scan = center.get_record("scan")
+    assert scan is not None
+    assert scan.task_kind == "cert_scan"
+    assert scan.output_local_paths == [r"D:\证件扫描结果\有效期.xlsx"]
+    assert primary_local_reveal_path(scan.output_local_paths or []) == Path(r"D:\证件扫描结果\有效期.xlsx")
+
+    center.on_task_started("info", "提取证件信息", "证件", 2)
+    center.on_task_finished(
+        "info",
+        CertInfoExtractResult(
+            total=2,
+            processed=2,
+            extracted=2,
+            output_location=r"D:\证件扫描结果",
+            info_files=[
+                CertInfoFile("建造师证", r"D:\证件扫描结果\建造师证.xlsx", "", 2),
+                CertInfoFile("身份证", r"D:\证件扫描结果\身份证.xlsx", "", 1),
+            ],
+        ),
+    )
+    info = center.get_record("info")
+    assert info is not None
+    assert info.task_kind == "cert_info_extract"
+    assert info.output_local_paths == [
+        r"D:\证件扫描结果\建造师证.xlsx",
+        r"D:\证件扫描结果\身份证.xlsx",
+    ]
+    assert Path(info.output_display_path) == Path(r"D:\证件扫描结果")
+
+
+def test_workspace_cert_info_stays_on_the_tree_node() -> None:
+    """工作区里的信息表仍用节点 id 定位，不当成本机路径。"""
+    from fx.services.cert_info_extract_result import CertInfoExtractResult, CertInfoFile
+
+    center = GenerationTaskCenter()
+    center.on_task_started("vfs-info", "提取证件信息", "证件", 1)
+    center.on_task_finished(
+        "vfs-info",
+        CertInfoExtractResult(
+            total=1,
+            processed=1,
+            extracted=1,
+            output_location="证件扫描结果",
+            info_files=[CertInfoFile("建造师证", "建造师证.xlsx", "node-1", 1, parent_id="folder")],
+        ),
+    )
+    record = center.get_record("vfs-info")
+    assert record is not None
+    assert record.output_local_paths is None
+    assert record.output_anchor_node_id == "node-1"
+    assert record.output_display_path == "证件扫描结果"

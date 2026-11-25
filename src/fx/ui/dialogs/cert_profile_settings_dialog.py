@@ -18,6 +18,7 @@ from loguru import logger
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -42,6 +43,10 @@ from fx.ui.dialogs.cert_field_rule_editor import (
     load_cert_field_rules,
 )
 from fx.ui.dialogs.validity_rules_editor import ValidityRulesEditor
+from fx.ui.user_preferences import (
+    read_cert_extract_excel_autofit,
+    write_cert_extract_excel_autofit,
+)
 from fx_certscan.field_rules import save_field_rules
 from fx_certscan.cert_profile import (
     CertColumn,
@@ -138,6 +143,14 @@ class CertProfileSettingsDialog(QDialog):
 
         root.addLayout(self._build_buttons())
 
+        self._fit_columns = QCheckBox("输出 Excel 列宽按内容适应", self)
+        self._fit_columns.setToolTip(
+            "勾选后，提取证件信息生成的各类型 Excel 按单元格内容调整列宽。"
+            "取消后使用「证件类型与列」里设置的列宽。默认勾选。"
+        )
+        self._fit_columns.setChecked(read_cert_extract_excel_autofit())
+        root.addWidget(self._fit_columns)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             self,
@@ -159,7 +172,9 @@ class CertProfileSettingsDialog(QDialog):
             "「字段键」决定怎么清洗值（日期会转成 yyyy-mm-dd，身份证号会校验并派生"
             "性别与出生日期）。抽不到的字段在表里留空，不会填猜测值。\n"
             "标签和同义词在「字段提取规则」页修改；"
-            "信息表里的有效期状态在「有效期判定规则」页单独配置，与检查扫描互不影响。",
+            "信息表里的有效期状态在「有效期判定规则」页单独配置，与检查扫描互不影响。\n"
+            "参保证明的信息表还会写出「缴费月份」和「缺失月份」，"
+            "与检查有效期用的是同一次缴费核对。",
             self,
         )
         hint.setWordWrap(True)
@@ -601,6 +616,7 @@ class CertProfileSettingsDialog(QDialog):
         except OSError as exc:
             QMessageBox.warning(self, "保存失败", str(exc))
             return
+        write_cert_extract_excel_autofit(self._fit_columns.isChecked())
         self.accept()
 
 

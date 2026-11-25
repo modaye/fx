@@ -22,6 +22,7 @@ from pathlib import Path
 from loguru import logger
 
 from fx.domain.dtos import NodeDTO
+from fx.services.cert_export_options import cert_extract_fit_columns
 from fx.services.cert_info_extract_result import CertInfoExtractResult, CertInfoFile
 from fx.services.cert_result_folder import (
     RESULT_FOLDER_NAME,
@@ -357,12 +358,10 @@ def _row(
     material: _Material,
 ) -> InfoRow:
     """把抽取结果与判定结果打包成报表一行。"""
-    return InfoRow(
+    return InfoRow.from_verdict(
         profile_key=profile.key,
-        values=dict(fields.values),
-        status=verdict.status if verdict is not None else None,
-        expires_on=verdict.expires_on if verdict is not None else None,
-        days_left=verdict.days_left if verdict is not None else None,
+        values=fields.values,
+        verdict=verdict,
         source_path=path_text,
         source_name=material.node.name,
     )
@@ -650,7 +649,7 @@ def _write_info_files(
     result.output_location = RESULT_FOLDER_NAME
     for sheet in sheets:
         try:
-            payload = write_info_workbook(sheet)
+            payload = write_info_workbook(sheet, fit_columns=cert_extract_fit_columns())
         except Exception as exc:  # noqa: BLE001 - 报表失败不影响已抽到的结果
             logger.warning("生成证件信息表失败: {} ({})", sheet.profile.name, exc)
             result.add_detail(

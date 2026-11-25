@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.ui.dialogs.accept_reject_buttons import add_accept_reject_buttons
+
 
 class ColumnConfigDialog(QDialog):
     """
@@ -124,16 +126,12 @@ class ColumnConfigDialog(QDialog):
 
         layout.addWidget(self._table)
 
-        btns = QHBoxLayout()
-        btns.addStretch()
-        cancel = QPushButton("取消")
-        cancel.clicked.connect(self.reject)
-        btns.addWidget(cancel)
-        ok = QPushButton("确定")
-        ok.setProperty("primary", True)
-        ok.clicked.connect(self._accept)
-        btns.addWidget(ok)
-        layout.addLayout(btns)
+        add_accept_reject_buttons(
+            layout,
+            self,
+            on_accept=self._accept,
+            on_reject=self.reject,
+        )
 
         self._connect_visible_autofit_sync()
 

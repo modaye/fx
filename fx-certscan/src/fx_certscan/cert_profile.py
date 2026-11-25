@@ -325,7 +325,11 @@ def _inspector_profile() -> CertProfile:
 
 
 def _social_insurance_profile() -> CertProfile:
-    """参保证明：缴费明细型材料，列与其他证件不同。"""
+    """参保证明：缴费明细型材料，列与其他证件不同。
+
+    「缴费月份」和「缺失月份」不放在这里。它们来自有效期核对，
+    写信息表时由报表层追加，避免被当成要从证件标签上抽取的字段。
+    """
     return CertProfile(
         key="social_insurance",
         name="参保证明",

@@ -7,6 +7,7 @@ from datetime import date
 
 import pytest
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 
 from fx_certscan.cert_profile import CertColumn, CertProfile, default_profile_set
 from fx_certscan.info_report import (
@@ -20,7 +21,7 @@ from fx_certscan.info_report import (
     write_info_workbook,
 )
 from fx_certscan.sheet_style import CONTENT_ROW_HEIGHT
-from fx_certscan.types import CertStatus
+from fx_certscan.types import CertStatus, Verdict
 
 TODAY = date(2026, 11, 14)
 
@@ -285,3 +286,252 @@ class TestRowHelpers:
 
         assert headers[0] == "姓名"
         assert row_values[0] == "甲"
+
+    def test_from_verdict_copies_payment_months(self) -> None:
+        verdict = Verdict(
+            status=CertStatus.NOT_QUALIFIED,
+            covered_months="2026-09",
+            missing_months="2026-08、2026-10",
+        )
+        row = InfoRow.from_verdict(
+            profile_key="social_insurance",
+            values={"name": "王五"},
+            verdict=verdict,
+            source_path="参保证明.png",
+            source_name="参保证明.png",
+        )
+        assert row.covered_months == "2026-09"
+        assert row.missing_months == "2026-08、2026-10"
+        assert row.status is CertStatus.NOT_QUALIFIED
+        assert row.value_of("name") == "王五"
+
+
+class TestSocialInsuranceColumns:
+    def test_payment_columns_follow_remaining_days(self) -> None:
+        """参保证明在剩余天数和路径之间写出缴费月份、缺失月份。"""
+        profile = default_profile_set().by_key("social_insurance")
+        assert profile is not None
+        sheet_data = InfoSheetData(
+            profile=profile,
+            rows=[
+                InfoRow(
+                    profile_key="social_insurance",
+                    values={"name": "王五", "employer": "某公司"},
+                    covered_months="2026-08、2026-09、2026-10",
+                    missing_months="无",
+                    source_path="证件/参保证明.png",
+                )
+            ],
+        )
+
+        headers, row_values = _sheet(sheet_data)
+
+        path_at = headers.index("工作区内路径")
+        assert headers[path_at - 2 : path_at] == ["缴费月份", "缺失月份"]
+        assert row_values[headers.index("缴费月份")] == "2026-08、2026-09、2026-10"
+        assert row_values[headers.index("缺失月份")] == "无"
+        assert row_values[path_at] == "证件/参保证明.png"
+
+    def test_blank_payment_months_use_placeholder(self) -> None:
+        profile = default_profile_set().by_key("social_insurance")
+        assert profile is not None
+        headers, row_values = _sheet(
+            InfoSheetData(profile=profile, rows=[_row("social_insurance", name="甲")])
+        )
+        assert row_values[headers.index("缴费月份")] == "—"
+        assert row_values[headers.index("缺失月份")] == "—"
+
+    def test_other_types_do_not_gain_payment_columns(self) -> None:
+        profile = default_profile_set().by_key("builder")
+        assert profile is not None
+        headers, row_values = _sheet(
+            InfoSheetData(
+                profile=profile,
+                rows=[
+                    InfoRow(
+                        profile_key="builder",
+                        values={"name": "甲"},
+                        covered_months="2026-08",
+                        missing_months="2026-09",
+                    )
+                ],
+            )
+        )
+        assert "缴费月份" not in headers
+        assert "2026-08" not in row_values
+
+    def test_renamed_builtin_and_custom_name_both_qualify(self) -> None:
+        renamed = CertProfile(
+            key="social_insurance",
+            name="社保材料",
+            columns=(CertColumn("姓名", "name", 12),),
+        )
+        custom = CertProfile(
+            key="custom_pay",
+            name="参保证明",
+            columns=(CertColumn("姓名", "name", 12),),
+        )
+        for profile in (renamed, custom):
+            headers, _values = _sheet(
+                InfoSheetData(profile=profile, rows=[_row(profile.key, name="甲")])
+            )
+            assert headers[-3:-1] == ["缴费月份", "缺失月份"]
+
+
+class TestColumnFit:
+    def test_long_text_widens_and_short_text_shrinks(self) -> None:
+        profile = default_profile_set().by_key("social_insurance")
+        assert profile is not None
+        long_months = "、".join(f"2026-{month:02d}" for month in range(1, 13))
+        sheet_data = InfoSheetData(
+            profile=profile,
+            rows=[
+                InfoRow(
+                    profile_key="social_insurance",
+                    values={"name": "甲"},
+                    covered_months=long_months,
+                )
+            ],
+        )
+
+        fixed = _width(sheet_data, header="缴费月份", fit_columns=False)
+        fitted = _width(sheet_data, header="缴费月份", fit_columns=True)
+        name_fixed = _width(sheet_data, header="姓名", fit_columns=False)
+        name_fitted = _width(sheet_data, header="姓名", fit_columns=True)
+
+        assert fixed == 36
+        assert fitted > fixed
+        assert fitted <= 120
+        assert name_fixed == 12
+        assert name_fitted < name_fixed
+
+    def test_default_fits_columns(self) -> None:
+        """不传开关时按内容适应，和设置里的默认勾选一致。"""
+        profile = default_profile_set().by_key("id_card")
+        assert profile is not None
+        sheet_data = InfoSheetData(profile=profile, rows=[_row("id_card", name="甲")])
+        assert _width(sheet_data, header="姓名") < 12
+
+
+class TestConfiguredValidityColumns:
+    def test_inspector_period_follows_rule_and_expiry_is_not_duplicated(self) -> None:
+        """质检员：有效期限写配置年限，到期日期只保留类型列里的那一列。"""
+        profile = default_profile_set().by_key("inspector")
+        assert profile is not None
+        sheet_data = InfoSheetData(
+            profile=profile,
+            rows=[
+                InfoRow(
+                    profile_key="inspector",
+                    values={
+                        "name": "倩倩",
+                        "valid_period": "5年",
+                        "valid_to": "2029-10-15",
+                        "issue_date": "2024-10-15",
+                    },
+                    status=CertStatus.VALID,
+                    expires_on=date(2027, 10, 15),
+                    days_left=336,
+                    configured_period="3年",
+                    source_path="证件/质检员.png",
+                )
+            ],
+        )
+
+        headers, row_values = _sheet(sheet_data)
+
+        assert headers.count("到期日期") == 1
+        assert row_values[headers.index("有效期限")] == "3年"
+        assert row_values[headers.index("到期日期")] == "2027-10-15"
+        assert "2029-10-15" not in row_values
+
+    def test_printed_period_kept_when_rule_does_not_define_one(self) -> None:
+        """没有配置期限时，有效期限仍用证面上抽到的文字。"""
+        profile = default_profile_set().by_key("inspector")
+        assert profile is not None
+        _headers, row_values = _sheet(
+            InfoSheetData(
+                profile=profile,
+                rows=[
+                    InfoRow(
+                        profile_key="inspector",
+                        values={"valid_period": "5年", "valid_to": "2029-10-15"},
+                        expires_on=date(2029, 10, 15),
+                    )
+                ],
+            )
+        )
+        headers = [column.header for column in profile.columns]
+        assert row_values[headers.index("有效期限")] == "5年"
+
+    def test_permanent_rule_writes_long_term(self) -> None:
+        profile = default_profile_set().by_key("professional_title")
+        assert profile is not None
+        headers, row_values = _sheet(
+            InfoSheetData(
+                profile=profile,
+                rows=[
+                    InfoRow(
+                        profile_key="professional_title",
+                        values={"valid_period": "2020-2025"},
+                        status=CertStatus.PERMANENT,
+                        configured_period="长期",
+                    )
+                ],
+            )
+        )
+        assert row_values[headers.index("有效期限")] == "长期"
+
+    def test_builder_keeps_printed_end_date_beside_judged_expiry(self) -> None:
+        """建造师的终止日不是「到期日期」，附加列仍然单独给出判定到期日。"""
+        profile = default_profile_set().by_key("builder")
+        assert profile is not None
+        headers, row_values = _sheet(
+            InfoSheetData(
+                profile=profile,
+                rows=[
+                    InfoRow(
+                        profile_key="builder",
+                        values={"name": "甲", "valid_to": "2029-12-31"},
+                        expires_on=date(2028, 1, 1),
+                        source_path="证件/建造师.png",
+                    )
+                ],
+            )
+        )
+        assert headers.count("到期日期") == 1
+        assert row_values[headers.index("有效期终止日期")] == "2029-12-31"
+        assert row_values[headers.index("到期日期")] == "2028-01-01"
+
+    def test_every_cell_is_centered(self) -> None:
+        profile = default_profile_set().by_key("inspector")
+        assert profile is not None
+        sheet_data = InfoSheetData(
+            profile=profile,
+            rows=[
+                InfoRow(
+                    profile_key="inspector",
+                    values={"name": "倩倩", "employer": "某公司", "valid_period": "5年"},
+                    status=CertStatus.VALID,
+                    expires_on=date(2029, 10, 15),
+                    days_left=100,
+                    source_path="证件/质检员.png",
+                )
+            ],
+        )
+        workbook = load_workbook(io.BytesIO(write_info_workbook(sheet_data, now=TODAY)))
+        sheet = workbook.active
+        for row in sheet.iter_rows(min_row=1, max_row=sheet.max_row, max_col=sheet.max_column):
+            for cell in row:
+                assert cell.alignment.horizontal == "center"
+                assert cell.alignment.vertical == "center"
+        workbook.close()
+
+
+def _width(sheet_data: InfoSheetData, *, header: str, fit_columns: bool = True) -> float:
+    workbook = load_workbook(io.BytesIO(write_info_workbook(sheet_data, fit_columns=fit_columns)))
+    sheet = workbook.active
+    headers = [cell.value for cell in sheet[1]]
+    width = sheet.column_dimensions[get_column_letter(headers.index(header) + 1)].width
+    workbook.close()
+    return float(width)

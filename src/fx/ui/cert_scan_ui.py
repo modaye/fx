@@ -16,7 +16,11 @@ from fx.services.cert_scan_result import CertScanTaskResult
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.signals import AppSignals
-from fx.ui.user_preferences import read_cert_scan_include_docx_images
+from fx.ui.local_output_reveal import collect_local_output_paths, reveal_local_outputs
+from fx.ui.user_preferences import (
+    read_cert_result_reveal_in_explorer,
+    read_cert_scan_include_docx_images,
+)
 from fx.ui.workers.cert_scan_worker import CertScanWorker
 from fx_certscan.rules import RuleSet
 
@@ -308,6 +312,7 @@ class CertScanController(QObject):
             total=result.total,
         )
         self._signals.generation_task_finished.emit(task_id, result)
+        self._reveal_local_result(result)
         self._notify(result)
 
     def _on_failed(self, message: str) -> None:
@@ -323,6 +328,12 @@ class CertScanController(QObject):
         self._task_id = None
 
     # -- 辅助 -------------------------------------------------------------- #
+
+    def _reveal_local_result(self, result: CertScanTaskResult) -> None:
+        """导航面板写到本机的报告，完成后按设置在资源管理器中选中。"""
+        if not read_cert_result_reveal_in_explorer():
+            return
+        reveal_local_outputs(collect_local_output_paths(result))
 
     def _notify(self, result: CertScanTaskResult) -> None:
         """结果提示：无图片时说明原因，否则给出统计与报告位置。"""

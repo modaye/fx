@@ -120,6 +120,87 @@ def name_key(name: str) -> str:
     return name
 
 
+@dataclass(frozen=True, slots=True)
+class MatchExplanation:
+    """一列名称对一个文件夹直接子项的核对结果。"""
+
+    matched: tuple[NodeDTO, ...]
+    missing: tuple[str, ...]
+    nonempty_count: int
+
+    def summary(self, *, column: str, folder_label: str, sample_limit: int = 8) -> str:
+        """给创建对话框用的核对说明。只列出前几项，避免长名单撑满窗口。"""
+        column_label = column.strip() or "（未选列）"
+        folder = folder_label.strip() or "源文件夹"
+        if self.nonempty_count == 0:
+            return f"校验：列「{column_label}」里没有可匹配的名称。"
+        matched_count = len(self.matched)
+        missing_count = len(self.missing)
+        if matched_count and not missing_count:
+            head = (
+                f"校验通过：列「{column_label}」的名称都能在「{folder}」中找到，共 {matched_count} 项。"
+            )
+        elif matched_count:
+            head = (
+                f"校验：列「{column_label}」有 {self.nonempty_count} 个非空单元格，"
+                f"在「{folder}」中匹配到 {matched_count} 项，还有 {missing_count} 个名称没有对应项。"
+            )
+        else:
+            head = (
+                f"校验未通过：列「{column_label}」的 {self.nonempty_count} 个非空单元格"
+                f"在「{folder}」中都没有对应项。请换匹配列或源文件夹。"
+            )
+        lines = [head]
+        if matched_count:
+            names = _sample_text((node.name for node in self.matched), sample_limit)
+            lines.append(f"已匹配：{names}")
+        if missing_count:
+            names = _sample_text(self.missing, sample_limit)
+            lines.append(f"未匹配：{names}")
+        return "\n".join(lines)
+
+
+def explain_child_matches(
+    values: Sequence[str],
+    children: Sequence[NodeDTO],
+    target_kind: str = TARGET_KIND_ANY,
+) -> MatchExplanation:
+    """
+    按单元格顺序核对源文件夹的直接子项，并留下没对上的名称。
+
+    规则与 :func:`match_child_nodes` 相同：先完整名称，再不含扩展名的主名。
+    空单元格跳过；同一个节点只算一次；没对上的名称按第一次出现保留。
+    """
+    pool = [node for node in children if _kind_matches(node, target_kind)]
+    by_name: dict[str, NodeDTO] = {}
+    by_stem: dict[str, NodeDTO] = {}
+    for node in pool:
+        by_name.setdefault(name_key(node.name), node)
+        by_stem.setdefault(name_key(Path(node.name).stem), node)
+    seen: set[str] = set()
+    missing_seen: set[str] = set()
+    matched: list[NodeDTO] = []
+    missing: list[str] = []
+    nonempty_count = 0
+    for raw in values:
+        text = str(raw).strip()
+        if not text:
+            continue
+        nonempty_count += 1
+        key = name_key(text)
+        hit = by_name.get(key) or by_stem.get(key)
+        if hit is None:
+            if key not in missing_seen:
+                missing_seen.add(key)
+                missing.append(text)
+            continue
+        if hit.id in seen:
+            continue
+        seen.add(hit.id)
+        matched.append(hit)
+    return MatchExplanation(tuple(matched), tuple(missing), nonempty_count)
+
+
 def match_child_nodes(
     values: Sequence[str],
     children: Sequence[NodeDTO],
@@ -130,25 +211,17 @@ def match_child_nodes(
 
     先按完整名称，再按不含扩展名的主名。空单元格跳过，同一个节点只出现一次。
     """
-    pool = [node for node in children if _kind_matches(node, target_kind)]
-    by_name: dict[str, NodeDTO] = {}
-    by_stem: dict[str, NodeDTO] = {}
-    for node in pool:
-        by_name.setdefault(name_key(node.name), node)
-        by_stem.setdefault(name_key(Path(node.name).stem), node)
-    seen: set[str] = set()
-    matched: list[NodeDTO] = []
-    for raw in values:
-        text = str(raw).strip()
-        if not text:
-            continue
-        key = name_key(text)
-        hit = by_name.get(key) or by_stem.get(key)
-        if hit is None or hit.id in seen:
-            continue
-        seen.add(hit.id)
-        matched.append(hit)
-    return matched
+    return list(explain_child_matches(values, children, target_kind).matched)
+
+
+def _sample_text(names: Sequence[str], limit: int) -> str:
+    """把名称收成一行；超出 ``limit`` 时注明总数。"""
+    items = [name for name in names if name]
+    shown = items[:limit]
+    text = "、".join(shown)
+    if len(items) > limit:
+        return f"{text} 等 {len(items)} 个"
+    return text
 
 
 def projection_parent_id(
@@ -187,8 +260,10 @@ __all__ = [
     "TARGET_KIND_ANY",
     "TARGET_KIND_FILE",
     "TARGET_KIND_FOLDER",
+    "MatchExplanation",
     "ReferenceDirSpec",
     "column_name_bias",
+    "explain_child_matches",
     "is_reference_directory",
     "match_child_nodes",
     "name_key",

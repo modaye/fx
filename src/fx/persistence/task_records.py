@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from loguru import logger
+from sqlalchemy import inspect, text
 from sqlmodel import Session, select
 
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
@@ -65,6 +66,20 @@ def _loads_ids(raw: str | None) -> list[str | None] | None:
     return [None if v is None else str(v) for v in data]
 
 
+def _loads_paths(raw: str | None) -> list[str] | None:
+    """读回本机结果路径；格式不符时返回 ``None``。"""
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, list):
+        return None
+    paths = [str(item) for item in data if str(item).strip()]
+    return paths or None
+
+
 class TaskRecordRepository:
     """
     任务记录的存取门面。
@@ -84,9 +99,26 @@ class TaskRecordRepository:
         try:
             engine = self._session.get_bind()
             TaskRecordRow.__table__.create(engine, checkfirst=True)
+            self._ensure_output_local_paths_column(engine)
             self._schema_ready = True
         except Exception:  # noqa: BLE001
             logger.warning("任务记录表创建失败，任务历史将只在本次会话内可见", exc_info=True)
+
+    @staticmethod
+    def _ensure_output_local_paths_column(engine: Any) -> None:
+        """老工作空间的任务表没有本机路径列时补上一列。"""
+        try:
+            columns = {column["name"] for column in inspect(engine).get_columns("task_record")}
+        except Exception:  # noqa: BLE001
+            logger.warning("读取任务表结构失败，跳过本机路径列迁移", exc_info=True)
+            return
+        if "output_local_paths" in columns:
+            return
+        try:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE task_record ADD COLUMN output_local_paths TEXT"))
+        except Exception:  # noqa: BLE001
+            logger.warning("补充任务表本机路径列失败", exc_info=True)
 
     def load_all(self, limit: int) -> list[BatchGenerationTaskRecord]:
         """按开始时间倒序读取最多 ``limit`` 条记录；任何异常都退回空列表。"""
@@ -189,6 +221,7 @@ class TaskRecordRepository:
         row.row_detail_output_node_ids = _dumps(record.row_detail_output_node_ids)
         row.output_anchor_node_id = record.output_anchor_node_id
         row.output_display_path = record.output_display_path
+        row.output_local_paths = _dumps(record.output_local_paths)
 
     @staticmethod
     def _to_record(row: TaskRecordRow) -> BatchGenerationTaskRecord | None:
@@ -213,6 +246,7 @@ class TaskRecordRepository:
                 row_detail_output_node_ids=_loads_ids(row.row_detail_output_node_ids),
                 output_anchor_node_id=row.output_anchor_node_id,
                 output_display_path=row.output_display_path,
+                output_local_paths=_loads_paths(getattr(row, "output_local_paths", None)),
                 task_kind=row.task_kind,
             )
         except Exception:  # noqa: BLE001
