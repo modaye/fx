@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from fx.services.ovital import OVITAL_MIME_TYPES, OVITAL_SUFFIX_SET
 from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
+from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
 from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
 from fx.ui.tabs.pdf_preview_tab import PdfPreviewTab
 from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
@@ -89,11 +91,34 @@ class SpreadsheetTabProvider(SpecialTabProvider):
         return SpreadsheetTab(ctx.node_id, ctx.vfs, ctx.host)
 
 
+class OvitalMapPreviewTabProvider(SpecialTabProvider):
+    """
+    内置奥维地图预览（``.ovkml`` / ``.kml`` / ``.ovobj``）。
+
+    打开方式和 DWG 页签相同：按扩展名或 MIME 命中后创建预览页。
+    这一步只显示点、线和闭合环，不写回文件。
+    """
+
+    @property
+    def priority(self) -> int:
+        return 87
+
+    def __init__(self) -> None:
+        self._match = build_mime_extension_predicate(OVITAL_SUFFIX_SET, OVITAL_MIME_TYPES)
+
+    def applies_to(self, ctx: TabOpenContext) -> bool:
+        return self._match(ctx)
+
+    def create_tab(self, ctx: TabOpenContext) -> OvitalMapPreviewTab:
+        return OvitalMapPreviewTab(ctx.node_id, ctx.vfs, ctx.host)
+
+
 def build_default_special_tab_registry() -> SpecialTabRegistry:
-    """默认注册 PDF、Word、表格编辑预览；可继续 ``register`` 覆盖或扩展。"""
+    """默认注册 PDF、Word、奥维地图、表格编辑预览；可继续 ``register`` 覆盖或扩展。"""
     reg = SpecialTabRegistry()
     reg.register(PdfPreviewTabProvider())
     reg.register(DocxPreviewTabProvider())
+    reg.register(OvitalMapPreviewTabProvider())
     reg.register(SpreadsheetTabProvider())
     return reg
 
@@ -103,6 +128,8 @@ __all__ = [
     "DocxPreviewTabProvider",
     "FolderBrowseTab",
     "GenerationTaskCenterTab",
+    "OvitalMapPreviewTab",
+    "OvitalMapPreviewTabProvider",
     "PdfPreviewTab",
     "PdfPreviewTabProvider",
     "SpreadsheetTab",
