@@ -22,9 +22,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.services.excel.service import SpreadsheetService
 from fx.services.excel_metadata import EXCEL_VISIBLE_SHEETS_KEY, is_workbook_filename
-from fx.services.spreadsheet_service import SpreadsheetService
 from fx.services.virtual_fs import VirtualFsService
+from fx.ui.dialogs.accept_reject_buttons import add_accept_reject_buttons
 from fx.ui.user_preferences import read_file_conflict_strategy
 
 
@@ -174,21 +175,17 @@ class DataImportDialog(QDialog):
         splitter.setSizes([220, 600])
         layout.addWidget(splitter)
 
-        target_label = QLabel("保存到当前虚拟目录（与「导入文件」相同落点规则）")
+        target_label = QLabel("保存到当前目录（与「导入文件」相同落点规则）")
         target_label.setProperty("secondary", True)
         layout.addWidget(target_label)
 
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-        cancel_btn = QPushButton("取消")
-        cancel_btn.clicked.connect(self.reject)
-        btn_layout.addWidget(cancel_btn)
-
-        self._import_btn = QPushButton("导入")
-        self._import_btn.setProperty("primary", True)
-        self._import_btn.clicked.connect(self._do_import)
-        btn_layout.addWidget(self._import_btn)
-        layout.addLayout(btn_layout)
+        self._import_btn, _cancel_btn = add_accept_reject_buttons(
+            layout,
+            self,
+            on_accept=self._do_import,
+            on_reject=self.reject,
+            accept_text="导入",
+        )
 
     def _load_files(self) -> None:
         file_names = [f.name for f in self._files]

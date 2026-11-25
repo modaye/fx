@@ -10,6 +10,28 @@ wheels/
 .venv
 poppler-24.02.0/
 examples/
+# 已停用的本地 OCR 发行包，勿再入库
 PaddleOCR-json_v1.4.1_windows_x64/
 .idea/
 .fx/
+*.zip
+
+# 本地开发配置（勿提交；分发包不包含）
+.env
+/config.toml
+
+# PyInstaller / nox 构建产物
+build/pyinstaller/
+dist/
+
+# 工具与测试产生的临时文件（不入库）
+.pyscn/
+_bench_*.xlsx
+*.rar
+
+# 本地试用的 Rust 依赖/实验工程（源码可自备；勿提交构建产物）
+vendor/
+# Cargo 输出已改到 build/oar-ocr-json；这条留给旧布局
+layer/oar-ocr-json/target/
+# 发给同事前由 nox -s share 从 Cargo release 同步，不入库
+runtime/oar-ocr-json/

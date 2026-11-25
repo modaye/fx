@@ -1,0 +1,14 @@
+[package]
+name = "oar-ocr-json"
+version = "0.1.0"
+edition = "2021"
+description = "stdin/stdout JSON OCR worker powered by oar-ocr"
+publish = false
+
+[dependencies]
+# directml：Windows 上可走 GPU；运行时 auto 探测失败则回退 CPU（不强制用户装 CUDA）
+oar-ocr = { version = "0.11.0", features = ["auto-download", "directml"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }

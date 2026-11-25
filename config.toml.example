@@ -1,0 +1,10 @@
+# 开发用配置示例（复制为 config.toml，勿随安装包分发给最终用户）
+# 启动 FX 时的工作目录下生效
+
+debug = true
+
+# 按文件夹名称精确隐藏
+hidden_folders = [".private", "内部资料"]
+
+# 按文件夹名称正则隐藏（可选）
+hidden_directory_patterns = ["^\\."]

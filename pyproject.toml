@@ -11,8 +11,8 @@ dependencies = [
     "openpyxl>=3.1.5",
     "pandas>=2.2.0",
     "pyarrow>=19.0.0",
-    "docxtpl>=0.20.2",
-    "docxcompose>=1.4.0",
+    "docxtpl",
+    "docxcompose>=2.2.0",
     "fsspec>=2026.3.0",
     "loguru>=0.7.3",
     "pydantic-settings>=2.14.0",
@@ -24,8 +24,20 @@ dependencies = [
     "sqlmodel>=0.0.38",
     "docx2pdf>=0.1.8",
     "layer",
+    "fx-license",
+    "fx-certscan",
     "xlwings>=0.35.2",
     "watchfiles>=1.1.1",
+    "mammoth>=1.12.0",
+    "python-calamine>=0.6.0",
+    "python-dateutil>=2.9.0",
+    "pywin32>=308; sys_platform == 'win32'",
+    "pillow>=12.2.0",
+    "pyproj>=3.8.0",
+    "mercantile>=1.2.1",
+    "xyconvert>=0.1.2",
+    "cadcore",
+    "cad-editor",
 ]
 
 [project.scripts]
@@ -39,6 +51,7 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.0.3",
     "pytest-qt>=4.5.0",
+    "nox>=2024.10.9",
 ]
 
 [tool.pytest.ini_options]
@@ -51,7 +64,18 @@ filterwarnings = [
 [tool.uv.workspace]
 members = [
     "layer",
+    "fx-license",
+    "fx-certscan",
+    "fx-docxtpl",
 ]
 
 [tool.uv.sources]
 layer = { workspace = true }
+fx-license = { workspace = true }
+fx-certscan = { workspace = true }
+docxtpl = { workspace = true }
+# cadcore 是 Rust 编译扩展（DWG 读写），不在 PyPI 上，随仓库放在 thirdparty/。
+# 必须用 wheel 而非源码目录：wheel 内带 86 个 SHX 工程字体，源码安装没有，
+# 缺字体会让工程图文字静默退回系统字体（方块字 vs 单线工程字，很难被发现）。
+cadcore = { path = "thirdparty/cadcore-0.1.0-cp310-abi3-win_amd64.whl" }
+cad-editor = { path = "thirdparty/cad_editor-0.1.0-py3-none-any.whl" }

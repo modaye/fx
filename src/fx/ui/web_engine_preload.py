@@ -1,18 +1,23 @@
 """
 Qt WebEngine（Chromium）首次创建时会拉起子进程并初始化 GPU/渲染管线。
 
-本模块可在主窗口 ``show()`` 之后，用隐藏容器挂载 ``QWebEngineView`` 并
-``setHtml`` 触发 Chromium 初始化，供希望「首次打开 DOCX 预览更快」的用户选用。
+默认在 :func:`~fx.ui.main_window.launch` 里、**构造 MainWindow 之前**调用
+:func:`prewarm_web_engine_standalone_before_main_window`：使用与主窗无关的
+顶层 ``QWidget``（``WA_DontShowOnScreen``）挂载 ``QWebEngineView`` 并 ``setHtml``，
+尽量在**主窗合成树之外**完成 Chromium 冷启动，减轻主窗 ``show()`` 后再挂
+WebEngine 子表面时的闪烁。
 
-**默认不在** :func:`~fx.ui.main_window.launch` 中调用，以免在主窗口层级
-挂接 WebEngine 子表面时诱发整窗合成闪烁。需要时在环境中设置
-``FX_PREWARM_WEBENGINE=1`` 后启动应用。
+若仍需在主窗就绪后补一次（旧调用方），可使用 :func:`schedule_web_engine_prewarm`；
+:func:`prewarm_web_engine_if_needed` 在检测到应用级已完成独立预热时会直接返回。
+
+不需要预热时设置 ``FX_SKIP_WEBENGINE_PREWARM=1``。
 
 说明：
 
 - 勿对 ``setHtml`` 使用虚构 ``https://`` 基址；须使用
   ``WEB_ENGINE_SETHTML_BASE_URL``（``about:blank``），否则会出现 TLS 握手错误日志。
-- 可用 ``FX_WEBENGINE_PREWARM_DELAY_MS`` 调整延迟毫秒数。
+- ``FX_WEBENGINE_PREWARM_DELAY_MS`` 仅作用于 :func:`schedule_web_engine_prewarm` 的延迟调度；
+  独立预热在 MainWindow 之前同步执行（可选 ``processEvents`` 让首帧前多推进几步）。
 """
 
 from __future__ import annotations
@@ -20,8 +25,8 @@ from __future__ import annotations
 import logging
 import os
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QCoreApplication, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QWidget
 
 from fx.ui.preview_base_url import WEB_ENGINE_SETHTML_BASE_URL
 
@@ -33,29 +38,82 @@ _PREWARM_HTML = (
     "</head><body></body></html>"
 )
 
-# MainWindow 上用于持有预热容器（内含 QWebEngineView）、防止被 GC 回收的属性名。
-_HOLDER_ATTR = "_fx_web_engine_prewarm_holder"
+# QApplication 上保存独立预热根部件，防止 GC 且供 prewarm_web_engine_if_needed 检测。
+_APP_PREWARM_PROPERTY = "_fx_webengine_standalone_prewarm_root"
+
+# MainWindow 上用于持有「主窗内」预热容器（旧路径），防止被 GC 回收。
+_HOST_HOLDER_ATTR = "_fx_web_engine_prewarm_holder"
+
+
+def _should_skip_prewarm() -> bool:
+    return os.environ.get("FX_SKIP_WEBENGINE_PREWARM", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _app_prewarm_holder(app: QApplication | None) -> QWidget | None:
+    if app is None:
+        return None
+    w = app.property(_APP_PREWARM_PROPERTY)
+    return w if isinstance(w, QWidget) else None
+
+
+def prewarm_web_engine_standalone_before_main_window(app: QApplication) -> None:
+    """
+    在创建 MainWindow 之前预热 WebEngine：独立顶层隐藏容器，不挂入主窗合成树。
+
+    成功时在 ``app`` 上设置动态属性 ``_fx_webengine_standalone_prewarm_root`` 持有根部件，
+    应用退出前一直保留，避免 Chromium 进程被过早回收。
+    """
+    if _should_skip_prewarm():
+        _LOG.debug("已跳过 WebEngine 预热（FX_SKIP_WEBENGINE_PREWARM）")
+        return
+    if _app_prewarm_holder(app) is not None:
+        return
+    try:
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+    except (ImportError, OSError) as e:
+        _LOG.debug("跳过 WebEngine 预热（不可用）: %s", e)
+        return
+
+    root = QWidget(
+        None,
+        Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint,
+    )
+    root.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    root.setFixedSize(1, 1)
+    root.move(-10000, -10000)
+    root.hide()
+
+    view = QWebEngineView(root)
+    view.setFixedSize(1, 1)
+    view.hide()
+    view.setHtml(_PREWARM_HTML, WEB_ENGINE_SETHTML_BASE_URL)
+
+    app.setProperty(_APP_PREWARM_PROPERTY, root)
+    # 让 Chromium 在构造主窗之前多推进几步（仍可能未完全 loadFinished，但子进程通常已拉起）。
+    for _ in range(16):
+        QCoreApplication.processEvents()
+    _LOG.debug("WebEngine 独立预热已完成（MainWindow 之前）")
 
 
 def _prewarm_delay_ms() -> int:
-    raw = os.environ.get("FX_WEBENGINE_PREWARM_DELAY_MS", "2500")
+    raw = os.environ.get("FX_WEBENGINE_PREWARM_DELAY_MS", "400")
     try:
         return max(0, int(raw.strip()))
     except ValueError:
-        return 2500
+        return 400
 
 
 def schedule_web_engine_prewarm(host: QWidget, delay_ms: int | None = None) -> None:
     """
-    在若干毫秒后尝试预热 WebEngine（若本机 QtWebEngine 不可用则静默跳过）。
+    在若干毫秒后尝试在 ``host`` 上挂载隐藏 WebEngine（若尚未做过独立预热）。
 
-    调用方应在主窗口 ``show()`` **之后**再调度。默认延迟较长，以减少与
-    首屏稳定期的叠加重绘；可用 ``FX_WEBENGINE_PREWARM_DELAY_MS`` 覆盖。
-
-    设置 ``FX_SKIP_WEBENGINE_PREWARM=1`` 时跳过预热。
+    若 :func:`prewarm_web_engine_standalone_before_main_window` 已成功，则本函数直接返回。
     """
-    if os.environ.get("FX_SKIP_WEBENGINE_PREWARM", "").strip().lower() in ("1", "true", "yes", "on"):
+    if _should_skip_prewarm():
         _LOG.debug("已跳过 WebEngine 预热（FX_SKIP_WEBENGINE_PREWARM）")
+        return
+    app = QApplication.instance()
+    if app is not None and _app_prewarm_holder(app) is not None:
         return
     ms = _prewarm_delay_ms() if delay_ms is None else max(0, delay_ms)
     QTimer.singleShot(ms, lambda: prewarm_web_engine_if_needed(host))
@@ -63,13 +121,14 @@ def schedule_web_engine_prewarm(host: QWidget, delay_ms: int | None = None) -> N
 
 def prewarm_web_engine_if_needed(host: QWidget) -> None:
     """
-    若尚未预热，则创建隐藏的 :class:`~PySide6.QtWebEngineWidgets.QWebEngineView`
-    并 ``setHtml`` 触发 Chromium 初始化。
+    若尚未预热，则在 ``host``（通常为 MainWindow）内创建隐藏 ``QWebEngineView``。
 
-    视图挂在 1×1 的 ``QWidget`` 容器内，父子均 ``hide()``，且**不**使用
-    ``WA_DontShowOnScreen``，以降低对主窗口合成的干扰。
+    若应用级已完成 :func:`prewarm_web_engine_standalone_before_main_window`，则不再向主窗挂载。
     """
-    existing = getattr(host, _HOLDER_ATTR, None)
+    app = QApplication.instance()
+    if app is not None and _app_prewarm_holder(app) is not None:
+        return
+    existing = getattr(host, _HOST_HOLDER_ATTR, None)
     if existing is not None:
         return
     try:
@@ -95,8 +154,12 @@ def prewarm_web_engine_if_needed(host: QWidget) -> None:
     view.hide()
     view.setHtml(_PREWARM_HTML, WEB_ENGINE_SETHTML_BASE_URL)
 
-    setattr(host, _HOLDER_ATTR, holder)
-    _LOG.debug("WebEngine 预热已完成（隐藏容器已创建）")
+    setattr(host, _HOST_HOLDER_ATTR, holder)
+    _LOG.debug("WebEngine 预热已完成（主窗内隐藏容器）")
 
 
-__all__ = ["schedule_web_engine_prewarm", "prewarm_web_engine_if_needed"]
+__all__ = [
+    "prewarm_web_engine_standalone_before_main_window",
+    "schedule_web_engine_prewarm",
+    "prewarm_web_engine_if_needed",
+]

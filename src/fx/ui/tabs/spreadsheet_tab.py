@@ -1,274 +1,276 @@
-"""虚拟文件节点对应的表格编辑 Tab（CSV / Parquet / JSON / Excel）。"""
+"""表格 Tab：从工作区读字节做只读预览，装配加载、列配置、批量生成与变量求解。
+
+本文件负责工具栏与表格控件的搭建、工作表切换和外部编辑同步；后台线程的加载编排在
+:mod:`fx.ui.tabs.spreadsheet_preview_load`，可见列与自适应列宽的读写在
+:mod:`fx.ui.tabs.spreadsheet_columns`，行勾选与列宽右键菜单在
+:mod:`fx.ui.tabs.spreadsheet_table_chrome`，批量生成在 :mod:`fx.ui.tabs.spreadsheet_batch_generation`，
+变量求解在 :mod:`fx.ui.tabs.spreadsheet_goal_seek`。
+"""
 
 from __future__ import annotations
 
-import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pandas as pd
-from PySide6.QtCore import QRect, Qt, QSortFilterProxyModel, QTimer
-from PySide6.QtGui import QFontMetrics, QPainter
-from PySide6.QtWidgets import (
-    QComboBox,
-    QDialog,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QLineEdit,
-    QMenu,
-    QMessageBox,
-    QPushButton,
-    QStyle,
-    QStyleOptionButton,
-    QTableView,
-    QTabWidget,
-    QVBoxLayout,
-    QWidget,
-    QCheckBox,
-)
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QMessageBox, QTabWidget, QWidget
 
-from fx.domain.template_generation import (
-    OUTPUT_FILENAME_COLUMN,
-    TEMPLATE_FILE_COLUMNS,
-    pick_output_filename_column,
-    pick_template_column,
-)
-from fx.services.batch_docx_generation import (
-    BatchDocxBatchResult,
-    planned_batch_docx_output_collides_existing_file,
-)
-from fx.services.excel_workbook_editor import (
-    apply_sheet_edits_to_workbook_bytes,
-    load_sheet_display_and_formula_state,
-)
-from fx.services.spreadsheet_service import SpreadsheetService
+from fx.services.excel.service import SpreadsheetService
+from fx.services.excel_metadata import is_workbook_extension
+from fx.services.external_edit import ExternalEditCommit
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog
+from fx.ui.components.status_bar import AppStatusBar
+from fx.ui.external_edit_client import ExternalEditClient
 from fx.ui.dialogs.column_config_dialog import ColumnConfigDialog
-from fx.ui.models.dataframe_table_model import DataFrameTableModel
-from fx.ui.user_preferences import read_file_conflict_strategy
-from fx.ui.workers.batch_docx_generation_worker import BatchDocxGenerationWorker
-from fx.ui.workers.excel_recalc_worker import ExcelRecalcWorker
+from fx.ui.host_shell import HostShell
+from fx.ui.tabs.spreadsheet_batch_generation import SpreadsheetBatchGenerationController
+from fx.ui.tabs.spreadsheet_columns import SpreadsheetColumnConfigController
+from fx.ui.tabs.spreadsheet_goal_seek import SpreadsheetGoalSeekController
+from fx.ui.tabs.spreadsheet_preview_load import SpreadsheetPreviewLoader
+from fx.ui.tabs.spreadsheet_tab_ui import SpreadsheetTabUiHooks, build_spreadsheet_tab_ui
+from fx.ui.tabs.spreadsheet_table_chrome import SpreadsheetTableChrome
 
 if TYPE_CHECKING:
     from fx.ui.signals import AppSignals
 
-_SPREADSHEET_COLUMN_KEY = "spreadsheet_column_config"
-
-
-class _CornerToggleButton(QCheckBox):
-    """表头左上角全选/取消勾选。"""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("全选", parent)
-        self.setTristate(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setProperty("compact", True)
-        self.setProperty("headerToggle", True)
-
-    def sync_state(self, checked_count: int, row_count: int) -> None:
-        if row_count <= 0 or checked_count <= 0:
-            self.setCheckState(Qt.CheckState.Unchecked)
-            self.setToolTip("点击全选当前数据")
-            return
-        if checked_count >= row_count:
-            self.setCheckState(Qt.CheckState.Checked)
-            self.setToolTip("点击取消全选")
-            return
-        self.setCheckState(Qt.CheckState.PartiallyChecked)
-        self.setToolTip("当前为部分选中，点击全选")
-
-
-class _RowSelectionHeader(QHeaderView):
-    """行头勾选（基于源模型行号）。"""
-
-    def __init__(self, model: DataFrameTableModel, parent: QWidget | None = None) -> None:
-        super().__init__(Qt.Orientation.Vertical, parent)
-        self._model = model
-        self.setSectionsClickable(True)
-        self.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumWidth(56)
-
-    def paintSection(self, painter: QPainter, rect: QRect, logical_index: int) -> None:
-        super().paintSection(painter, rect, logical_index)
-
-        if logical_index < 0:
-            return
-
-        option = QStyleOptionButton()
-        option.state = QStyle.StateFlag.State_Enabled
-        if self._model.is_row_checked(logical_index):
-            option.state |= QStyle.StateFlag.State_On
-        else:
-            option.state |= QStyle.StateFlag.State_Off
-
-        indicator_rect = self.style().subElementRect(
-            QStyle.SubElement.SE_CheckBoxIndicator,
-            option,
-            self,
-        )
-        option.rect = QRect(
-            rect.left() + 6,
-            rect.center().y() - indicator_rect.height() // 2,
-            indicator_rect.width(),
-            indicator_rect.height(),
-        )
-        self.style().drawControl(
-            QStyle.ControlElement.CE_CheckBox,
-            option,
-            painter,
-            self,
-        )
-
-    def mousePressEvent(self, event) -> None:  # noqa: ANN001
-        index = self.logicalIndexAt(event.pos())
-        if index >= 0:
-            self._model.toggle_row_checked(index)
-        super().mousePressEvent(event)
-
 
 class SpreadsheetTab(QWidget):
     """
-    从 VFS 读取字节并展示为可编辑表格；列配置保存在节点 ``extra`` 中。
+    从 VFS 读取字节并以**只读**表格展示；支持列可见性配置与按勾选行批量生成 Word。
 
-    **Excel（.xlsx / .xlsm）**：首行为列名、剔除工作表隐藏列；单元格常量编辑后立即反映到表格，
-    公式格编辑后仍显示 Excel 缓存值直至「用 Excel 重算」；保存时以 openpyxl 写回当前表（保留其它表），
-    重算依赖本机 Excel + xlwings（重算在后台线程执行，不阻塞界面）。
+    整表优先 ``pandas`` + ``python-calamine``，失败回退 ``openpyxl``。
+    只取前若干行且工作表带 ``dimension`` 时，预览改用 ``openpyxl`` 以便提前停读。
+    保留 Excel 隐藏列（批量生成与模板上下文均使用完整列集）。
+    不提供单元格编辑与排序。
+
+    同一工作簿多工作表时，从下拉框或树切换表会由主窗口**整页替换为新 Tab**（相同 ``fx_tab_key``），
+    避免在同一 ``QTableView`` 上残留上一表的列宽与表头状态。
     """
 
     def __init__(
         self,
         node_id: str,
         vfs: VirtualFsService,
-        host: QWidget,
+        host: HostShell,
         parent: QWidget | None = None,
         *,
         initial_sheet_name: str | None = None,
+        preferred_sheet: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._node_id = node_id
         self._vfs = vfs
         self._host = host
-        self._signals: AppSignals | None = getattr(host, "signals", None)
+        self._signals: AppSignals = host.signals
         self._ss = SpreadsheetService()
         self._initial_sheet_name = initial_sheet_name.strip() if initial_sheet_name else None
+        self._preferred_sheet = preferred_sheet.strip() if preferred_sheet else None
 
         node = vfs.get(node_id)
         self._file_name = node.name if node is not None else node_id
         self._raw: bytes = b""
+        # 当前预览表对应的工作区字节摘要。生成时用它判断文件有没有变。
+        self._loaded_source_sha256 = ""
         self._file_format = ""
-        self._visible_columns: set[str] = set()
-        self._editable_columns: set[str] = set()
-        self._template_column: str | None = None
-        self._output_column: str | None = None
-        self._batch_worker: BatchDocxGenerationWorker | None = None
-        self._recalc_worker: ExcelRecalcWorker | None = None
-        self._visible_excel_cols: list[int] = []
+        self._external_generation = 0
+        # 大表先显示前若干行时为 True。整表到达前不按这份快照生成文档。
+        self._excel_rows_truncated = False
+        self._prepare_spreadsheet_destroy_done: bool = False
+        # 最近一次成功加载的工作表名；批量生成进行中阻止切换表时用于恢复下拉框。
+        self._fx_last_committed_sheet: str | None = None
 
         self._setup_ui()
-        self._load_file()
-
-    def _emit_status(self, message: str, timeout_ms: int = 3000) -> None:
-        if self._signals is not None:
-            self._signals.status_message.emit(message, timeout_ms)
+        self._chrome = SpreadsheetTableChrome(self._table, self._model, self._proxy, self)
+        self._goal_seek = SpreadsheetGoalSeekController(
+            self,
+            self._goal_seek_actions,
+            self._goal_seek_actions_layout,
+        )
+        self._generation = SpreadsheetBatchGenerationController(
+            self,
+            self._generation_actions,
+            self._generation_actions_layout,
+            self._more_generation_btn,
+            self._validate_tpl_btn,
+        )
+        self._columns = SpreadsheetColumnConfigController(self, self._table, self._model, self._proxy)
+        self._loader = SpreadsheetPreviewLoader(self)
+        self._model.modelReset.connect(self._generation.refresh_actions)
+        self._signals.cancel_generation_task.connect(
+            self._generation.cancel,
+            Qt.ConnectionType.UniqueConnection,
+        )
+        self._external_edit_client = ExternalEditClient(
+            host.external_edits,
+            self._node_id,
+            self.apply_external_commit,
+            self,
+            signals=self._signals,
+            reload_from_vfs=self.reload_from_vfs,
+        )
+        QTimer.singleShot(0, self._load_file)
 
     def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(4)
-
-        top = QHBoxLayout()
-        self._sheet_label = QLabel("工作表:")
-        top.addWidget(self._sheet_label)
-        self._sheet_combo = QComboBox()
-        self._sheet_combo.setMinimumWidth(150)
-        self._sheet_combo.currentTextChanged.connect(self._on_sheet_changed)
-        top.addWidget(self._sheet_combo)
-        top.addSpacing(16)
-
-        self._search = QLineEdit()
-        self._search.setPlaceholderText("搜索…")
-        self._search.setClearButtonEnabled(True)
-        self._search.setMaximumWidth(250)
-        self._search.textChanged.connect(self._on_search)
-        top.addWidget(self._search)
-        top.addStretch()
-
-        self._config_btn = QPushButton("列配置")
-        self._config_btn.setToolTip("配置显示列与可编辑列")
-        self._config_btn.clicked.connect(self._show_column_config)
-        top.addWidget(self._config_btn)
-
-        self._save_btn = QPushButton("保存")
-        self._save_btn.setProperty("primary", True)
-        self._save_btn.clicked.connect(self.save)
-        top.addWidget(self._save_btn)
-
-        self._recalc_btn_label = "用 Excel 重算公式"
-        self._recalc_btn = QPushButton(self._recalc_btn_label)
-        self._recalc_btn.setToolTip(
-            "使用本机 Microsoft Excel 重算公式并刷新单元格显示（需安装 Excel 与 xlwings）；"
-            "重算在后台进行，不阻塞界面。"
+        ui = build_spreadsheet_tab_ui(
+            self,
+            SpreadsheetTabUiHooks(
+                sheet_changed=self._on_sheet_changed,
+                search_changed=self._on_search,
+                open_in_excel=self._on_excel_open_clicked,
+                configure_columns=self._show_column_config,
+            ),
         )
-        self._recalc_btn.clicked.connect(self._on_refresh_formulas)
-        self._recalc_btn.setVisible(False)
-        top.addWidget(self._recalc_btn)
-
-        self._gen_btn = QPushButton("生成文档")
-        self._gen_btn.setVisible(False)
-        self._gen_btn.clicked.connect(self._on_batch_generate)
-        top.addWidget(self._gen_btn)
-        layout.addLayout(top)
-
-        self._model = DataFrameTableModel()
-        self._proxy = QSortFilterProxyModel()
-        self._proxy.setSourceModel(self._model)
-        self._proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self._proxy.setFilterKeyColumn(-1)
-
-        self._table = QTableView()
-        self._table.setModel(self._proxy)
-        self._table.setAlternatingRowColors(True)
-        self._table.setSortingEnabled(True)
-        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self._table.setVerticalHeader(_RowSelectionHeader(self._model, self._table))
-        self._table.horizontalHeader().setDefaultSectionSize(120)
-        self._table.horizontalHeader().setStretchLastSection(True)
-        self._table.verticalHeader().setDefaultSectionSize(28)
-        self._table.setSelectionBehavior(QTableView.SelectionBehavior.SelectItems)
-        self._table.horizontalHeader().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._table.horizontalHeader().customContextMenuRequested.connect(self._header_context_menu)
-
-        self._model.dataChanged.connect(lambda *_: self._update_status())
-        self._model.modelReset.connect(self._refresh_batch_generate_ui)
-        self._model.headerDataChanged.connect(lambda *_: self._on_header_state_changed())
-
-        self._setup_corner_toggle_button()
-        layout.addWidget(self._table)
-
-        self._status = QLabel()
-        self._status.setProperty("secondary", True)
-        layout.addWidget(self._status)
+        self._stack = ui.stack
+        self._busy = ui.busy
+        self._content = ui.content
+        self._sheet_label = ui.sheet_label
+        self._sheet_combo = ui.sheet_combo
+        self._search = ui.search
+        self._goal_seek_actions = ui.goal_seek_actions
+        self._goal_seek_actions_layout = ui.goal_seek_actions_layout
+        self._excel_open_btn = ui.excel_open_btn
+        self._config_btn = ui.config_btn
+        self._generation_actions = ui.generation_actions
+        self._generation_actions_layout = ui.generation_actions_layout
+        self._more_generation_btn = ui.more_generation_btn
+        self._validate_tpl_btn = ui.validate_tpl_btn
+        self._model = ui.model
+        self._proxy = ui.proxy
+        self._table = ui.table
+        self._status = ui.status
 
     @property
     def node_id(self) -> str:
         return self._node_id
 
     @property
+    def file_name(self) -> str:
+        return self._file_name
+
+    @property
+    def file_format(self) -> str:
+        return self._file_format
+
+    @property
+    def raw_bytes(self) -> bytes:
+        return self._raw
+
+    @property
+    def vfs(self) -> VirtualFsService:
+        return self._vfs
+
+    def anchor(self) -> QWidget:
+        """求解和生成对话框的父控件。"""
+        return self
+
+    def feature_host(self) -> HostShell:
+        return self._host
+
+    def task_status_bar(self) -> AppStatusBar:
+        return self._host.status_bar
+
+    def preview_signals(self) -> AppSignals:
+        return self._signals
+
+    def preview_headers(self) -> list[str]:
+        return [str(column) for column in self._model.dataframe.columns if str(column).strip()]
+
+    def preview_column_names(self) -> list[str]:
+        return [str(column) for column in self._model.dataframe.columns]
+
+    def preview_dataframe(self) -> object:
+        return self._model.dataframe
+
+    def checked_source_rows(self) -> list[int]:
+        return list(self._model.checked_rows())
+
+    def active_sheet_name(self) -> str:
+        return str(self.property("fx_sheet_name") or self._sheet_combo.currentText())
+
+    def generation_sheet_label(self) -> str:
+        name = self._sheet_combo.currentText().strip()
+        if name:
+            return name
+        return Path(self._file_name).stem
+
+    def rows_still_loading(self) -> bool:
+        return self._excel_rows_truncated
+
+    def source_sha256(self) -> str:
+        return self._loaded_source_sha256
+
+    def workspace_root(self) -> Path | None:
+        catalog = self._host.workspace_catalog()
+        root = getattr(catalog, "workspace_root", None)
+        return Path(root).resolve() if root is not None else None
+
+    def output_parent_id(self) -> str:
+        node = self._vfs.get(self._node_id)
+        if node is None or node.parent_id is None:
+            return ROOT_NODE_ID
+        return node.parent_id
+
+    def replace_raw_and_reload(self, data: bytes, sheet_name: str) -> None:
+        self._raw = data
+        self._loader.start(sheet_name)
+
+    def update_preview_status(self) -> None:
+        self._update_status()
+
+    def is_batch_generation_running(self) -> bool:
+        """批量生成还在跑时，主窗口不允许换工作表。"""
+        return self._generation.is_batch_running()
+
+    @property
     def is_dirty(self) -> bool:
-        return self._model.is_dirty
+        """只读预览不产生保存脏状态。"""
+        return False
+
+    def emit_status(self, message: str, timeout_ms: int = 3000) -> None:
+        """求解和生成编排用来写状态栏。"""
+        self._emit_status(message, timeout_ms)
+
+    def _emit_status(self, message: str, timeout_ms: int = 3000) -> None:
+        self._signals.status_message.emit(message, timeout_ms)
+
+    def refresh_generation_actions(self) -> None:
+        """可见列变更后，让批量生成按钮重新判断当前数据能不能生成。"""
+        self._generation.refresh_actions()
+
+    def refresh_row_header_chrome(self) -> None:
+        """列宽落定后刷新行头全选按钮的位置与勾选态。"""
+        self._chrome.refresh_geometry()
+
+    def schedule_header_interactive_switch(self) -> None:
+        """整表自适应结束后切回可拖拽表头；由列宽策略决定实际生效时机。"""
+        self._columns.schedule_header_interactive_switch()
+
+    def refresh_validity_row_highlight(self) -> None:
+        """全局「有效期行底色」设置保存后，由主窗口调用以刷新当前表着色。"""
+        self._model.refresh_validity_row_backgrounds()
+
+    def refresh_goal_seek_ui(self) -> None:
+        """全局变量求解规则保存后，由主窗口调用以刷新工具栏求解按钮。"""
+        self._goal_seek.refresh_current()
+
+    def refresh_generation_ui(self) -> None:
+        """全局生成文档规则保存后，由主窗口调用以刷新工具栏生成按钮。"""
+        self._generation.refresh_actions()
 
     def _load_file(self) -> None:
         try:
             self._raw = self._vfs.read_file_bytes(self._node_id)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "打开失败", f"无法读取文件:\n{e}")
+            self.show_content()
+            self._update_excel_open_button_visibility()
             return
 
         self._file_format = self._ss.detect_format_from_name(self._file_name)
         if not self._file_format:
             QMessageBox.warning(self, "打开失败", f"不支持的扩展名: {self._file_name}")
+            self.show_content()
+            self._update_excel_open_button_visibility()
             return
 
         sheets = self._ss.get_sheet_names_from_bytes(self._raw, name=self._file_name)
@@ -277,19 +279,21 @@ class SpreadsheetTab(QWidget):
         self._sheet_combo.addItems(sheets)
         self._sheet_combo.blockSignals(False)
 
-        is_workbook = self._file_format in {".xlsx", ".xlsm"}
+        is_workbook = is_workbook_extension(self._file_format)
         if is_workbook:
             self.setProperty("fx_workbook_node_id", self._node_id)
 
-        # 从树「工作表」虚拟行打开时固定单表编辑，不提供工作表切换器（与双击整个 .xlsx 区分）
         hide_sheet_switcher = is_workbook and self._initial_sheet_name is not None
         show_sheet_switcher = is_workbook and len(sheets) > 1 and not hide_sheet_switcher
         self._sheet_combo.setVisible(show_sheet_switcher)
         self._sheet_label.setVisible(show_sheet_switcher)
-        self._recalc_btn.setVisible(is_workbook)
 
         pick = 0
-        if is_workbook and self._initial_sheet_name:
+        if self._preferred_sheet:
+            found = self._sheet_combo.findText(self._preferred_sheet)
+            if found >= 0:
+                pick = found
+        elif is_workbook and self._initial_sheet_name:
             found = self._sheet_combo.findText(self._initial_sheet_name)
             if found >= 0:
                 pick = found
@@ -298,121 +302,136 @@ class SpreadsheetTab(QWidget):
             self._sheet_combo.blockSignals(True)
             self._sheet_combo.setCurrentIndex(pick)
             self._sheet_combo.blockSignals(False)
-            self._load_sheet(self._sheet_combo.currentText())
+            self._loader.start(self._sheet_combo.currentText())
+        else:
+            self.show_content()
+        self._update_excel_open_button_visibility()
+
+    def _update_excel_open_button_visibility(self) -> None:
+        """仅 Excel 工作簿（.xlsx / .xlsm）显示「Excel打开」。"""
+        is_excel = is_workbook_extension(self._file_format)
+        self._excel_open_btn.setVisible(is_excel)
+        if not is_excel:
+            self._goal_seek.clear()
+
+    def _on_excel_open_clicked(self) -> None:
+        """导出临时副本并用系统默认程序打开；同一工作簿已打开则复用并聚焦。"""
+        if not is_workbook_extension(self._file_format):
+            return
+        self._host.open_node_with_system_default(
+            self._node_id,
+            data=self._raw if self._raw else None,
+            filename=self._file_name,
+            prefix="fx_xlsx_open_",
+        )
+
+    def is_workbook_sheet_pinned(self) -> bool:
+        """树中虚拟 sheet 行打开：隐藏工作表下拉框，只能从树切换表。"""
+        return self._initial_sheet_name is not None
+
+    @property
+    def last_committed_sheet(self) -> str | None:
+        """最近一次已加载并提交显示的工作表名（工作簿格式）。"""
+        return self._fx_last_committed_sheet
+
+    @property
+    def current_sheet_name(self) -> str:
+        """工作表下拉框当前文本。"""
+        return str(self._sheet_combo.currentText())
+
+    @property
+    def has_loaded_rows(self) -> bool:
+        """当前预览表已有数据行（可用于判断是否无需重建 Tab）。"""
+        return self._model.rowCount() > 0
+
+    def revert_sheet_combo_to_committed(self) -> None:
+        """把下拉框恢复到已提交的工作表，不触发切换回调。"""
+        target = self._fx_last_committed_sheet or self.property("fx_sheet_name") or ""
+        if not isinstance(target, str) or not target.strip():
+            return
+        i = self._sheet_combo.findText(target)
+        if i < 0:
+            return
+        self._sheet_combo.blockSignals(True)
+        self._sheet_combo.setCurrentIndex(i)
+        self._sheet_combo.blockSignals(False)
 
     def focus_sheet(self, sheet_name: str) -> bool:
-        """
-        切换到已加载工作簿中的指定工作表。
-
-        与主界面下拉框切换相同，走 ``SpreadsheetService.load_sheet_from_bytes``（首行表头、剔除隐藏列等）。
-        """
         idx = self._sheet_combo.findText(sheet_name)
         if idx < 0:
             return False
-        self._sheet_combo.blockSignals(True)
-        self._sheet_combo.setCurrentIndex(idx)
-        self._sheet_combo.blockSignals(False)
-        self._load_sheet(sheet_name)
+        if (
+            self._sheet_combo.currentIndex() == idx
+            and self.property("fx_sheet_name") == sheet_name
+            and self._model.rowCount() > 0
+        ):
+            return True
+        self._host.replace_spreadsheet_preview_sheet(self, sheet_name)
         return True
 
     def _on_sheet_changed(self, sheet_name: str) -> None:
-        if sheet_name:
-            self._load_sheet(sheet_name)
-
-    def _load_sheet(self, sheet_name: str) -> None:
-        try:
-            if self._file_format in {".xlsx", ".xlsm"}:
-                df, fg, vis = load_sheet_display_and_formula_state(
-                    self._raw,
-                    sheet_name=sheet_name,
-                    name=self._file_name,
-                    file_format_hint=self._file_format,
-                )
-                self._visible_excel_cols = vis
-                self._model.set_dataframe(df, formula_grid=fg)
-            else:
-                self._visible_excel_cols = []
-                df = self._ss.load_sheet_from_bytes(
-                    self._raw,
-                    name=self._file_name,
-                    sheet_name=sheet_name,
-                    file_format_hint=self._file_format,
-                )
-                self._model.set_dataframe(df)
-            self._load_column_config_from_extra()
-            self._emit_status(f"已加载: {self._file_name} / {sheet_name}")
-            if self._file_format in {".xlsx", ".xlsm"}:
-                self.setProperty("fx_sheet_name", sheet_name)
-                self._sync_workbook_tab_caption(sheet_name)
-            self._refresh_batch_generate_ui()
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "加载失败", f"无法加载数据:\n{e}")
-
-    def _on_refresh_formulas(self) -> None:
-        """将当前编辑合并进工作簿字节，在后台线程调用 Excel 重算后再回到主线程写回 VFS 并刷新表。"""
-        if self._file_format not in {".xlsx", ".xlsm"}:
+        if not sheet_name:
             return
-        sheet = self._sheet_combo.currentText()
-        if not sheet or not self._visible_excel_cols:
-            QMessageBox.information(self, "刷新公式", "当前无法解析 Excel 列映射，请重新打开该工作簿。")
-            return
-        if self._recalc_worker is not None and self._recalc_worker.isRunning():
-            QMessageBox.information(self, "请稍候", "Excel 重算任务正在运行。")
-            return
-        df = self._model.dataframe
-        fg = self._model.formula_grid
-        keep_vba = self._file_format == ".xlsm"
-        try:
-            merged = apply_sheet_edits_to_workbook_bytes(
-                self._raw,
-                sheet,
-                df,
-                fg,
-                self._visible_excel_cols,
-                keep_vba=keep_vba,
-            )
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "刷新公式", f"写回工作簿失败：\n{e}")
-            return
+        self._host.replace_spreadsheet_preview_sheet(self, sheet_name)
 
-        suffix = Path(self._file_name).suffix.lower() or ".xlsx"
-        worker = ExcelRecalcWorker(merged, temp_suffix=suffix, parent=self)
-        self._recalc_worker = worker
-        self._recalc_btn.setEnabled(False)
-        self._recalc_btn.setText("重算中…")
-        self._emit_status("正在使用 Excel 重算公式…", 0)
+    def show_busy(self) -> None:
+        """预览尚未就绪时显示等待页（由 :class:`SpreadsheetPreviewLoader` 调用）。"""
+        self._stack.setCurrentWidget(self._busy)
 
-        worker.finished_ok.connect(lambda b, sn=sheet: self._on_excel_recalc_finished_ok(b, sn))
-        worker.failed.connect(self._on_excel_recalc_failed)
-        worker.finished.connect(self._on_excel_recalc_worker_finished)
+    def show_content(self) -> None:
+        """回到表格内容页；加载失败也回到这里，避免界面停在等待页。"""
+        self._stack.setCurrentWidget(self._content)
 
-        worker.start()
-
-    def _on_excel_recalc_finished_ok(self, new_bytes: bytes, sheet_name: str) -> None:
-        """主线程：将重算后的工作簿写回 VFS 并刷新当前表。"""
-        try:
-            self._vfs.write_file_bytes(self._node_id, new_bytes)
-            self._raw = new_bytes
-            self._load_sheet(sheet_name)
-            self._emit_status("已用 Excel 重算公式并写入工作区", 4500)
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "刷新公式", f"已重算，但写回虚拟目录失败：\n{e}")
-
-    def _on_excel_recalc_failed(self, message: str) -> None:
-        QMessageBox.warning(
-            self,
-            "刷新公式失败",
-            f"{message}\n\n请确认已安装 Microsoft Excel，且 xlwings 可用。",
+    def bind_preview(
+        self,
+        df: object,
+        sheet_name: str,
+        *,
+        complete: bool,
+        source_sha256: str,
+    ) -> None:
+        """把读入的表交给模型。未完成时不记录字节摘要，避免用半张表生成文档。"""
+        same_sheet = (
+            self._fx_last_committed_sheet is not None and sheet_name == self._fx_last_committed_sheet
         )
+        previous_checks = self._model.checked_rows() if same_sheet else None
+        self._excel_rows_truncated = not complete
+        self._model.set_dataframe(df, preserve_checked_rows=previous_checks)
+        self._loaded_source_sha256 = source_sha256 if complete else ""
+        self._columns.load_from_extra()
+        is_workbook = is_workbook_extension(self._file_format)
+        if is_workbook:
+            self.setProperty("fx_sheet_name", sheet_name)
+            self._fx_last_committed_sheet = sheet_name
+            self._sync_workbook_tab_caption(sheet_name)
+        self._generation.refresh_actions()
+        if is_workbook:
+            self._goal_seek.refresh(sheet_name)
+        else:
+            self._goal_seek.clear()
+        self._columns.schedule_table_view_refresh()
 
-    def _on_excel_recalc_worker_finished(self) -> None:
-        """线程结束：恢复按钮与引用（成功或失败均调用）。"""
-        self._recalc_worker = None
-        self._recalc_btn.setEnabled(True)
-        self._recalc_btn.setText(self._recalc_btn_label)
+    def accepts_external_generation(self, generation: int | None) -> bool:
+        """外部保存触发的加载，只有仍是服务里的当前代次才允许绑到界面。"""
+        if generation is None:
+            return True
+        return bool(self._host.external_edits.is_current(self._node_id, generation))
+
+    def apply_external_commit(self, commit: ExternalEditCommit) -> None:
+        """用外部保存提交的字节刷新当前表。代次由服务分配，旧加载不能覆盖它。"""
+        if commit.generation < self._external_generation:
+            return
+        self._external_generation = commit.generation
+        self._raw = commit.data
+        sheet = self._sheet_combo.currentText()
+        if sheet:
+            self._loader.start(sheet, keep_visible=True, external_generation=commit.generation)
+        else:
+            # 表名还没就绪时也作废已经排队的旧加载，避免它稍后用旧字节盖住这次提交。
+            self._loader.invalidate_pending()
+        self._emit_status("已从外部更新数据预览", 3500)
 
     def reload_from_vfs(self) -> None:
-        """关联程序已将临时文件保存并由主窗口写回 VFS 后，用新字节刷新当前表格。"""
         try:
             self._raw = self._vfs.read_file_bytes(self._node_id)
         except Exception as e:  # noqa: BLE001
@@ -420,12 +439,12 @@ class SpreadsheetTab(QWidget):
             return
         sheet = self._sheet_combo.currentText()
         if sheet:
-            self._load_sheet(sheet)
-        self._emit_status("已从外部编辑更新表格", 3500)
+            # 外部保存到来时表格已经在显示，不要切回等待页把当前内容盖住。
+            self._loader.start(sheet, keep_visible=True)
+        self._emit_status("已从外部更新数据预览", 3500)
 
     def _sync_workbook_tab_caption(self, sheet_name: str) -> None:
-        """多工作表时 Tab 标题为「文件名 — 表名」，与树中双击子表打开同一策略。"""
-        if self._file_format not in {".xlsx", ".xlsm"}:
+        if not is_workbook_extension(self._file_format):
             return
         tw: QWidget | None = self.parentWidget()
         while tw is not None and not isinstance(tw, QTabWidget):
@@ -442,394 +461,64 @@ class SpreadsheetTab(QWidget):
         else:
             tw.setTabText(idx, base)
 
-    def _load_column_config_from_extra(self) -> None:
-        node = self._vfs.get(self._node_id)
-        if node is None:
-            return
-        raw_cfg = node.extra.get(_SPREADSHEET_COLUMN_KEY)
-        if not isinstance(raw_cfg, dict):
-            self._apply_column_config(list(self._model.dataframe.columns), list(self._model.dataframe.columns))
-            return
-        v = raw_cfg.get("visible_columns")
-        e = raw_cfg.get("editable_columns")
-        cols = [str(c) for c in self._model.dataframe.columns]
-        visible = [str(x) for x in v] if isinstance(v, list) else cols
-        editable = [str(x) for x in e] if isinstance(e, list) else cols
-        self._apply_column_config(visible, editable)
-
-    def _save_column_config_patch(self, visible_columns: list[str], editable_columns: list[str]) -> None:
-        payload = {
-            _SPREADSHEET_COLUMN_KEY: {
-                "visible_columns": list(visible_columns),
-                "editable_columns": list(editable_columns),
-            },
-        }
-        self._vfs.merge_node_extra(self._node_id, payload)
-
     def save(self) -> None:
-        """将当前 DataFrame 写回 VFS（按文件名扩展名选择编码）。"""
-        if not self._model.is_dirty:
-            self._emit_status("没有需要保存的更改", 2000)
-            return
-
-        ext = Path(self._file_name).suffix.lower()
-        df = self._model.dataframe
-
-        if ext in {".xlsx", ".xlsm"}:
-            sheet = self._sheet_combo.currentText()
-            if not sheet:
-                QMessageBox.warning(self, "保存失败", "未选择工作表。")
-                return
-            if not self._visible_excel_cols:
-                QMessageBox.warning(self, "保存失败", "无法解析 Excel 列映射，请重新加载该表。")
-                return
-            try:
-                new_bytes = apply_sheet_edits_to_workbook_bytes(
-                    self._raw,
-                    sheet,
-                    df,
-                    self._model.formula_grid,
-                    self._visible_excel_cols,
-                    keep_vba=(ext == ".xlsm"),
-                )
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.critical(self, "保存失败", str(e))
-                return
-            try:
-                self._vfs.write_file_bytes(self._node_id, new_bytes)
-                self._raw = new_bytes
-                self._load_sheet(sheet)
-                self._emit_status("已保存", 2500)
-                self._update_status()
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.critical(self, "保存失败", str(e))
-            return
-
-        try:
-            if ext == ".parquet":
-                data = self._ss.dataframe_to_parquet_bytes(df)
-            elif ext == ".csv":
-                data = self._ss.dataframe_to_csv_bytes(df)
-            elif ext == ".json":
-                text = df.to_json(orient="records", force_ascii=False, indent=2)
-                data = text.encode("utf-8")
-            else:
-                QMessageBox.warning(self, "保存失败", f"不支持的保存格式: {ext or '(无扩展名)'}")
-                return
-
-            self._vfs.write_file_bytes(self._node_id, data)
-            self._raw = data
-            self._model.set_dirty(False)
-            self._emit_status("已保存", 2500)
-            self._update_status()
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "保存失败", str(e))
+        """兼容主窗口：数据为只读预览，不落盘。"""
+        self._emit_status("当前为只读数据预览，无需保存表格", 2500)
 
     def _on_search(self, text: str) -> None:
         self._proxy.setFilterFixedString(text)
         self._update_status()
 
-    def _setup_corner_toggle_button(self) -> None:
-        self._table.setCornerButtonEnabled(False)
-        self._corner_toggle = _CornerToggleButton(self._table)
-        self._corner_toggle.clicked.connect(self._toggle_all_rows)
-
-        self._table.horizontalHeader().geometriesChanged.connect(self._update_corner_toggle_geometry)
-        self._table.verticalHeader().geometriesChanged.connect(self._update_corner_toggle_geometry)
-        QTimer.singleShot(0, self._update_corner_toggle_geometry)
-
-    def _update_corner_toggle_geometry(self) -> None:
-        frame = self._table.frameWidth()
-        header_height = self._table.horizontalHeader().height()
-        header_width = max(self._table.verticalHeader().width(), 72)
-        self._corner_toggle.setGeometry(
-            frame + 2,
-            frame,
-            max(header_width - 4, 56),
-            header_height,
-        )
-        self._corner_toggle.raise_()
-        self._corner_toggle.sync_state(self._model.checked_count(), self._model.rowCount())
-
-    def _header_context_menu(self, pos) -> None:  # noqa: ANN001
-        col = self._table.horizontalHeader().logicalIndexAt(pos)
-        if col < 0:
-            return
-
-        menu = QMenu(self)
-        act_sort_asc = menu.addAction("升序排列")
-        act_sort_desc = menu.addAction("降序排列")
-        menu.addSeparator()
-        act_auto_fit = menu.addAction("自适应列宽")
-        act_auto_fit_all = menu.addAction("自适应所有列宽")
-
-        action = menu.exec(self._table.horizontalHeader().mapToGlobal(pos))
-        if action == act_sort_asc:
-            self._table.sortByColumn(col, Qt.SortOrder.AscendingOrder)
-        elif action == act_sort_desc:
-            self._table.sortByColumn(col, Qt.SortOrder.DescendingOrder)
-        elif action == act_auto_fit:
-            self._table.resizeColumnToContents(col)
-        elif action == act_auto_fit_all:
-            self._table.resizeColumnsToContents()
-
     def _show_column_config(self) -> None:
         if self._model.dataframe.empty:
             return
         columns = list(self._model.dataframe.columns)
-        visible = self._current_dialog_visible_columns(columns)
-        editable = self._current_editable_columns(columns)
+        visible = self._columns.dialog_visible_columns(columns)
+        autofit = self._columns.dialog_autofit_columns(columns, visible)
 
-        dialog = ColumnConfigDialog(columns, list(visible), editable, self)
+        dialog = ColumnConfigDialog(
+            columns,
+            list(visible),
+            None,
+            self,
+            visible_only=True,
+            enable_autofit=True,
+            autofit_columns=autofit,
+        )
         if dialog.exec():
             vis = dialog.visible_columns
-            ed = dialog.editable_columns
-            self._save_column_config_patch(vis, ed)
-            self._apply_column_config(vis, ed)
+            af = dialog.autofit_columns
+            self._columns.save_patch(vis, af)
+            self._columns.apply(vis, af)
             self._emit_status("列配置已保存", 2000)
 
-    def _workspace_root_from_host(self) -> Path | None:
-        """主窗口 :class:`CatalogBinding` 上的工作区磁盘根（供模板子文档/图片路径解析）。"""
-        binding = getattr(self._host, "_binding", None)
-        if binding is None:
-            return None
-        root = getattr(binding, "workspace_root", None)
-        return Path(root).resolve() if root is not None else None
-
-    def _clear_batch_worker(self) -> None:
-        self._batch_worker = None
-
-    def _on_batch_done(self, task_id: str, result: BatchDocxBatchResult) -> None:
-        sb = getattr(self._host, "status_bar", None)
-        total_rows = result.success + result.skipped + result.failed
-        text = f"成功 {result.success}，跳过 {result.skipped}，失败 {result.failed}"
-        if sb is not None:
-            sb.finish_task(task_id, status_text=text, current=total_rows, total=max(1, total_rows))
-        apply_nodes = getattr(self._host, "apply_batch_created_nodes", None)
-        if callable(apply_nodes) and result.created_node_ids:
-            apply_nodes(result.created_node_ids)
-        else:
-            refresh = getattr(self._host, "refresh_tree", None)
-            if callable(refresh):
-                refresh()
-        sig = self._signals
-        if sig is not None:
-            sig.generation_task_finished.emit(task_id, result)
-            sig.generation_completed.emit(0)
-        if result.errors:
-            detail = "\n".join(f"数据行 {i + 1}: {err}" for i, err in result.errors[:12])
-            more = "\n…" if len(result.errors) > 12 else ""
-            QMessageBox.warning(self, "批量生成", f"{text}\n\n{detail}{more}")
-        elif result.success == 0 and result.skipped == 0:
-            QMessageBox.warning(self, "批量生成", "未生成任何文件，请检查模板列与勾选行。")
-        else:
-            QMessageBox.information(self, "批量生成", text)
-
-    def _on_batch_failed(self, task_id: str, message: str) -> None:
-        sb = getattr(self._host, "status_bar", None)
-        if sb is not None:
-            sb.fail_task(task_id, message)
-        QMessageBox.critical(self, "批量生成失败", message)
-        sig = self._signals
-        if sig is not None:
-            sig.generation_task_failed.emit(task_id, message)
-            sig.generation_failed.emit(0, message)
-
-    def _on_batch_generate(self) -> None:
-        if self._template_column is None:
-            need_tpl = "、".join(TEMPLATE_FILE_COLUMNS)
-            QMessageBox.information(
-                self,
-                "批量生成",
-                f"数据表需包含列「{need_tpl}」，填写模板文件名（与数据同级或子路径）或工作区相对路径。",
-            )
-            return
-        rows = self._model.checked_rows()
-        if not rows:
-            QMessageBox.information(self, "提示", "请至少勾选一行需要生成的数据。")
-            return
-        if self._batch_worker is not None and self._batch_worker.isRunning():
-            QMessageBox.information(self, "请稍候", "任务中心内已有生成任务在运行。")
-            return
-
-        wr = self._workspace_root_from_host()
-        if wr is None:
-            QMessageBox.warning(self, "批量生成", "无法解析工作空间根目录。")
-            return
-
-        out_parent = self._default_output_parent_id()
-        df = self._model.dataframe.copy()
-
-        conflict = read_file_conflict_strategy()
-        if planned_batch_docx_output_collides_existing_file(
-            self._vfs,
-            wr,
-            data_node_id=self._node_id,
-            df=df,
-            row_indices=rows,
-            template_column=self._template_column,
-            output_filename_column=self._output_column,
-            output_parent_id=out_parent,
-        ):
-            dlg = BatchDocxConflictStrategyDialog(self)
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                return
-            conflict = dlg.selected_strategy()
-
-        task_id = f"batch-docx-{uuid.uuid4().hex[:10]}"
-        gen_task_title = f"生成{self._current_sheet_name_for_generation_ui()}文档"
-        sb = getattr(self._host, "status_bar", None)
-        if sb is not None:
-            sb.start_task(
-                task_id,
-                gen_task_title,
-                total=len(rows),
-                current=0,
-                status_text="准备…",
-            )
-
-        worker = BatchDocxGenerationWorker(
-            wr,
-            self._node_id,
-            df,
-            rows,
-            self._template_column,
-            self._output_column,
-            out_parent,
-            conflict,
-            self,
-        )
-        self._batch_worker = worker
-
-        def on_progress(cur: int, tot: int, msg: str) -> None:
-            if sb is not None:
-                sb.update_task(task_id, current=cur, total=tot, status_text=msg)
-            if self._signals is not None:
-                self._signals.generation_task_progress.emit(task_id, cur, tot, msg)
-
-        worker.progress.connect(on_progress)
-        worker.finished_ok.connect(lambda res, tid=task_id: self._on_batch_done(tid, res))
-        worker.failed.connect(lambda msg, tid=task_id: self._on_batch_failed(tid, msg))
-        worker.finished.connect(self._clear_batch_worker)
-        sig = self._signals
-        if sig is not None:
-            data_label = f"{Path(self._file_name).name} · {self._current_sheet_name_for_generation_ui()}"
-            sig.generation_task_started.emit(task_id, gen_task_title, data_label, len(rows))
-            sig.generation_started.emit(0)
-        worker.start()
-
-    def _current_sheet_name_for_generation_ui(self) -> str:
-        """
-        生成按钮与任务标题中的「逻辑表名」：当前工作表/工作簿 sheet 名。
-
-        单表格式（如 CSV）下组合框可能为空，回退为数据文件名（不含扩展名）。
-        """
-        name = self._sheet_combo.currentText().strip()
-        if name:
-            return name
-        return Path(self._file_name).stem
-
-    def _default_output_parent_id(self) -> str:
-        """生成结果默认写入数据文件节点所在父虚拟目录（不再弹出输出位置选择）。"""
-        node = self._vfs.get(self._node_id)
-        if node is None:
-            return ROOT_NODE_ID
-        return node.parent_id if node.parent_id is not None else ROOT_NODE_ID
-
-    def _columns_visible_in_table(self) -> list[str]:
-        """当前表中未隐藏的列名（顺序与 DataFrame 一致）；与 py-tplx ``_visible_columns`` 语义对齐。"""
-        all_cols = [str(c) for c in self._model.dataframe.columns]
-        if not self._visible_columns:
-            return all_cols
-        return [c for c in all_cols if c in self._visible_columns]
-
-    def _build_generate_button_text(self) -> str:
-        """「生成{当前表名}文档」；过长时省略（表名取自当前 sheet，而非工作簿文件名）。"""
-        full = f"生成{self._current_sheet_name_for_generation_ui()}文档"
-        metrics = QFontMetrics(self.font())
-        return metrics.elidedText(full, Qt.TextElideMode.ElideRight, 180)
-
-    def _refresh_batch_generate_ui(self) -> None:
-        """与 py-tplx 一致：须同时存在模板列与「保存文件名」列，且均在当前可见列中。"""
-        df = self._model.dataframe
-        if df.empty:
-            self._gen_btn.setVisible(False)
-            self._update_status()
-            return
-        visible = self._columns_visible_in_table()
-        self._template_column = pick_template_column(visible)
-        self._output_column = pick_output_filename_column(visible)
-        has_tpl = self._template_column is not None
-        has_save = any(str(c).strip() == OUTPUT_FILENAME_COLUMN for c in visible)
-        can = has_tpl and has_save
-        self._gen_btn.setVisible(can)
-        stem_doc = f"生成{self._current_sheet_name_for_generation_ui()}文档"
-        if can:
-            self._gen_btn.setText(self._build_generate_button_text())
-            tc = "、".join(TEMPLATE_FILE_COLUMNS)
-            self._gen_btn.setToolTip(
-                f"{stem_doc}\n\n"
-                f"需含「{tc}」与「{OUTPUT_FILENAME_COLUMN}」列（均在当前可见列中）；"
-                f"「{OUTPUT_FILENAME_COLUMN}」可为相对输出目录的子路径或文件名；"
-                "生成结果默认落在数据文件所在虚拟目录；若目标已有同名文件将提示选择本次策略（默认与「编辑 → 全局设置」一致）。\n"
-                "子文档/图片列规则同 py-tplx。"
-            )
-        else:
-            if not df.empty:
-                missing: list[str] = []
-                if not has_tpl:
-                    missing.append("/".join(TEMPLATE_FILE_COLUMNS))
-                if not has_save:
-                    missing.append(OUTPUT_FILENAME_COLUMN)
-                self._emit_status(f"当前数据不支持生成，缺少列: {', '.join(missing)}", 5000)
-        self._update_status()
-
     def _update_status(self) -> None:
-        """刷新底部行列统计、脏标记、筛选与勾选摘要。"""
         df = self._model.dataframe
-        dirty = "（已修改）" if self._model.is_dirty else ""
         filtered = ""
         if self._proxy.rowCount() != self._model.rowCount():
             filtered = f"  |  筛选显示: {self._proxy.rowCount()} 行"
         visible = ""
-        if self._visible_columns:
-            visible = f"  |  显示列: {len(self._visible_columns)}"
+        if self._columns.visible_count:
+            visible = f"  |  显示列: {self._columns.visible_count}"
         checked = f"  |  已勾选: {self._model.checked_count()} / {self._model.rowCount()}"
-        self._status.setText(f"{len(df)} 行 × {len(df.columns)} 列{dirty}{filtered}{visible}{checked}")
+        loading = "  |  其余行仍在加载" if self._excel_rows_truncated else ""
+        self._status.setText(
+            f"{len(df)} 行 × {len(df.columns)} 列（只读）{filtered}{visible}{checked}{loading}",
+        )
 
-    def _toggle_all_rows(self) -> None:
-        should_check_all = self._model.checked_count() != self._model.rowCount()
-        self._model.set_all_checked(should_check_all)
-        self._update_corner_toggle_geometry()
-        self._emit_status("已全选当前数据" if should_check_all else "已取消全选", 2000)
-        self._update_status()
+    def prepare_destroy(self) -> None:
+        """在 ``removeTab``/``deleteLater`` 前释放加载线程（``closeEvent`` 在 deleteLater 路径可能不调）。"""
+        if self._prepare_spreadsheet_destroy_done:
+            return
+        self._prepare_spreadsheet_destroy_done = True
+        self._loader.shutdown()
+        self._generation.shutdown()
+        self._goal_seek.shutdown()
 
-    def _on_header_state_changed(self) -> None:
-        self._update_corner_toggle_geometry()
-        self._update_status()
-
-    def _apply_column_config(self, visible_columns: list[str], editable_columns: list[str]) -> None:
-        all_columns = [str(c) for c in self._model.dataframe.columns]
-        visible_set = {str(c) for c in visible_columns}
-        editable_set = {str(c) for c in editable_columns}
-        self._visible_columns = visible_set
-        self._editable_columns = editable_set
-        self._model.set_editable_columns(editable_set)
-
-        for index, column_name in enumerate(all_columns):
-            self._table.setColumnHidden(index, column_name not in visible_set)
-
-        self._refresh_batch_generate_ui()
-
-    def _current_dialog_visible_columns(self, columns: list[str]) -> list[str]:
-        if not self._visible_columns:
-            return [str(c) for c in columns]
-        return [str(c) for c in columns if str(c) in self._visible_columns]
-
-    def _current_editable_columns(self, columns: list[str]) -> list[str]:
-        if not self._editable_columns:
-            return [str(c) for c in columns]
-        return [c for c in columns if str(c) in self._editable_columns]
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        """取消挂起的表格加载任务后再销毁。"""
+        self.prepare_destroy()
+        super().closeEvent(event)
 
 
 __all__ = ["SpreadsheetTab"]

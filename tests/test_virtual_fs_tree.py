@@ -101,6 +101,19 @@ class TestCreateFile:
         with pytest.raises(VirtualFsError, match="同名"):
             vfs.create_file(ROOT_NODE_ID, "a.txt", b"2")
 
+    def test_list_children_folders_before_files(self, vfs: VirtualFsService) -> None:
+        vfs.create_file(ROOT_NODE_ID, "a.txt", b"1")
+        vfs.create_folder(ROOT_NODE_ID, "z_folder")
+        assert [n.name for n in vfs.list_children(ROOT_NODE_ID)] == ["z_folder", "a.txt"]
+
+    def test_clone_file_uses_copy_names(self, vfs: VirtualFsService) -> None:
+        src = vfs.create_file(ROOT_NODE_ID, "a.txt", b"1")
+        c1 = vfs.clone_node_to_parent(src.id, ROOT_NODE_ID)
+        c2 = vfs.clone_node_to_parent(src.id, ROOT_NODE_ID)
+        assert c1.name == "a copy.txt"
+        assert c2.name == "a copy(1).txt"
+        assert vfs.read_file_bytes(c1.id) == b"1"
+
 
 class TestRename:
     def test_rename_file(self, vfs: VirtualFsService) -> None:
@@ -183,6 +196,16 @@ class TestRecycleBin:
         assert bin_dto.extra.get(FX_RECYCLE_BIN_MARKER_KEY) is True
         again = vfs.ensure_recycle_bin_folder()
         assert again.id == bin_dto.id
+
+    def test_ordered_child_ids_puts_recycle_bin_last(self, vfs: VirtualFsService) -> None:
+        """与目录树缓存一致：根下列表中回收站须排在末尾（删除时用行号对齐模型）。"""
+        vfs.create_folder(ROOT_NODE_ID, "a")
+        bin_dto = vfs.ensure_recycle_bin_folder()
+        vfs.create_folder(ROOT_NODE_ID, "b")
+        ordered = vfs.ordered_child_ids(ROOT_NODE_ID)
+        assert ordered[-1] == bin_dto.id
+        raw_ids = [n.id for n in vfs.list_children(ROOT_NODE_ID)]
+        assert set(raw_ids) == set(ordered)
 
     def test_move_to_recycle_preserves_content_and_parent_meta(self, vfs: VirtualFsService) -> None:
         d = vfs.create_folder(ROOT_NODE_ID, "work")
@@ -288,6 +311,31 @@ class TestImportLocal:
         sub_kids = vfs.list_children(sub_id)
         assert len(sub_kids) == 1
         assert sub_kids[0].name == "leaf.txt"
+
+    def test_import_skips_office_lock_file(
+        self,
+        vfs: VirtualFsService,
+        tmp_path: Path,
+    ) -> None:
+        """单文件导入时 ``~$`` 锁文件直接忽略，不写入 VFS。"""
+        lock = tmp_path / "~$Report.docx"
+        lock.write_text("x", encoding="utf-8")
+        assert vfs.import_local_path(lock, ROOT_NODE_ID) is None
+        assert vfs.find_child_file_by_name(ROOT_NODE_ID, lock.name) is None
+
+    def test_import_directory_skips_nested_office_lock(
+        self,
+        vfs: VirtualFsService,
+        tmp_path: Path,
+    ) -> None:
+        tree = tmp_path / "tree"
+        tree.mkdir()
+        (tree / "ok.txt").write_text("z", encoding="utf-8")
+        (tree / "~$x.docx").write_text("lock", encoding="utf-8")
+        root_folder = vfs.import_local_path(tree, ROOT_NODE_ID)
+        kids = {n.name: n for n in vfs.list_children(root_folder.id)}
+        assert "ok.txt" in kids
+        assert "~$x.docx" not in kids
 
     def test_import_cancel_check_raises(self, vfs: VirtualFsService, tmp_path: Path) -> None:
         tree = tmp_path / "tree"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fx.services.virtual_fs import VirtualFsService
-from fx.ui.builtin_actions import normalize_delete_targets
+from fx.ui.actions.delete import normalize_delete_targets
 
 
 def test_normalize_drops_child_when_parent_selected(vfs: VirtualFsService) -> None:

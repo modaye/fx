@@ -3,11 +3,49 @@
 from __future__ import annotations
 
 import math
-from copy import deepcopy
+from collections.abc import Iterable
 from typing import Any
 
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt
+from PySide6.QtGui import QColor
+
+from fx.services.validity_row_highlight import (
+    ValidityHighlightSettings,
+    ValidityRowTier,
+    compute_row_validity_tiers,
+)
+from fx.ui.user_preferences import (
+    read_validity_column_substring,
+    read_validity_expired_bg_color,
+    read_validity_highlight_enabled,
+    read_validity_urgent_bg_color,
+    read_validity_urgent_within_days,
+    read_validity_warn_bg_color,
+    read_validity_warn_within_days,
+)
+
+
+_ZEBRA_BACKGROUND = QColor("#FAFAFA")
+_STALE_FORMULA_BACKGROUND = QColor("#FFF4CC")
+
+
+def _sparse_formula_grid(
+    formula_grid: list[list[str | None]] | None,
+    nrows: int,
+    ncols: int,
+) -> dict[tuple[int, int], str]:
+    """只留下有公式文本的坐标。未提供网格，或形状对不上时，返回空映射。"""
+    if formula_grid is None or len(formula_grid) != nrows:
+        return {}
+    found: dict[tuple[int, int], str] = {}
+    for row_index, row in enumerate(formula_grid):
+        if len(row) != ncols:
+            return {}
+        for col_index, cell in enumerate(row):
+            if cell:
+                found[(row_index, col_index)] = str(cell)
+    return found
 
 
 class DataFrameTableModel(QAbstractTableModel):
@@ -15,6 +53,7 @@ class DataFrameTableModel(QAbstractTableModel):
     表格视图的数据源：支持按列编辑权限、行勾选状态与脏标记。
 
     用于内置数据表 Tab（CSV / Parquet / JSON / Excel 等）的展示与就地编辑。
+    若 ``read_only=True``，则禁止编辑且不产生脏数据。
     """
 
     def __init__(
@@ -22,15 +61,58 @@ class DataFrameTableModel(QAbstractTableModel):
         df: pd.DataFrame | None = None,
         *,
         editable_columns: set[str] | None = None,
+        read_only: bool = False,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
+        self._read_only = read_only
         self._df = df if df is not None else pd.DataFrame()
-        r, c = len(self._df), len(self._df.columns)
-        self._formula: list[list[str | None]] = [[None for _ in range(c)] for _ in range(r)]
+        # 只记录真正含公式的格子。预览加载不带公式，不再按行×列铺一张空表。
+        self._formula: dict[tuple[int, int], str] = {}
         self._editable_columns = editable_columns or set()
         self._dirty = False
-        self._checked_rows: set[int] = set(range(len(self._df)))
+        self._dirty_cells: set[tuple[int, int]] = set()
+        self._stale_formula_cells: set[tuple[int, int]] = set()
+        self._checked_rows: set[int] = set()
+        self._row_expiry_bg: list[QColor | None] = []
+
+    def refresh_validity_row_backgrounds(self) -> None:
+        """在全局「有效期行底色」设置变更后重新计算并刷新背景。"""
+        self._recompute_validity_row_backgrounds()
+        if self.rowCount() > 0 and self.columnCount() > 0:
+            tl = self.index(0, 0)
+            br = self.index(self.rowCount() - 1, self.columnCount() - 1)
+            self.dataChanged.emit(tl, br, [Qt.ItemDataRole.BackgroundRole])
+
+    def _recompute_validity_row_backgrounds(self) -> None:
+        n = len(self._df)
+        if n == 0:
+            self._row_expiry_bg = []
+            return
+        if not read_validity_highlight_enabled():
+            self._row_expiry_bg = [None] * n
+            return
+        settings = ValidityHighlightSettings(
+            enabled=True,
+            column_substring=read_validity_column_substring(),
+            urgent_within_days=read_validity_urgent_within_days(),
+            warn_within_days=read_validity_warn_within_days(),
+        )
+        tiers = compute_row_validity_tiers(self._df, settings)
+        c_exp = read_validity_expired_bg_color()
+        c_urg = read_validity_urgent_bg_color()
+        c_war = read_validity_warn_bg_color()
+        brushes: list[QColor | None] = []
+        for t in tiers:
+            if t == ValidityRowTier.EXPIRED:
+                brushes.append(c_exp)
+            elif t == ValidityRowTier.URGENT:
+                brushes.append(c_urg)
+            elif t == ValidityRowTier.WARN:
+                brushes.append(c_war)
+            else:
+                brushes.append(None)
+        self._row_expiry_bg = brushes
 
     @property
     def dataframe(self) -> pd.DataFrame:
@@ -43,36 +125,89 @@ class DataFrameTableModel(QAbstractTableModel):
 
     def set_dirty(self, val: bool) -> None:
         self._dirty = val
+        if not val:
+            self._dirty_cells.clear()
 
     def set_dataframe(
         self,
         df: pd.DataFrame,
         *,
         formula_grid: list[list[str | None]] | None = None,
+        preserve_checked_rows: Iterable[int] | None = None,
     ) -> None:
         """
         设置表格数据。Excel 场景下 ``formula_grid`` 与 ``DataFrame`` 形状一致；
         非空项表示该格为公式（编辑时展示 ``=...``，展示仍优先显示 ``DataFrame`` 中的缓存值，直至重算）。
+
+        ``preserve_checked_rows`` 给出仍应保持勾选的行号。未传入时清空勾选。
+        超出新表范围的行号会被丢掉。
         """
         self.beginResetModel()
         self._df = df
         nrows, ncols = len(df), len(df.columns)
-        if (
-            formula_grid is not None
-            and len(formula_grid) == nrows
-            and all(len(row) == ncols for row in formula_grid)
-        ):
-            self._formula = deepcopy(formula_grid)
-        else:
-            self._formula = [[None for _ in range(ncols)] for _ in range(nrows)]
+        self._formula = _sparse_formula_grid(formula_grid, nrows, ncols)
         self._dirty = False
-        self._checked_rows = set(range(nrows))
+        self._dirty_cells.clear()
+        self._stale_formula_cells.clear()
+        if preserve_checked_rows is None:
+            self._checked_rows = set()
+        else:
+            self._checked_rows = {int(row) for row in preserve_checked_rows if 0 <= int(row) < nrows}
+        self._recompute_validity_row_backgrounds()
         self.endResetModel()
 
     @property
     def formula_grid(self) -> list[list[str | None]]:
         """与 ``dataframe`` 同形状的公式网格；非 ``None`` 表示该单元格为公式字符串。"""
-        return self._formula
+        rows, cols = len(self._df), len(self._df.columns)
+        grid: list[list[str | None]] = [[None for _ in range(cols)] for _ in range(rows)]
+        for (row, col), text in self._formula.items():
+            if 0 <= row < rows and 0 <= col < cols:
+                grid[row][col] = text
+        return grid
+
+    def dirty_cells(self) -> list[tuple[int, int]]:
+        """当前会话中被用户直接编辑过的单元格坐标（0-based 行列）。"""
+        return sorted(self._dirty_cells)
+
+    def dirty_cell_count(self) -> int:
+        return len(self._dirty_cells)
+
+    def stale_formula_count(self) -> int:
+        return len(self._stale_formula_cells)
+
+    def mark_all_formula_cells_stale(self) -> None:
+        """
+        将当前表中的全部公式格标为“结果可能过时”。
+
+        用于 Excel 保存后保留旧缓存展示值，但提醒用户该结果尚未重算。
+        """
+        stale = set(self._formula)
+        if stale == self._stale_formula_cells:
+            return
+        changed = stale | self._stale_formula_cells
+        self._stale_formula_cells = stale
+        self._emit_cells_changed(
+            changed,
+            [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ToolTipRole],
+        )
+
+    def clear_stale_formula_flags(self) -> None:
+        """清除全部公式过时标记（例如 Excel 重算后重新加载）。"""
+        if not self._stale_formula_cells:
+            return
+        changed = set(self._stale_formula_cells)
+        self._stale_formula_cells.clear()
+        self._emit_cells_changed(
+            changed,
+            [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ToolTipRole],
+        )
+
+    def _emit_cells_changed(self, cells: Iterable[tuple[int, int]], roles: list[int]) -> None:
+        for row, col in cells:
+            if 0 <= row < self.rowCount() and 0 <= col < self.columnCount():
+                idx = self.index(row, col)
+                self.dataChanged.emit(idx, idx, roles)
 
     def set_editable_columns(self, cols: set[str]) -> None:
         self._editable_columns = cols
@@ -90,12 +225,15 @@ class DataFrameTableModel(QAbstractTableModel):
             return None
         row, col = index.row(), index.column()
         if role == Qt.ItemDataRole.EditRole:
-            f_text = self._formula[row][col]
+            f_text = self._formula.get((row, col))
             if f_text:
                 return str(f_text)
-        value = self._df.iloc[row, col]
 
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
+            # ``iat`` 只取一个标量。可见区域才会进来，不扫描整表。
+            value = self._df.iat[row, col]
+            if isinstance(value, str):
+                return value
             try:
                 if pd.isna(value):
                     return ""
@@ -107,11 +245,28 @@ class DataFrameTableModel(QAbstractTableModel):
                 return ""
             return str(value)
 
-        if role == Qt.ItemDataRole.BackgroundRole:
-            if row % 2 == 1:
-                from PySide6.QtGui import QColor
+        if role == Qt.ItemDataRole.ToolTipRole:
+            tips: list[str] = []
+            f_text = self._formula.get((row, col))
+            if f_text:
+                tips.append(f"公式: {f_text}")
+            if (row, col) in self._stale_formula_cells:
+                tips.append("当前显示为上次缓存结果，公式结果可能已过时；请使用“用 Excel 重算公式”刷新。")
+            if tips:
+                return "\n".join(tips)
+            return None
 
-                return QColor("#FAFAFA")
+        if role == Qt.ItemDataRole.BackgroundRole:
+            exp: QColor | None = None
+            if row < len(self._row_expiry_bg):
+                exp = self._row_expiry_bg[row]
+            if exp is not None:
+                return exp
+            if (row, col) in self._stale_formula_cells:
+                return _STALE_FORMULA_BACKGROUND
+            if row % 2 == 1:
+                return _ZEBRA_BACKGROUND
+            return None
 
         return None
 
@@ -121,6 +276,8 @@ class DataFrameTableModel(QAbstractTableModel):
         value: Any,
         role: int = Qt.ItemDataRole.EditRole,
     ) -> bool:
+        if self._read_only:
+            return False
         if not index.isValid() or role != Qt.ItemDataRole.EditRole:
             return False
         row, col = index.row(), index.column()
@@ -130,21 +287,40 @@ class DataFrameTableModel(QAbstractTableModel):
             return False
 
         text = (str(value).strip() if value is not None else "")
+        pos = (row, col)
+        had_formula_before = (row, col) in self._formula
 
         if text.startswith("="):
-            self._formula[row][col] = text
+            self._formula[pos] = text
+            cur = self._df.iloc[row, col]
+            should_fill_display = False
+            if not had_formula_before:
+                should_fill_display = True
+            try:
+                should_fill_display = should_fill_display or bool(pd.isna(cur))
+            except (TypeError, ValueError):
+                pass
+            if cur is None or str(cur).strip() == "" or str(cur).strip().startswith("="):
+                should_fill_display = True
+            if should_fill_display:
+                self._df.iloc[row, col] = text
             self._dirty = True
+            self._dirty_cells.add(pos)
+            self._stale_formula_cells.add(pos)
             self.dataChanged.emit(
                 index,
                 index,
                 [
                     Qt.ItemDataRole.DisplayRole,
                     Qt.ItemDataRole.EditRole,
+                    Qt.ItemDataRole.BackgroundRole,
+                    Qt.ItemDataRole.ToolTipRole,
                 ],
             )
             return True
 
-        self._formula[row][col] = None
+        self._formula.pop(pos, None)
+        self._stale_formula_cells.discard(pos)
         old_dtype = self._df[col_name].dtype
         coerced: Any = text
         try:
@@ -157,12 +333,15 @@ class DataFrameTableModel(QAbstractTableModel):
 
         self._df.iloc[row, col] = coerced
         self._dirty = True
+        self._dirty_cells.add(pos)
         self.dataChanged.emit(
             index,
             index,
             [
                 Qt.ItemDataRole.DisplayRole,
                 Qt.ItemDataRole.EditRole,
+                Qt.ItemDataRole.BackgroundRole,
+                Qt.ItemDataRole.ToolTipRole,
             ],
         )
         return True
@@ -170,6 +349,8 @@ class DataFrameTableModel(QAbstractTableModel):
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:  # noqa: N802
         base = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
         if not index.isValid():
+            return base
+        if self._read_only:
             return base
         col_name = self._df.columns[index.column()]
         if not self._editable_columns or col_name in self._editable_columns:

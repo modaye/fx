@@ -1,4 +1,4 @@
-"""TemplateEngineService：表格后处理删除「整行空白」而非「含关键字子串」的行。"""
+"""模板后处理：表格删除「整行空白」而非「含关键字子串」的行，以及子文档报错文案。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,43 @@ from pathlib import Path
 
 from docx import Document
 
-from fx.services.template_engine_service import TemplateEngineService
+from fx.services.template_engine.postprocess import postprocess_document
+from fx.services.template_engine.subdocuments import (
+    format_subdoc_section_mismatch_detail,
+    subdoc_user_facing_reference,
+)
+
+
+def test_format_subdoc_section_mismatch_detail_when_subdoc_has_more_sections() -> None:
+    detail = format_subdoc_section_mismatch_detail(6, 14)
+    assert "14" in detail
+    assert "6" in detail
+    assert "-8" in detail
+    assert "越界" in detail
+
+
+def test_format_subdoc_section_mismatch_detail_when_counts_unknown() -> None:
+    detail = format_subdoc_section_mismatch_detail(-1, 3)
+    assert "无法读取" in detail
+
+
+def test_subdoc_user_facing_reference_hides_batch_cache_path(tmp_path: Path) -> None:
+    """批量物化到 .fx-cache/batch-docx 的临时路径不应出现在用户可读说明中。"""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    cache = ws / ".fx-cache" / "batch-docx" / "fx-tpl-deadbeef.docx"
+    cache.parent.mkdir(parents=True)
+    cache.touch()
+    assert subdoc_user_facing_reference(str(cache.resolve()), ws) == "数据表中该列所指向的子文档"
+
+
+def test_subdoc_user_facing_reference_shows_workspace_relative(tmp_path: Path) -> None:
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    rel = ws / "reports" / "part.docx"
+    rel.parent.mkdir(parents=True)
+    rel.touch()
+    assert subdoc_user_facing_reference("reports/part.docx", ws) == "reports/part.docx"
 
 
 def test_postprocess_removes_only_fully_empty_table_rows(tmp_path: Path) -> None:
@@ -22,8 +58,7 @@ def test_postprocess_removes_only_fully_empty_table_rows(tmp_path: Path) -> None
     path = tmp_path / "cleanup.docx"
     doc.save(path)
 
-    svc = TemplateEngineService()
-    svc._postprocess_document(path, ["MARK"])  # noqa: SLF001
+    postprocess_document(path, ["MARK"])
 
     out = Document(str(path))
     rows = out.tables[0].rows
@@ -46,8 +81,7 @@ def test_postprocess_second_table_unmarked_when_first_matches(tmp_path: Path) ->
     path = tmp_path / "two_tables.docx"
     doc.save(path)
 
-    svc = TemplateEngineService()
-    svc._postprocess_document(path, ["KEY"])  # noqa: SLF001
+    postprocess_document(path, ["KEY"])
 
     out = Document(str(path))
     assert len(out.tables[0].rows) == 1

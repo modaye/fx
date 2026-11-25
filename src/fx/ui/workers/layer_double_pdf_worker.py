@@ -1,4 +1,4 @@
-"""在后台线程中执行 layer 子项目的 Word → 双层 PDF，避免阻塞 UI。"""
+"""在后台线程中执行 layer 子项目的 Office → 双层 PDF，避免阻塞 UI。"""
 
 from __future__ import annotations
 
@@ -24,10 +24,10 @@ def _user_message_for_layer_failure(exc: BaseException) -> str:
     ):
         msg += (
             "\n\n【排查】\n"
-            "• PaddleOCR-json：设置环境变量 LAYER_PADDLEOCR_EXE 指向 PaddleOCR-json.exe，"
-            "或将 PaddleOCR-json_v1.4.1_windows_x64 放在 layer 项目根目录（与 pyproject 同级）"
-            "或 layer 包目录下。\n"
-            "• Word：需本机可调用 Word.Application；确认临时 .docx 可被打开。\n"
+            "• oar-ocr-json：设置环境变量 LAYER_OAROCR_EXE 指向 oar-ocr-json.exe，"
+            "或在 layer/oar-ocr-json 下执行 cargo build --release"
+            "（产物在 build/oar-ocr-json/release，分发用 nox -s share）。\n"
+            "• Office：需本机可调用 Word/Excel；确认源文件可被打开。\n"
             "完整错误见日志（logging / 控制台）。"
         )
     return msg
@@ -35,22 +35,22 @@ def _user_message_for_layer_failure(exc: BaseException) -> str:
 
 class LayerDoublePdfWorker(QThread):
     """
-    将单个 ``.docx`` 转为双层 PDF（页面栅格化为图像层，并根据 OCR 写入可选中透明文本层）。
+    将单个 Word/Excel 转为双层 PDF（页面栅格化为图像层，并根据 OCR 写入可选中透明文本层）。
 
-    实际转换由 ``layer`` 工作区包完成（Word COM + PyMuPDF + PaddleOCR-json）；本线程只做调度，
+    实际转换由 ``layer`` 工作区包完成（Office COM + PyMuPDF + oar-ocr-json）；本线程只做调度，
     以便主界面响应。宿主应为 :class:`~PySide6.QtCore.QObject` 子类（如主窗口），便于随窗口释放。
 
     ``layer`` 在 :meth:`run` 内惰性导入，避免在仅加载 fx 模块时即初始化 OCR 子进程。
-    """
 
-    STAGE_TOTAL = 3
-    """阶段总数，供状态栏进度条 ``total`` 使用。"""
+    进度为**不确定型**（``current=0`` 且 ``total=0``）：转换过程无法提供真实分步进度，
+    状态栏仅更新说明文字，避免虚假的「1/3、2/3」阶段误导用户。
+    """
 
     DEFAULT_DPI = 300
     """与 ``layer.run_task`` 默认栅格化 DPI 对齐。"""
 
     progress = Signal(int, int, str)
-    """阶段当前步、总步数、状态说明。"""
+    """``current, total, status_text``；``total<=0`` 时表示不确定进度。"""
 
     finished_ok = Signal(str)
     """成功时发出生成 PDF 的绝对路径字符串。"""
@@ -70,6 +70,9 @@ class LayerDoublePdfWorker(QThread):
         self._pdf = pdf_path
         self._dpi = dpi
 
+    def _emit_status(self, msg: str) -> None:
+        self.progress.emit(0, 0, msg)
+
     def run(self) -> None:  # type: ignore[override]
         docx = self._docx.resolve()
         pdf = self._pdf.resolve()
@@ -80,23 +83,18 @@ class LayerDoublePdfWorker(QThread):
                 pdf,
                 self._dpi,
             )
-            self.progress.emit(
-                1,
-                self.STAGE_TOTAL,
-                "正在调用 layer：Word 导出与 OCR 双层合成（可能较久）…",
-            )
-            # 惰性导入：避免 import fx 时拉起 PaddleOCR-json 子进程
-            from layer import main as layer_word_to_double_pdf
+            self._emit_status("正在转换 Office → 双层 PDF（可能较久）…")
+            # 惰性导入：避免 import fx 时拉起 oar-ocr-json 子进程
+            from layer import main as layer_office_to_double_pdf
 
-            self.progress.emit(2, self.STAGE_TOTAL, "layer 处理中…")
-            out = layer_word_to_double_pdf(
+            out = layer_office_to_double_pdf(
                 str(docx),
                 dpi=self._dpi,
                 output_path=str(pdf),
             )
             resolved = Path(out).resolve()
             _LOG.info("Layer 双层 PDF 完成: %s", resolved)
-            self.progress.emit(self.STAGE_TOTAL, self.STAGE_TOTAL, "转换完成，等待写入…")
+            self._emit_status("转换完成，等待写入…")
             self.finished_ok.emit(str(resolved))
         except Exception as e:  # noqa: BLE001
             self.failed.emit(_user_message_for_layer_failure(e))

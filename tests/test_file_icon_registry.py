@@ -33,3 +33,18 @@ def test_build_default_registry_has_parquet_and_docx(qapp) -> None:  # noqa: ARG
     p = reg.icon_for_node(name="y.parquet", kind="file", mime_type=None)
     assert not d.isNull()
     assert not p.isNull()
+
+
+def test_docx_corrupt_extra_uses_damaged_icon(qapp) -> None:  # noqa: ARG001
+    from fx.domain.vfs_node_extra import DOCX_INTEGRITY_CORRUPT, FX_DOCX_INTEGRITY_KEY
+
+    reg = build_default_file_icon_registry()
+    normal = reg.icon_for_node(name="a.docx", kind="file", mime_type=None)
+    bad = reg.icon_for_node(
+        name="a.docx",
+        kind="file",
+        mime_type=None,
+        extra={FX_DOCX_INTEGRITY_KEY: DOCX_INTEGRITY_CORRUPT},
+    )
+    assert not bad.isNull()
+    assert normal.cacheKey() != bad.cacheKey()

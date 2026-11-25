@@ -1,7 +1,7 @@
 [project]
 name = "layer"
-version = "0.1.1"
-description = "Add your description here"
+version = "0.2.0"
+description = "Word/Excel 转双层 PDF（COM 导出 + OCR 透明文本层）"
 readme = "README.md"
 authors = [
     { name = "modaye", email = "44232619+modaye@users.noreply.github.com" }
@@ -10,6 +10,7 @@ requires-python = ">=3.13"
 dependencies = [
     "loguru>=0.7.3",
     "pillow>=10.0.0",
+    "psutil>=7.0.0",
     "pymupdf>=1.27.2.3",
     "pywin32>=306 ; sys_platform == 'win32'",
 ]
@@ -20,6 +21,3 @@ layer = "layer:main"
 [build-system]
 requires = ["uv_build>=0.10.7,<0.11.0"]
 build-backend = "uv_build"
-
-
-

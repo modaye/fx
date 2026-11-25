@@ -1,5 +1,5 @@
 """
-将 .docx 转为应用内 HTML 预览（段落、表格、样式与占位符高亮）。
+将 .docx 转为应用内 HTML 预览（Mammoth 主路径；python-docx 侧保留变量提取与结构备用转换）。
 
 与 py-tplx ``services/docx_converter.py`` 中 ``DocxConverter`` 的预览与结构提取
 部分对齐；应用内不改写 docx（无 in-place 编辑 API）。
@@ -12,9 +12,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+import mammoth
 from docx import Document
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from loguru import logger
 
 _VAR_RE = re.compile(r"(\{\{.*?\}\}|\{%.*?%\})")
 
@@ -109,6 +111,11 @@ class DocxHtmlPreview:
         return blocks
 
     def to_html(self, doc: Document) -> str:
+        """
+        使用 python-docx 结构遍历生成 HTML（保留作备用；界面预览请用 :meth:`to_preview_html`）。
+
+        与 :meth:`extract_variables` 共用同一 ``Document`` 实例时，可先 ``load`` 再分别调用。
+        """
         blocks = self.extract_structure(doc)
         html_parts: list[str] = [self._html_head()]
         for block in blocks:
@@ -119,8 +126,24 @@ class DocxHtmlPreview:
         html_parts.append("</div></body></html>")
         return "\n".join(html_parts)
 
+    def to_preview_html(self, path: Path) -> str:
+        """
+        使用 Mammoth 将 ``.docx`` 转为 HTML，供嵌入 ``QWebEngineView`` / ``QTextBrowser`` 预览。
+
+        Mammoth 基于文档 OOXML 生成更接近 Word 排版习惯的 HTML；模板占位符高亮在转换结果上后处理。
+        """
+        with Path(path).open("rb") as docx_file:
+            result = mammoth.convert_to_html(docx_file)
+        for msg in result.messages:
+            logger.debug("mammoth: {}", msg)
+        inner = result.value or ""
+        inner = self._highlight_vars(inner)
+        print(inner)
+        return self._html_head() + inner + "</div></body></html>"
+
     def to_html_file(self, path: Path) -> str:
-        return self.to_html(self.load(path))
+        """自路径加载 ``.docx`` 并生成预览 HTML（与 :meth:`to_preview_html` 相同）。"""
+        return self.to_preview_html(path)
 
     def _extract_para(self, para: Paragraph, index: int) -> ParagraphInfo:
         runs = []

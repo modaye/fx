@@ -9,7 +9,7 @@ from pathlib import Path
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine
 
-_registry_engine: Engine | None = None
+_registry_engines: dict[str, Engine] = {}
 
 
 def registry_db_path(app_data_dir: Path) -> Path:
@@ -21,18 +21,19 @@ def catalog_db_path(workspace_root: Path) -> Path:
 
 
 def registry_engine(app_data_dir: Path) -> Engine:
-    """懒加载的全局注册库引擎（单例）。"""
-    global _registry_engine
+    """按应用数据目录缓存注册库引擎：同一目录复用，不同目录（测试隔离）互不干扰。"""
     app_data_dir.mkdir(parents=True, exist_ok=True)
-    path = registry_db_path(app_data_dir)
-    url = f"sqlite:///{path.as_posix()}"
-    if _registry_engine is None:
-        _registry_engine = create_engine(
-            url,
+    path = registry_db_path(app_data_dir).resolve()
+    key = path.as_posix()
+    eng = _registry_engines.get(key)
+    if eng is None:
+        eng = create_engine(
+            f"sqlite:///{key}",
             echo=False,
             connect_args={"check_same_thread": False},
         )
-    return _registry_engine
+        _registry_engines[key] = eng
+    return eng
 
 
 def catalog_engine(workspace_root: Path) -> Engine:
@@ -56,9 +57,13 @@ def registry_session(app_data_dir: Path) -> Generator[Session, None, None]:
 
 @contextmanager
 def catalog_session(workspace_root: Path) -> Generator[Session, None, None]:
+    """短时打开工作空间 catalog 会话；退出时释放引擎，Windows 下避免 catalog.db 被占用。"""
     eng = catalog_engine(workspace_root)
-    with Session(eng) as session:
-        yield session
+    try:
+        with Session(eng) as session:
+            yield session
+    finally:
+        eng.dispose()
 
 
 def init_registry_db(app_data_dir: Path) -> None:
@@ -80,23 +85,26 @@ def init_catalog_db(workspace_root: Path, *, root_folder_name: str = "根目录"
     from fx.persistence.tables import VfsNodeRow
 
     eng = catalog_engine(workspace_root)
-    SQLModel.metadata.create_all(eng, tables=[VfsNodeRow.__table__])
-    root_id = "root"
-    with Session(eng) as session:
-        existing = session.get(VfsNodeRow, root_id)
-        if existing is None:
-            session.add(
-                VfsNodeRow(
-                    id=root_id,
-                    parent_id=None,
-                    name=root_folder_name,
-                    kind=NodeKind.FOLDER.value,
-                    order_index=0,
-                    storage_key=None,
-                    mime_type="inode/directory",
-                    size_bytes=None,
-                    extra={},
+    try:
+        SQLModel.metadata.create_all(eng, tables=[VfsNodeRow.__table__])
+        root_id = "root"
+        with Session(eng) as session:
+            existing = session.get(VfsNodeRow, root_id)
+            if existing is None:
+                session.add(
+                    VfsNodeRow(
+                        id=root_id,
+                        parent_id=None,
+                        name=root_folder_name,
+                        kind=NodeKind.FOLDER.value,
+                        order_index=0,
+                        storage_key=None,
+                        mime_type="inode/directory",
+                        size_bytes=None,
+                        extra={},
+                    )
                 )
-            )
-            session.commit()
-    return root_id
+                session.commit()
+        return root_id
+    finally:
+        eng.dispose()

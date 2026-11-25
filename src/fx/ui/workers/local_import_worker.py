@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QThread, Signal
-from sqlmodel import Session
 
 from fx.domain.file_conflict import normalize_file_conflict_strategy
-from fx.persistence.session import catalog_engine
-from fx.services.virtual_fs import ImportCancelled, VirtualFsService
-from fx.storage.port import StoragePort
+from fx.services.excel_metadata import excel_import_file_extra
+from fx.services.local_import_filters import should_skip_local_import_filename
+from fx.services.virtual_fs import ImportCancelled
+from fx.services.workspace_catalog import open_workspace_vfs
 
 
 def count_import_files(sources: list[Path]) -> int:
@@ -21,10 +22,11 @@ def count_import_files(sources: list[Path]) -> int:
         if not p.exists():
             continue
         if p.is_file():
-            n += 1
+            if not should_skip_local_import_filename(p.name):
+                n += 1
         else:
             for c in p.rglob("*"):
-                if c.is_file():
+                if c.is_file() and not should_skip_local_import_filename(c.name):
                     n += 1
     return n
 
@@ -52,6 +54,9 @@ class LocalImportWorker(QThread):
     interrupted = Signal()
     """用户取消（``requestInterruption``）或导入路径内触发 :class:`ImportCancelled`。"""
 
+    file_access_error = Signal(str, str)
+    """读取本机文件失败：``path``、错误说明。主线程须调用 :meth:`resolve_file_access_error`。"""
+
     all_finished = Signal()
     """全部顶层任务正常结束（未中断）。"""
 
@@ -69,6 +74,24 @@ class LocalImportWorker(QThread):
         self._target_parent_id = target_parent_id
         self._jobs = jobs
         self._conflict = normalize_file_conflict_strategy(conflict_strategy)
+        self._decision_event = Event()
+        self._decision: str | None = None
+        self._apply_all_decision: str | None = None
+        self._auto_retry_attempted: set[str] = set()
+
+    def resolve_file_access_error(self, decision: str, *, apply_all: bool = False) -> None:
+        """
+        主线程回复文件读取失败的处理策略。
+
+        ``decision`` 为 ``retry`` / ``skip`` / ``cancel``；``apply_all`` 为 True 时，
+        ``skip`` 和 ``cancel`` 会直接应用到后续同类错误，``retry`` 每个文件只自动重试一次，
+        避免同一被占用文件无限快速循环。
+        """
+        d = decision if decision in {"retry", "skip", "cancel"} else "cancel"
+        if apply_all:
+            self._apply_all_decision = d
+        self._decision = d
+        self._decision_event.set()
 
     def run(self) -> None:  # type: ignore[override]
         paths = [p.resolve() for p, _ in self._jobs]
@@ -76,21 +99,35 @@ class LocalImportWorker(QThread):
         if total <= 0:
             total = 1
 
-        engine = catalog_engine(self._root)
-        session = Session(engine)
         cancelled = False
 
         def cancel_check() -> bool:
             return self.isInterruptionRequested()
 
-        try:
-            vfs = VirtualFsService(session, StoragePort(self._root))
+        with open_workspace_vfs(self._root) as vfs:
             done = 0
 
             def tick(fname: str) -> None:
                 nonlocal done
                 done += 1
                 self.progress.emit(min(done, total), total, fname)
+
+            def handle_read_error(path: Path, error: Exception) -> str:
+                key = str(path.resolve())
+                if self._apply_all_decision is not None:
+                    if self._apply_all_decision != "retry":
+                        return self._apply_all_decision
+                    if key not in self._auto_retry_attempted:
+                        self._auto_retry_attempted.add(key)
+                        return "retry"
+
+                self._decision = None
+                self._decision_event.clear()
+                self.file_access_error.emit(key, str(error))
+                while not self._decision_event.wait(0.1):
+                    if cancel_check():
+                        return "cancel"
+                return self._decision or "cancel"
 
             self.progress.emit(0, total, "开始导入…")
 
@@ -105,8 +142,9 @@ class LocalImportWorker(QThread):
                     dto = vfs.import_local_path(
                         src_path,
                         self._target_parent_id,
-                        excel_visible_sheets=excel_sheets,
+                        file_extra=excel_import_file_extra(src_path.name, excel_sheets),
                         on_file_imported=tick,
+                        on_file_read_error=handle_read_error,
                         conflict=self._conflict,
                         cancel_check=cancel_check,
                     )
@@ -121,9 +159,6 @@ class LocalImportWorker(QThread):
                 self.interrupted.emit()
             else:
                 self.all_finished.emit()
-        finally:
-            session.close()
-            engine.dispose()
 
 
 __all__ = ["LocalImportWorker", "count_import_files"]

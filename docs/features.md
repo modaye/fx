@@ -34,6 +34,7 @@
 | 同级 `order_index` / `reorder_within_parent` | ✅ | API 已有；树拖拽不按行序重排 |
 | 本地路径导入（复制进工作区） | ✅ | `LocalImportWorker`（`QThread`）：**文件计数在子线程**，状态栏先不确定进度再显示按文件进度；**关闭窗口时可取消导入**（协作式 `requestInterruption` + `ImportCancelled`）；导入大目录完成后子树节点数 **>800** 时用 `invalidate_and_reset` 刷新树，避免逐行 `beginInsertRows` 长时间卡住（≤800 仍用 `notify_subtree_inserted_bfs` 保持增量体验） |
 | 多选 | ✅ | 扩展选择；批量删除等 |
+| 引用目录 | ✅ | 按数据表某一列匹配源文件夹中的文件或文件夹，紫色图标、蓝色正体。创建在工作空间顶层，默认名称是「本次人员」。目录结构和文件名只读；检查证件、提取信息、校验 Word 和导出会处理匹配到的原文件。表格变化后名单跟着变 |
 | 软删除 / 回收站 | ⬜ | — |
 | 虚拟路径栏 / 全局搜索 | ⬜ | — |
 
@@ -88,11 +89,12 @@
 | PDF 内置预览 Tab（与 py-tplx 同款工具条：翻页、跳转、缩放、适合宽度/页、单/多页） | ✅ | `PdfPreviewTab` / QtPdf；`preview_toolbar_styles` |
 | DOCX HTML 预览（工具条 + 模板变量摘要；WebEngine 优先） | ✅ | `DocxHtmlPreview.extract_variables` + `DocxPreviewTab` |
 | 注册表扩展特殊 Tab | ✅ | `SpecialTabRegistry` |
+| **DWG/DXF 内置预览与编辑**（缩放、平移、拾取、32 个绘图/修改命令、撤销重做；编辑后可写回工作区） | ✅ | `DwgPreviewTab` + `DwgPreviewTabProvider`（优先级 88）；画布来自 `cad_editor`，DWG 读写来自 `cadcore`（Rust 扩展，随仓库 `thirdparty/`）；`cadcore` 不可用时自动跳过注册，回落系统程序 |
 | 无预览类型：写临时文件并系统默认打开 | ✅ | — |
 | CSV / Parquet / JSON / 整本 xlsx 内置表格 Tab | ✅ | `SpreadsheetTab` + `SpreadsheetTabProvider`（优先于系统打开） |
-| Excel（xlsx/xlsm）表 Tab：**展示**为 pandas 读入 + 剔除隐藏列后，用 `data_only=True` 再读 XML **公式缓存**合并进 DataFrame（与 `read_formula_grid` 行列对齐）；**编辑**时公式格显示 `=...`；**保存**走 `formula_grid` + openpyxl 写回；可选 **Excel 重算**（xlwings）；排查可用 loguru `[excel]` 日志 | ✅ | `excel_workbook_editor.py`、`DataFrameTableModel`、`spreadsheet_tab.py` |
+| Excel（xlsx/xlsm）表 Tab：**展示**为 pandas 读入 + 剔除隐藏列后，用 `data_only=True` 再读 XML **公式缓存**合并进 DataFrame（与 `read_formula_grid` 行列对齐）；**编辑**时公式格显示 `=...`；**保存**走 `formula_grid` + openpyxl 写回；可选 **Excel 重算**（xlwings）；排查可用 loguru `[excel]` 日志 | ✅ | `excel_workbook_editor.py`、`DataFrameTableModel`、`spreadsheet_tab.py`、`spreadsheet_columns.py` |
 | Excel 虚拟 sheet 子行单击 | ✅ | 同 `SpreadsheetTab`；无表切换器；树上点其他 sheet 仍可在同一 Tab 内切换内容 |
-| 数据表 + 约定列批量生成 Word（docxtpl） | ✅ | 列见 `template_generation.py`；`批量生成 Word`、状态栏任务；**任务中心 Tab**（视图菜单 / 工具栏）汇总历史、进度与错误详情 |
+| 数据表 + 约定列批量生成 Word / Excel 模板文档 | ✅ | 列见 `template_generation.py`；模板格式由单元格后缀决定（`.docx` / `.xlsx`），按 `RendererRegistry` 分派；`批量生成文档`、状态栏任务；**任务中心 Tab**（视图菜单 / 工具栏）汇总历史、进度与错误详情 |
 
 ---
 
@@ -111,10 +113,16 @@
 | 功能 | 状态 | 说明 |
 |------|------|------|
 | 内置：打开、另存为、重命名、删除、新建等 | ✅ | `builtin_actions.py` |
-| 单 DOCX → 转换pdf（docx2pdf、QThread + 状态栏任务；VFS 同目录） | ✅ | `document_action_providers.py` + `workers/docx2pdf_worker.py` |
+| 单 DOCX → 转换pdf（docx2pdf、QThread + 状态栏任务；VFS 同目录） | ✅ | `document_actions/pdf_export.py` + `workers/docx2pdf_worker.py` |
 | 多 DOCX → 合并（另存为本机路径） | ✅ | `merge_docx_files`；系统「另存为」 |
 | 多 PDF → 合并（虚拟目录内仅输文件名） | ✅ | `merge_pdf_files` + `OutputFilenameDialog` + `on_tree_node_created` |
 | 树上与文件夹表中均可触发（多选语义一致） | ⚙️ | 依赖各 `ActionProvider` 的 `applies_to` |
+| 文件夹右键：**校验 Word 文档…** | ✅ | 递归检查 .docx/.docm；损坏项树上标红，明细进任务中心 |
+| 文件夹右键：**检查证件有效期…** | ✅ | OCR 判定过期/临期/不合格/待核对；Excel 写到同级「证件扫描结果」，表内无汇总文字 |
+| 文件夹右键：**提取证件信息…** | ✅ | 按证件类型抽字段并**一类证件出一个 Excel**；同样写入「证件扫描结果」 |
+| 导航面板：**检查证件有效期** / **提取证件信息** | ✅ | 默认显示；选择本机文件夹扫描，不依赖工作区 |
+| 设置 → **证件有效期规则…** | ✅ | 规则表编辑 + **Excel 导入导出**（枚举列带下拉），旧 JSON 仍可导入 |
+| 设置 → **证件信息提取设置…** | ✅ | 类型与列映射，以及可编辑的字段提取规则（同义词、取值方式），分别存 `cert_profiles.json` / `cert_field_rules.json` |
 
 ---
 

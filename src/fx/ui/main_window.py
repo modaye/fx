@@ -1,229 +1,211 @@
-"""主窗口：菜单、工作空间、左侧树、右侧多 Tab 文本编辑。"""
+"""主窗口装配层：菜单、工具栏、工作空间与左右两个区域控制器的组装。
+
+左侧树交互在 :mod:`fx.ui.tree_area`，右侧多 Tab 文档区在 :mod:`fx.ui.document_area`，
+设置对话框在 :mod:`fx.ui.settings_actions`；本文件保留 :class:`HostShell` 契约所需的面貌。
+"""
 
 from __future__ import annotations
 
-import traceback
-import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSettings, QSize, Qt, QThread, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
+from PySide6.QtCore import (
+    QLibraryInfo,
+    QModelIndex,
+    QSettings,
+    Qt,
+    QTranslator,
+)
+from PySide6.QtGui import QCloseEvent
+from loguru import logger
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
-    QDialogButtonBox,
-    QFileDialog,
-    QFormLayout,
-    QInputDialog,
-    QLineEdit,
-    QListWidget,
     QMainWindow,
-    QMenu,
     QMessageBox,
-    QPlainTextEdit,
-    QProgressDialog,
     QSplitter,
-    QTabWidget,
-    QToolBar,
-    QTreeView,
-    QVBoxLayout,
     QWidget,
 )
-from sqlmodel import Session
 
 from fx.constants import DEFAULT_WORKSPACE_DISPLAY_NAME
-from fx.domain.dtos import NodeDTO, WorkspaceSummaryDTO
+from fx.domain.dtos import NodeDTO
+from fx.license_gate import EXPIRY_WARNING_DAYS, license_summary
 from fx.paths import get_app_data_dir
-from fx.persistence.session import catalog_engine, registry_engine
-from fx.persistence.tables import WorkspaceRow
-from fx.services.excel_metadata import is_workbook_filename
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.services.workspace_registry import (
-    AppPaths,
-    WORKSPACE_ARCHIVE_EXTENSION,
-    WORKSPACE_ARCHIVE_FILE_FILTER,
-    WorkspaceRegistryService,
-)
-from fx.storage.port import StoragePort
-from fx.ui.builtin_actions import build_default_action_registry
-from fx.ui.action_registry import ActionContext
-from fx.ui.external_temp_sync import ExternalTempSyncWatcher
-from fx.ui.dialogs.data_import_dialog import DataImportDialog
-from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
-from fx.ui.dialogs.preferences_dialog import PreferencesDialog
-from fx.ui.components.status_bar import AppStatusBar
+from fx.persistence.task_records import TaskRecordRepository
 from fx.ui.signals import AppSignals
+from fx.services.workspace_catalog import WorkspaceCatalog
+from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
+from fx.services.workspace_session import WorkspaceSession
+from fx.ui.actions.registry import build_default_action_registry
+from fx.ui.cert_info_extract_ui import (
+    CertInfoExtractController,
+    run_cert_info_extract_for_local_folder,
+)
+from fx.ui.cert_scan_ui import CertScanController, run_cert_scan_for_local_folder
+from fx.services.external_edit import ExternalEditCommit, ExternalEditService
+from fx.ui.background_tasks import BackgroundTaskBoard
+from fx.ui.dialogs.cert_profile_settings_dialog import load_cert_extract_rules
+from fx.ui.dialogs.cert_rule_settings_dialog import load_cert_rules
+from fx.ui.dialogs.local_document_ops_dialog import show_local_document_ops_dialog
+from fx.ui.dialogs.license_activation_dialog import ensure_license_for_startup
+from fx.ui.document_actions.common import install_document_export_tasks
+from fx.ui.document_area import DocumentAreaController
+from fx.ui.document_area_deps import DocumentAreaDeps
+from fx.ui.local_import_controller import LocalImportController
+from fx.ui.main_window_chrome import ChromeDeps, MainWindowChrome
+from fx.ui.docx_integrity_ui import run_word_integrity_for_folder
+from fx.ui.components.status_bar import AppStatusBar
+from fx.services.docx_integrity import DocxIntegrityTaskResult
 from fx.ui.generation_task_center import GenerationTaskCenter
-from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
-from fx.ui.welcome_tab import WelcomeTab
+from fx.ui.workers.local_document_ops_worker import LocalDocumentOpKind
 from fx.ui.file_icon_registry import FileIconRegistry, build_default_file_icon_registry
-from fx.ui.system_open import open_local_default, write_temp_copy
-from fx.ui.tabs import (
-    DocxPreviewTab,
-    FolderBrowseTab,
-    PdfPreviewTab,
-    SpecialTabRegistry,
-    SpreadsheetTab,
-    TabOpenContext,
-    build_default_special_tab_registry,
-)
-from fx.ui.theme import apply_light_stylesheet, tree_branch_expander_stylesheet
+from fx.ui.settings_actions import SettingsActions
+from fx.ui.docx_integrity_progress import DocxIntegrityProgress
+from fx.ui.external_open import NodeSystemOpener, NodeSystemOpenerDeps
+from fx.ui.tabs import SpecialTabRegistry, SpreadsheetTab, build_default_special_tab_registry
+from fx.ui.theme import apply_light_stylesheet, suppress_selection_accent
+from fx.ui.tree_area import TreeAreaController, TreeAreaDeps
 from fx.ui.tree_model import VfsTreeModel
-from fx.ui.user_preferences import read_file_conflict_strategy
-from fx.ui.vfs_drop_tree_view import VfsDropTreeView
-from fx.ui.workers.local_import_worker import LocalImportWorker
-from fx.ui.workers.workspace_archive_worker import (
-    WorkspaceExportBackupWorker,
-    WorkspaceImportBackupWorker,
+from fx.ui.user_preferences import (
+    format_main_window_title,
+    read_navigation_subtitle,
+    read_system_title,
 )
-
-_IMPORT_SUBTREE_INCREMENTAL_MAX = 800
-
-
-class CatalogBinding:
-    """绑定单个工作空间的 SQLModel Session 与存储端口。"""
-
-    def __init__(self, workspace_root: Path) -> None:
-        self.workspace_root = workspace_root.resolve()
-        self._engine = catalog_engine(self.workspace_root)
-        self.session = Session(self._engine)
-        self.storage = StoragePort(self.workspace_root)
-
-    def vfs(self) -> VirtualFsService:
-        return VirtualFsService(self.session, self.storage)
-
-    def close(self) -> None:
-        self.session.close()
-        self._engine.dispose()
-
-
-class TextEditorTab(QWidget):
-    """单文件文本 Tab（UTF-8，容错解码）。"""
-
-    def __init__(self, node_id: str, vfs: VirtualFsService, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._node_id = node_id
-        self._vfs = vfs
-        self._dirty = False
-        layout = QVBoxLayout(self)
-        self._editor = QPlainTextEdit(self)
-        layout.addWidget(self._editor)
-        try:
-            raw = vfs.read_file_bytes(node_id)
-            text = raw.decode("utf-8", errors="replace")
-        except Exception:
-            text = ""
-        self._editor.setPlainText(text)
-        self._editor.textChanged.connect(self._on_text_changed)
-        self._dirty = False
-
-    def _on_text_changed(self) -> None:
-        self._dirty = True
-
-    @property
-    def node_id(self) -> str:
-        return self._node_id
-
-    @property
-    def is_dirty(self) -> bool:
-        return self._dirty
-
-    def mark_clean(self) -> None:
-        self._dirty = False
-
-    def save(self) -> None:
-        data = self._editor.toPlainText().encode("utf-8")
-        self._vfs.write_file_bytes(self._node_id, data)
-        self.mark_clean()
-
-    def reload_from_vfs(self) -> None:
-        """外部临时文件已同步进工作区后，刷新编辑器文本。"""
-        try:
-            raw = self._vfs.read_file_bytes(self._node_id)
-            self._editor.setPlainText(raw.decode("utf-8", errors="replace"))
-            self.mark_clean()
-        except Exception:
-            pass
+from fx.ui.workspace_actions import WorkspaceActions
 
 
 class MainWindow(QMainWindow):
     """应用壳：左树右文档，工作空间与注册表协调。"""
 
+    def bring_to_front(self) -> None:
+        """将主窗口恢复并置于前台（供单实例次进程激活请求调用）。"""
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        app = QApplication.instance()
+        if app is not None:
+            app.alert(self, 0)
+
     def __init__(self, app_paths: AppPaths, initial_workspace_id: str) -> None:
         super().__init__()
-        self.setWindowTitle("FX 虚拟文件资源管理")
         self.resize(1200, 700)
-        self._app_paths = app_paths
-        self._registry = WorkspaceRegistryService(app_paths)
+        registry = WorkspaceRegistryService(app_paths)
+        self._workspace = WorkspaceSession(registry)
         self._action_registry = build_default_action_registry()
         self._file_icons = build_default_file_icon_registry()
         self._special_tabs: SpecialTabRegistry = build_default_special_tab_registry()
-
-        self._workspace_id: str = initial_workspace_id
-        self._binding: CatalogBinding | None = None
-        self._main_toolbar: QToolBar | None = None
-        self._import_worker: LocalImportWorker | None = None
-        self._import_task_id: str | None = None
-        self._workspace_archive_worker: QThread | None = None
+        self._workspace_actions = WorkspaceActions(
+            parent=self,
+            app_paths=app_paths,
+            registry=registry,
+            session=self._workspace,
+            open_workspace=self._open_workspace,
+            notify=self._on_app_status_message,
+            on_settings_restored=self._refresh_after_imported_settings,
+        )
 
         self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.setCentralWidget(self._splitter)
 
-        self._tree = VfsDropTreeView(self, self._splitter)
-        self._tree.setHeaderHidden(False)
-        self._tree.setSelectionMode(QTreeView.SelectionMode.ExtendedSelection)
-        self._tree.setDragEnabled(True)
-        self._tree.setAcceptDrops(True)
-        self._tree.setDropIndicatorShown(True)
-        self._tree.setDragDropMode(QTreeView.DragDropMode.DragDrop)
-        self._tree.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self._tree.setIconSize(QSize(20, 20))
-        self._tree.setAlternatingRowColors(True)
-        self._tree.setUniformRowHeights(True)
-        self._tree.setAnimated(True)
-        self._tree.setIndentation(16)
-        self._tree.setExpandsOnDoubleClick(False)
-        branch_qss = tree_branch_expander_stylesheet()
-        if branch_qss:
-            self._tree.setStyleSheet(branch_qss)
-
-        self._tabs = QTabWidget(self._splitter)
-        self._tabs.setTabsClosable(True)
-        self._tabs.tabBar().setMovable(True)
-        self._tabs.tabCloseRequested.connect(self._on_tab_close_requested)
-
-        self._model: VfsTreeModel | None = None
-
         self._status_bar = AppStatusBar(self)
         self.setStatusBar(self._status_bar)
         self._signals = AppSignals(self)
-        self._generation_task_center = GenerationTaskCenter(self)
+        self._generation_task_center = GenerationTaskCenter(self, vfs_provider=self._workspace.vfs)
+        self._docx_progress = DocxIntegrityProgress(
+            status_bar=self._status_bar,
+            signals=self._signals,
+            task_center=self._generation_task_center,
+        )
+        self._cert_scan = CertScanController(
+            status_bar=self._status_bar,
+            signals=self._signals,
+            task_center=self._generation_task_center,
+            run_rules_provider=load_cert_rules,
+            refresh_host=self,
+        )
+        self._cert_info_extract = CertInfoExtractController(
+            status_bar=self._status_bar,
+            signals=self._signals,
+            task_center=self._generation_task_center,
+            run_rules_provider=load_cert_extract_rules,
+            refresh_host=self,
+        )
+        self.background_tasks = BackgroundTaskBoard()
+        install_document_export_tasks(self.background_tasks)
+        self._imports = LocalImportController(self, self.background_tasks)
         self._connect_app_signals()
 
-        self._temp_sync = ExternalTempSyncWatcher(self)
-        self._temp_sync.sync_pending.connect(
-            self._on_external_temp_sync_requested,
-            Qt.ConnectionType.QueuedConnection,
+        self._external_edits = ExternalEditService(self)
+        self.external_edits = self._external_edits
+        self._external_edits.bind_writer(self._write_external_edit)
+        self._external_edits.committed.connect(self._on_external_edit_committed)
+        self._external_edits.status_message.connect(self._status_bar.show_info)
+        self._node_opener = NodeSystemOpener(
+            NodeSystemOpenerDeps(
+                workspace=self._workspace,
+                external_edits=self._external_edits,
+                status_bar=self._status_bar,
+                report_error=lambda title, exc: QMessageBox.warning(self, title, str(exc)),
+            )
         )
 
-        self._build_menus()
-        self._build_toolbar()
-        self._attach_tree_context_menu()
-        self._attach_tree_header_context_menu()
-        self._tree_open_timer = QTimer(self)
-        self._tree_open_timer.setSingleShot(True)
-        self._tree_open_timer.setInterval(280)
-        self._tree_open_timer.timeout.connect(self._flush_debounced_tree_open)
-        self._pending_tree_index: QPersistentModelIndex | None = None
-        self._tree.clicked.connect(self._on_tree_clicked)
-        self._open_workspace(self._workspace_id)
+        self._docs = DocumentAreaController(
+            DocumentAreaDeps(
+                host=self,
+                workspace=self._workspace,
+                status_bar=self._status_bar,
+                signals=self._signals,
+                file_icons=self._file_icons,
+                action_registry=self._action_registry,
+                special_tabs=self._special_tabs,
+                task_center=self._generation_task_center,
+            )
+        )
+
+        # 先建左树：父控件是分割条，故它固定位于内容区 Tab 之左。
+        self._tree_area = TreeAreaController(
+            TreeAreaDeps(
+                host=self,
+                workspace=self._workspace,
+                status_bar=self._status_bar,
+                file_icons=self._file_icons,
+                action_registry=self._action_registry,
+                document_area=self._docs,
+            ),
+            self._splitter,
+        )
+        self._splitter.addWidget(self._docs.tabs)
+
+        self._settings = SettingsActions(self)
+        self._chrome = MainWindowChrome(
+            ChromeDeps(
+                window=self,
+                imports=self._imports,
+                workspace_actions=self._workspace_actions,
+                settings=self._settings,
+                document_area=self._docs,
+                refresh_tree=self.refresh_tree,
+                show_about=self._on_about,
+                open_navigation_tab=self._open_navigation_panel_tab,
+            )
+        )
+
+        self._chrome.build_menus()
+        self._chrome.build_toolbar()
+        self._open_workspace(initial_workspace_id)
         self._restore_layout_state()
 
     @property
     def file_icon_registry(self) -> FileIconRegistry:
         """可在运行期继续 ``register_extension`` / ``register_mime`` 扩展树图标。"""
         return self._file_icons
+
+    @property
+    def workspace(self) -> WorkspaceSession:
+        """当前工作空间会话：``catalog`` / ``vfs`` / ``workspace_id`` 的唯一入口。"""
+        return self._workspace
 
     @property
     def status_bar(self) -> AppStatusBar:
@@ -236,15 +218,56 @@ class MainWindow(QMainWindow):
         return self._special_tabs
 
     @property
+    def document_area(self) -> DocumentAreaController:
+        """右侧内容区：全部文档 Tab 的打开、聚焦与关闭都由它管理。"""
+        return self._docs
+
+    @property
+    def tree_area(self) -> TreeAreaController:
+        """左侧目录树：视图、模型、单击防抖与右键菜单都由它管理。"""
+        return self._tree_area
+
+    @property
     def signals(self) -> AppSignals:
-        """应用级信号总线（欢迎页、上下文菜单等与主窗口解耦）。"""
+        """应用级信号总线（导航面板、上下文菜单等与主窗口解耦）。"""
         return self._signals
+
+    @property
+    def generation_task_center(self) -> GenerationTaskCenter:
+        """批量生成 / Word 校验任务记录聚合器。"""
+        return self._generation_task_center
 
     def _connect_app_signals(self) -> None:
         self._signals.status_message.connect(self._on_app_status_message)
         self._signals.refresh_tree_requested.connect(self.refresh_tree)
-        self._signals.import_files_requested.connect(self._welcome_import_files)
-        self._signals.import_folder_requested.connect(self._welcome_import_folder)
+        self._signals.import_files_requested.connect(self._imports.import_files)
+        self._signals.import_folder_requested.connect(self._imports.import_folder)
+        self._signals.import_data_requested.connect(self._imports.import_data_files)
+        self._signals.import_workspace_backup_requested.connect(self._workspace_actions.import_backup)
+        self._signals.export_workspace_backup_requested.connect(self._workspace_actions.export_backup)
+        self._signals.word_integrity_requested.connect(self._on_word_integrity_from_navigation)
+        self._signals.word_to_pdf_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.WORD_TO_PDF)
+        )
+        self._signals.word_to_double_pdf_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.WORD_TO_DOUBLE_PDF)
+        )
+        # 旧导航项「Excel 转双层 PDF」并入同一对话框
+        self._signals.excel_to_double_pdf_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.WORD_TO_DOUBLE_PDF)
+        )
+        self._signals.merge_docx_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.MERGE_DOCX)
+        )
+        self._signals.merge_pdf_local_requested.connect(
+            lambda: self._open_local_document_ops_dialog(LocalDocumentOpKind.MERGE_PDF)
+        )
+        self._signals.cert_scan_local_requested.connect(
+            lambda: run_cert_scan_for_local_folder(self)
+        )
+        self._signals.cert_info_local_requested.connect(
+            lambda: run_cert_info_extract_for_local_folder(self)
+        )
         c = self._generation_task_center
         self._signals.generation_task_started.connect(c.on_task_started)
         self._signals.generation_task_progress.connect(c.on_task_progress)
@@ -252,6 +275,45 @@ class MainWindow(QMainWindow):
         self._signals.generation_task_failed.connect(c.on_task_failed)
         self._signals.generation_task_finished.connect(self._on_generation_task_finished_navigate)
         self._signals.generation_task_failed.connect(self._on_generation_task_failed_navigate)
+        self._status_bar.task_cancel_requested.connect(self._on_task_cancel_requested)
+
+    def _on_task_cancel_requested(self, task_id: str) -> None:
+        """状态栏「取消」。已登记的任务自己停止；其余交给批量生成等订阅方。"""
+        if self.background_tasks.cancel(task_id):
+            return
+        self._signals.cancel_generation_task.emit(task_id)
+
+    def widget(self) -> QWidget:
+        """导入对话框的父窗口。"""
+        return self
+
+    def workspace_catalog(self) -> WorkspaceCatalog | None:
+        """当前打开的工作区目录。未打开时为 None。"""
+        return self._workspace.catalog
+
+    def workspace_root(self) -> Path | None:
+        """当前工作区的磁盘根目录；未打开时为 ``None``（供后台线程重建会话）。"""
+        catalog = self._workspace.catalog
+        return catalog.workspace_root if catalog is not None else None
+
+    @property
+    def cert_scan_controller(self) -> CertScanController:
+        """证件有效期扫描控制器（右键菜单等入口使用）。"""
+        return self._cert_scan
+
+    @property
+    def cert_info_extract_controller(self) -> CertInfoExtractController:
+        """证件信息提取控制器（右键菜单等入口使用）。"""
+        return self._cert_info_extract
+
+    def vfs_tree_model(self) -> VfsTreeModel | None:
+        return self._tree_area.model
+
+    def selected_tree_rows(self) -> list[QModelIndex]:
+        return self._tree_area.selected_rows()
+
+    def task_status_bar(self) -> AppStatusBar:
+        return self._status_bar
 
     def _on_app_status_message(self, message: str, timeout_ms: int) -> None:
         if timeout_ms <= 0:
@@ -259,312 +321,116 @@ class MainWindow(QMainWindow):
         else:
             self._status_bar.show_info(message, timeout_ms)
 
-    def _import_target_folder_id(self) -> str:
-        """
-        工具栏 / 菜单 / 欢迎页触发的导入落点。
-
-        仅当用户在左侧树中**明确多选行里包含至少一个文件夹**时，落在**第一个选中的文件夹**；
-        若仅有文件、虚拟工作表行、或树中无选中行，则落到工作空间**根目录**（与 py-tplx「未选文件夹则顶层」一致）。
-        """
-        if self._binding is None or self._model is None:
-            return ROOT_NODE_ID
-        sm = self._tree.selectionModel()
-        if sm is None:
-            return ROOT_NODE_ID
-        selected = sm.selectedRows()
-        if not selected:
-            return ROOT_NODE_ID
-        vfs = self._binding.vfs()
-        for idx in selected:
-            sh = self._model.excel_sheet_from_index(idx)
-            if sh is not None:
-                continue
-            nid = self._model.node_id_from_index(idx)
-            if nid is None:
-                continue
-            node = vfs.get(nid)
-            if node is not None and node.is_folder:
-                return nid
-        return ROOT_NODE_ID
-
     def folder_id_for_tree_external_drop(self, index: QModelIndex) -> str:
         """供 :class:`~fx.ui.vfs_drop_tree_view.VfsDropTreeView` 解析系统拖入时的目标文件夹 id。"""
-        if self._model is None:
-            return ROOT_NODE_ID
-        return self._model.folder_id_for_external_file_drop(index)
+        return self._tree_area.folder_id_for_external_drop(index)
 
     def run_external_paths_import(self, paths: Sequence[Path], target_parent_id: str) -> None:
         """将本机路径列表（文件与/或目录）按与菜单「导入文件」相同规则加入后台导入队列。"""
-        jobs = self._build_jobs_from_local_paths(paths)
-        if jobs:
-            self.run_local_import_jobs(jobs, target_parent_id)
-
-    def _build_jobs_from_local_paths(self, paths: Sequence[Path]) -> list[tuple[Path, list[str] | None]]:
-        """把本机路径转为 :meth:`run_local_import_jobs` 所需的 ``jobs``（Excel 会弹出可见 sheet 选择）。"""
-        jobs: list[tuple[Path, list[str] | None]] = []
-        for raw in paths:
-            p = Path(raw).resolve()
-            if not p.exists():
-                continue
-            if p.is_file():
-                excel_sheets: list[str] | None = None
-                if is_workbook_filename(p.name):
-                    picked = pick_excel_visible_sheets(self, p)
-                    if picked is None:
-                        continue
-                    excel_sheets = picked
-                jobs.append((p, excel_sheets))
-            elif p.is_dir():
-                jobs.append((p, None))
-        return jobs
-
-    def _welcome_import_files(self) -> None:
-        if self._binding is None:
-            self._on_app_status_message("请先打开工作空间", 3500)
-            return
-        parent_id = self._import_target_folder_id()
-        paths, _ = QFileDialog.getOpenFileNames(self, "选择文件", str(Path.home()))
-        if not paths:
-            return
-        jobs = self._build_jobs_from_local_paths([Path(p) for p in paths])
-        if not jobs:
-            return
-        self.run_local_import_jobs(jobs, parent_id)
-
-    def _welcome_import_folder(self) -> None:
-        if self._binding is None:
-            self._on_app_status_message("请先打开工作空间", 3500)
-            return
-        parent_id = self._import_target_folder_id()
-        d = QFileDialog.getExistingDirectory(self, "选择文件夹", str(Path.home()))
-        if not d:
-            return
-        self.run_local_import_jobs([(Path(d), None)], parent_id)
-
-    def _on_import_data(self) -> None:
-        """导入数据：Excel 整本入库并可选树中可见 sheet；其它格式按原文件复制。"""
-        if self._binding is None:
-            self._on_app_status_message("请先打开工作空间", 3500)
-            return
-        parent_id = self._import_target_folder_id()
-        paths, _ = QFileDialog.getOpenFileNames(
-            self,
-            "选择数据文件",
-            str(Path.home()),
-            "Excel (*.xlsx *.xlsm);;CSV (*.csv);;JSON (*.json);;Parquet (*.parquet);;所有文件 (*)",
-        )
-        if not paths:
-            return
-        dlg = DataImportDialog(
-            [Path(p) for p in paths],
-            self._binding.vfs(),
-            parent_id,
-            parent=self,
-        )
-        if dlg.exec():
-            parent_id = dlg.import_target_parent_id
-            for nid in dlg.imported_node_ids:
-                self.on_tree_node_created(parent_id, nid)
-            n = len(dlg.imported_node_ids)
-            self._status_bar.show_info(f"已导入 {n} 个文件", 3500)
+        self._imports.import_external_paths(paths, target_parent_id)
 
     def run_local_import_jobs(
         self,
         jobs: list[tuple[Path, list[str] | None]],
         target_parent_id: str,
     ) -> None:
-        """
-        **后台型**导入：子线程执行，状态栏显示进度；导入期间避免在同一工作空间并行其它写入。
+        """后台导入。右键菜单仍调用窗口上的这个入口，具体队列在导入控制器里。"""
+        self._imports.run_jobs(jobs, target_parent_id)
 
-        与工作空间**备份**导入/导出的模态阻塞流程区分，后者见 :meth:`_on_import_workspace_backup`。
-        """
-        if self._binding is None or not jobs:
+    def run_data_import(self) -> None:
+        """右键「导入数据…」：打开数据导入对话框。"""
+        self._imports.import_data_files()
+
+    def _on_word_integrity_from_navigation(self) -> None:
+        """导航面板：对当前导入目标文件夹（或根）子树执行 Word 校验。"""
+        if self._workspace.catalog is None:
+            self._on_app_status_message("请先打开工作空间", 3500)
             return
-        if self._import_worker is not None and self._import_worker.isRunning():
-            QMessageBox.information(self, "请稍候", "已有导入任务正在进行。")
-            return
+        folder_id = self._imports.target_folder_id()
+        run_word_integrity_for_folder(self, self._workspace.require_vfs(), folder_id)
 
-        ws_root = self._binding.workspace_root
-        task_id = f"local-import-{uuid.uuid4().hex[:10]}"
-        self._import_task_id = task_id
-        self._status_bar.start_task(
-            task_id,
-            "导入本地文件",
-            total=0,
-            current=0,
-            status_text="正在统计待导入文件（子线程中）…",
-        )
-
-        worker = LocalImportWorker(
-            ws_root,
-            target_parent_id,
-            jobs,
-            conflict_strategy=read_file_conflict_strategy(),
-            parent=self,
-        )
-        self._import_worker = worker
-
-        worker.progress.connect(
-            lambda c, t, m, tid=task_id: self._status_bar.update_task(
-                tid, current=c, total=t, status_text=m
-            )
-        )
-        worker.job_finished.connect(self.on_tree_import_finished)
-        worker.failed.connect(lambda msg, tid=task_id: self._on_import_worker_failed(tid, msg))
-        worker.interrupted.connect(lambda tid=task_id: self._on_import_worker_interrupted(tid))
-        worker.all_finished.connect(lambda tid=task_id: self._on_import_worker_done(tid))
-        worker.finished.connect(self._clear_import_worker_ref)
-        worker.start()
-
-    def _on_import_worker_failed(self, task_id: str, message: str) -> None:
-        self._status_bar.fail_task(task_id, message)
-        QMessageBox.warning(self, "导入失败", message)
-
-    def _on_import_worker_done(self, task_id: str) -> None:
-        self._status_bar.finish_task(task_id, status_text="导入完成")
-        self._on_app_status_message("导入完成", 4000)
-
-    def _on_import_worker_interrupted(self, task_id: str) -> None:
-        self._status_bar.fail_task(task_id, "导入已取消")
-        self._on_app_status_message("导入已取消", 4000)
-
-    def _clear_import_worker_ref(self) -> None:
-        self._import_worker = None
-        self._import_task_id = None
-
-    def _add_welcome_tab(self) -> None:
-        welcome = WelcomeTab(self._signals, self._tabs)
-        self._tabs.addTab(welcome, "欢迎")
-        bar = self._tabs.tabBar()
-        bar.setTabButton(0, bar.ButtonPosition.RightSide, None)
+    def _open_local_document_ops_dialog(self, kind: LocalDocumentOpKind) -> None:
+        """导航面板：打开本机 Word / PDF 转换或合并对话框（不依赖工作空间）。"""
+        show_local_document_ops_dialog(kind, parent=self)
 
     # -- workspace --
-    def _workspace_root(self) -> Path:
-        with Session(registry_engine(self._app_paths.app_data_dir)) as s:
-            row = s.get(WorkspaceRow, self._workspace_id)
-            if row is None:
-                raise RuntimeError("工作空间不存在")
-            return Path(row.root_path)
-
     def _workspace_display_name(self) -> str:
         """注册表中的工作空间显示名（用于默认导出文件名等）。"""
-        with Session(registry_engine(self._app_paths.app_data_dir)) as s:
-            row = s.get(WorkspaceRow, self._workspace_id)
-            if row is not None and row.name.strip():
-                return row.name.strip()
+        summary = self._workspace.summary()
+        if summary is not None and summary.name.strip():
+            return summary.name.strip()
         return "工作空间"
 
     def _open_workspace(self, workspace_id: str) -> None:
-        self._workspace_id = workspace_id
-        self._registry.save_active_workspace_id(workspace_id)
-        if self._binding is not None:
-            self._binding.close()
-        root = self._workspace_root()
-        self._binding = CatalogBinding(root)
-        vfs = self._binding.vfs()
-        if self._model is None:
-            self._model = VfsTreeModel(vfs, self._file_icons, self)
-            self._tree.setModel(self._model)
-        else:
-            self._model.set_vfs(vfs)
-        self._tabs.clear()
-        self._add_welcome_tab()
+        catalog = self._workspace.open(workspace_id)
+        self._tree_area.bind_workspace(catalog.vfs())
+        self._docs.reset()
+        self._bind_task_history(catalog)
         display = self._workspace_display_name()
-        self.setWindowTitle(f"FX 虚拟文件资源管理 — {display}")
-        if self._model is not None:
-            self._model.set_workspace_header_caption(display)
-        self._status_bar.set_workspace_path(str(root.resolve()))
+        self.apply_main_window_title(workspace_display=display)
+        self._tree_area.set_header_caption(display)
+        self._status_bar.set_workspace_path(str(catalog.workspace_root.resolve()))
         self._status_bar.show_info(f"已加载工作空间「{display}」", 4000)
 
+    def _bind_task_history(self, catalog: WorkspaceCatalog) -> None:
+        """把任务中心切到该工作空间的历史记录库（随工作区走，跨会话保留）。"""
+        try:
+            repository = TaskRecordRepository(catalog.session)
+        except Exception:  # noqa: BLE001
+            logger.warning("任务历史仓库初始化失败，本次仅在会话内保留任务记录", exc_info=True)
+            self._generation_task_center.attach_repository(None)
+            return
+        self._generation_task_center.attach_repository(repository)
+
+    def start_docx_integrity_task(self, *, folder_label: str, total: int) -> str:
+        """登记 Word 文件校验任务（状态栏 + 任务中心）。"""
+        return self._docx_progress.start(folder_label=folder_label, total=total)
+
+    def report_docx_integrity_progress(
+        self,
+        task_id: str,
+        current: int,
+        total: int,
+        message: str,
+    ) -> None:
+        """更新校验进度（当前文件路径显示在状态栏与任务记录中）。"""
+        self._docx_progress.report(task_id, current, total, message)
+
+    def complete_docx_integrity_task(self, task_id: str, result: DocxIntegrityTaskResult) -> None:
+        """校验结束：写入任务中心逐文件结果并触发打开任务中心 Tab。"""
+        self._docx_progress.complete(task_id, result)
+
+    # -- 左侧树：以下仅为 TreeHost 契约的委托，交互实现见 :mod:`fx.ui.tree_area` --
+
     def refresh_tree(self) -> None:
-        """全量重建树（用户按 F5 / 菜单「刷新树」或无法增量同步时的回退）。"""
-        if self._model is not None:
-            self._status_bar.show_info("正在刷新树…", 2500)
-            m = self._model
-            QTimer.singleShot(0, m.invalidate_and_reset)
+        """显式全量重建树（F5 / 菜单「刷新树」）；日常增删改请用 ``on_tree_node_*`` / ``resync_tree_*``。"""
+        self._tree_area.refresh()
+
+    def notify_file_decoration_refresh(self, node_id: str) -> None:
+        """节点 ``extra`` 等影响图标的数据变更后，刷新目录树与已打开的文件夹浏览 Tab。"""
+        self._tree_area.notify_file_decoration_refresh(node_id)
 
     def on_tree_node_created(self, parent_id: str, child_id: str) -> None:
         """VFS 已新建子节点后的增量更新。"""
-        if self._model is not None:
-            self._model.notify_node_inserted(parent_id, child_id)
-        self._refresh_folder_tabs_listing()
+        self._tree_area.on_node_created(parent_id, child_id)
 
     def on_tree_import_finished(self, parent_id: str, result: NodeDTO | None) -> None:
         """导入本地文件/目录完成后更新树（单个文件因「跳过」策略未写入时 ``result`` 为 ``None``）。"""
-        if self._model is None or result is None:
-            return
-        if result.is_folder:
-            # 大目录若逐边 beginInsertRows，会导致主线程长时间卡住；超过阈值则整表轻量重建。
-            if self._binding is not None:
-                n_sub = len(self._binding.vfs().subtree_node_ids(result.id))
-            else:
-                n_sub = _IMPORT_SUBTREE_INCREMENTAL_MAX + 1
-            if n_sub <= _IMPORT_SUBTREE_INCREMENTAL_MAX:
-                self._model.notify_subtree_inserted_bfs(parent_id, result.id)
-            else:
-                self._status_bar.show_info(f"已导入较大目录（{n_sub} 个节点），正在刷新树…", 4000)
-                self._model.invalidate_and_reset()
-        else:
-            self._model.notify_node_inserted(parent_id, result.id)
-        self._refresh_folder_tabs_listing()
+        self._tree_area.on_import_finished(parent_id, result)
 
     def apply_batch_created_nodes(self, node_ids: list[str]) -> None:
-        """
-        批量生成等场景下：按 VFS 中各新文件的 ``parent_id`` 增量插入树，避免 ``refresh_tree`` 全量重建。
-        """
-        if self._binding is None or self._model is None or not node_ids:
-            return
-        vfs = self._binding.vfs()
-        for nid in node_ids:
-            node = vfs.get(nid)
-            if node is None:
-                continue
-            parent_id = node.parent_id or ROOT_NODE_ID
-            self._model.notify_node_inserted(parent_id, nid)
-        self._refresh_folder_tabs_listing()
+        """批量生成的新文件按各自父节点增量插入树，避免整树重建。"""
+        self._tree_area.apply_batch_created_nodes(node_ids)
 
-    def on_tree_node_deleted(self, parent_id: str, child_id: str, row: int, subtree_ids: frozenset[str]) -> None:
+    def resync_tree_folders_for_ids(self, folder_ids: Iterable[str]) -> None:
+        """把若干父节点的子行列表与 VFS 对齐（不整树 reset）。"""
+        self._tree_area.resync_folders(folder_ids)
+
+    def on_tree_node_deleted(
+        self, parent_id: str, child_id: str, row: int, subtree_ids: frozenset[str]
+    ) -> None:
         """VFS 已删除子树后的增量更新（须在删除**前**计算 row 与 subtree_ids）。"""
-        if self._model is not None:
-            self._model.notify_node_removed(parent_id, child_id, row, subtree_ids)
-        self._close_tabs_for_deleted_nodes(subtree_ids)
-        # 删除后模型行已移除，若仍保留指向旧行的选择，QTreeView 重绘时可能访问失效索引导致崩溃。
-        sm = self._tree.selectionModel()
-        if sm is not None:
-            sm.clear()
-        self._tree.setCurrentIndex(QModelIndex())
-        QTimer.singleShot(0, self._refresh_folder_tabs_listing)
-
-    def _close_tabs_for_deleted_nodes(self, subtree_ids: frozenset[str]) -> None:
-        """关闭指向已删除节点（含子树）的内容区 Tab，避免保留失效视图。"""
-        dead = set(subtree_ids)
-        to_close: list[int] = []
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is None or isinstance(w, WelcomeTab) or isinstance(w, GenerationTaskCenterTab):
-                continue
-            key = w.property("fx_tab_key")
-            close_tab = False
-            if isinstance(key, str):
-                if key.startswith("preview:"):
-                    rest = key.partition(":")[2]
-                    if rest in dead:
-                        close_tab = True
-                elif key.startswith("folder:"):
-                    rest = key.partition(":")[2]
-                    if rest in dead:
-                        close_tab = True
-            if not close_tab and isinstance(w, TextEditorTab) and w.node_id in dead:
-                close_tab = True
-            if not close_tab and isinstance(w, SpreadsheetTab) and w.node_id in dead:
-                close_tab = True
-            if close_tab:
-                to_close.append(i)
-        for i in reversed(to_close):
-            ww = self._tabs.widget(i)
-            self._tabs.removeTab(i)
-            if ww is not None:
-                ww.deleteLater()
+        self._tree_area.on_node_deleted(parent_id, child_id, row, subtree_ids)
 
     def on_tree_node_moved(
         self,
@@ -577,187 +443,87 @@ class MainWindow(QMainWindow):
         snapshot_new_parent_kids_before: list[str],
     ) -> None:
         """VFS 已完成跨目录移动后的增量更新（与拖放使用相同模型通知路径）。"""
-        if self._model is not None:
-            self._model.notify_node_moved_cross_parent(
-                old_parent_id,
-                new_parent_id,
-                child_id,
-                old_row,
-                new_row,
-                snapshot_old_parent_kids,
-                snapshot_new_parent_kids_before,
-            )
-        self._refresh_folder_tabs_listing()
+        self._tree_area.on_node_moved(
+            old_parent_id,
+            new_parent_id,
+            child_id,
+            old_row,
+            new_row,
+            snapshot_old_parent_kids,
+            snapshot_new_parent_kids_before,
+        )
 
     def on_tree_node_renamed(self, node_id: str) -> None:
         """VFS 重命名后刷新树项与已打开 Tab 标题。"""
-        if self._model is not None:
-            self._model.notify_node_renamed(node_id)
-        if self._binding is None:
-            return
-        node = self._binding.vfs().get(node_id)
-        name = node.name if node is not None else node_id
+        self._tree_area.on_node_renamed(node_id)
 
-        te_i = self._find_tab_index_for_node(node_id)
-        if te_i >= 0:
-            self._tabs.setTabText(te_i, name)
+    def is_tree_node_expanded(self, node_id: str) -> bool:
+        """当前树中某节点是否处于展开状态。"""
+        return self._tree_area.is_node_expanded(node_id)
 
-        pkey = self._tab_key_preview(node_id)
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is not None and w.property("fx_tab_key") == pkey:
-                self._tabs.setTabText(i, name)
+    def expand_tree_node_recursively(self, node_id: str) -> None:
+        """展开某文件夹及其子层级。"""
+        self._tree_area.expand_recursively(node_id)
 
-        fkey = self._tab_key_folder(node_id)
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is not None and w.property("fx_tab_key") == fkey:
-                self._tabs.setTabText(i, name)
+    def collapse_tree_node_recursively(self, node_id: str) -> None:
+        """折叠某文件夹及其子层级。"""
+        self._tree_area.collapse_recursively(node_id)
 
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is None:
-                continue
-            if w.property("fx_workbook_node_id") == node_id:
-                sh = w.property("fx_sheet_name")
-                if isinstance(sh, str):
-                    self._tabs.setTabText(i, f"{name} — {sh}")
+    # -- 标题、导航面板与已打开数据表的批量刷新 --
+    def _refresh_after_imported_settings(self) -> None:
+        """工作空间备份里的应用设置写回之后，让已经打开的界面跟上。"""
+        from PySide6.QtCore import QSettings
 
-        self._refresh_folder_tabs_listing()
+        from fx.ui.user_preferences import apply_ocr_engine_preferences
 
-    # -- menus --
-    def _build_menus(self) -> None:
-        from fx.ui.icons import Icons
+        QSettings().sync()
+        apply_ocr_engine_preferences()
+        self.apply_main_window_title()
+        self.refresh_navigation_panel_actions()
+        self.refresh_all_spreadsheet_validity_highlights()
+        self.refresh_all_spreadsheet_goal_seek_ui()
+        self.refresh_all_spreadsheet_generation_ui()
 
-        bar = self.menuBar()
-        file_menu = bar.addMenu("文件")
+    def apply_main_window_title(self, *, workspace_display: str | None = None) -> None:
+        """按当前系统名称与工作空间名刷新主窗口标题与导航面板。"""
+        if workspace_display is None and self._workspace.catalog is not None:
+            workspace_display = self._workspace_display_name()
+        title = read_system_title()
+        subtitle = read_navigation_subtitle()
+        self.setWindowTitle(format_main_window_title(system_title=title, workspace_display=workspace_display))
+        self._docs.apply_navigation_panel_titles(title, subtitle)
 
-        act_import_files = QAction(Icons.import_file(), "导入文件…", self)
-        act_import_files.setShortcut(QKeySequence("Ctrl+Alt+I"))
-        act_import_files.setStatusTip("从本机选择文件导入到当前树选中文件夹；未选文件夹时导入到工作空间根目录")
-        act_import_files.triggered.connect(self._welcome_import_files)
-        file_menu.addAction(act_import_files)
+    def refresh_navigation_panel_actions(self) -> None:
+        """导航面板设置保存后重建快捷卡片。"""
+        self._docs.rebuild_navigation_panel_actions()
 
-        act_import_data = QAction(Icons.data_file(), "导入数据…", self)
-        act_import_data.setShortcut(QKeySequence("Ctrl+Alt+D"))
-        act_import_data.setStatusTip("预览并导入数据文件（Excel 整本 + 可选可见 sheet；其它格式原样复制）")
-        act_import_data.triggered.connect(self._on_import_data)
-        file_menu.addAction(act_import_data)
+    def refresh_all_spreadsheet_validity_highlights(self) -> None:
+        """有效期标识字符设置保存后，重刷已打开数据表的终止日期底色。"""
+        self._docs.refresh_spreadsheet_tabs(SpreadsheetTab.refresh_validity_row_highlight)
 
-        act_import_folder = QAction(Icons.import_folder(), "导入文件夹…", self)
-        act_import_folder.setShortcut(QKeySequence("Ctrl+Alt+F"))
-        act_import_folder.setStatusTip("将本机文件夹内容导入到当前树选中文件夹；未选文件夹时导入到工作空间根目录")
-        act_import_folder.triggered.connect(self._welcome_import_folder)
-        file_menu.addAction(act_import_folder)
+    def refresh_all_spreadsheet_goal_seek_ui(self) -> None:
+        """变量求解规则保存后，重刷已打开数据表的求解入口。"""
+        self._docs.refresh_spreadsheet_tabs(SpreadsheetTab.refresh_goal_seek_ui)
 
-        file_menu.addSeparator()
+    def refresh_all_spreadsheet_generation_ui(self) -> None:
+        """生成文档规则保存后，重刷已打开数据表的生成入口。"""
+        self._docs.refresh_spreadsheet_tabs(SpreadsheetTab.refresh_generation_ui)
 
-        act_quit = QAction("退出", self)
-        act_quit.triggered.connect(QApplication.instance().quit)  # type: ignore[union-attr]
-        file_menu.addAction(act_quit)
+    def open_workspace_filter_tab(self, query: str) -> None:
+        """单例 Tab：列出工作空间内名称匹配的文件与文件夹。"""
+        self._docs.open_workspace_filter_tab(query)
 
-        ws_menu = bar.addMenu("工作空间")
-        ws_menu.addAction("新建工作空间…", self._on_new_workspace)
-        ws_menu.addAction("切换工作空间…", self._on_switch_workspace)
-        ws_menu.addAction("删除当前工作空间…", self._on_delete_workspace)
-        ws_menu.addSeparator()
-        ws_menu.addAction("导出工作空间备份…", self._on_export_workspace_backup)
-        ws_menu.addAction("导入工作空间备份…", self._on_import_workspace_backup)
-
-        edit_menu = bar.addMenu("编辑")
-        edit_menu.addAction("保存当前文档", self._on_save_active_tab, "Ctrl+S")
-        edit_menu.addSeparator()
-        edit_menu.addAction("全局设置…", self._on_preferences)
-
-        view_menu = bar.addMenu("视图")
-        view_menu.addAction("刷新树", self.refresh_tree, "F5")
-        view_menu.addAction("任务中心…", self._open_generation_task_center_tab)
-        self._act_toggle_toolbar = QAction("显示主工具栏", self)
-        self._act_toggle_toolbar.setCheckable(True)
-        self._act_toggle_toolbar.setChecked(True)
-        self._act_toggle_toolbar.triggered.connect(self._on_toggle_main_toolbar)
-        view_menu.addAction(self._act_toggle_toolbar)
-
-        help_menu = bar.addMenu("帮助")
-        help_menu.addAction("关于 FX…", self._on_about)
-
-    def _on_preferences(self) -> None:
-        """打开全局设置（文件名冲突策略等）。"""
-        if PreferencesDialog(self).exec():
-            self._on_app_status_message("已保存全局设置", 2500)
-
-    def _build_toolbar(self) -> None:
-        """快捷入口：与欢迎页/菜单能力对应的常用操作。"""
-        from fx.ui.icons import Icons
-
-        tb = QToolBar("主工具栏", self)
-        tb.setObjectName("MainToolBar")
-        tb.setMovable(True)
-        tb.setIconSize(QSize(18, 18))
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.addToolBar(tb)
-        self._main_toolbar = tb
-
-        a_imp = QAction(Icons.import_file(), "导入文件", self)
-        a_imp.setToolTip("导入文件到当前树选中文件夹；未选文件夹时导入到工作空间根（Ctrl+Alt+I）")
-        a_imp.triggered.connect(self._welcome_import_files)
-        tb.addAction(a_imp)
-
-        a_dir = QAction(Icons.import_folder(), "导入文件夹", self)
-        a_dir.setToolTip("导入文件夹到当前树选中文件夹；未选文件夹时导入到工作空间根（Ctrl+Alt+F）")
-        a_dir.triggered.connect(self._welcome_import_folder)
-        tb.addAction(a_dir)
-
-        a_data = QAction(Icons.data_file(), "导入数据", self)
-        a_data.setToolTip("预览并导入数据文件（Ctrl+Alt+D）")
-        a_data.triggered.connect(self._on_import_data)
-        tb.addAction(a_data)
-
-        tb.addSeparator()
-        a_ref = QAction(Icons.refresh(), "刷新树", self)
-        a_ref.setToolTip("重建左侧目录树（F5）")
-        a_ref.triggered.connect(self.refresh_tree)
-        tb.addAction(a_ref)
-
-        a_save = QAction(Icons.save(), "保存文档", self)
-        a_save.setToolTip("保存当前文本编辑 Tab（Ctrl+S）")
-        a_save.triggered.connect(self._on_save_active_tab)
-        tb.addAction(a_save)
-
-        tb.addSeparator()
-        a_tasks = QAction(Icons.batch_generation_tasks(), "任务中心", self)
-        a_tasks.setToolTip("打开任务中心（Word 批量生成历史、逐行结果与错误详情）")
-        a_tasks.triggered.connect(self._open_generation_task_center_tab)
-        tb.addAction(a_tasks)
+    def _open_navigation_panel_tab(self) -> None:
+        """切换到导航面板 Tab（工作空间打开后始终存在）。"""
+        self._docs.focus_navigation_tab()
 
     def _on_generation_task_finished_navigate(self, task_id: str, _result: object) -> None:
         """批量生成成功结束后打开任务中心并定位到该次任务。"""
-        self._open_generation_task_center_tab(focus_task_id=task_id)
+        self._docs.open_task_center_tab(focus_task_id=task_id)
 
     def _on_generation_task_failed_navigate(self, task_id: str, _message: str) -> None:
         """批量生成失败后打开任务中心并定位到该次任务。"""
-        self._open_generation_task_center_tab(focus_task_id=task_id)
-
-    def _open_generation_task_center_tab(self, focus_task_id: str | None = None) -> None:
-        """单例 Tab：列出数据表触发的批量 Word 生成任务；可选选中 ``focus_task_id``。"""
-        tab_key = "fx_generation_task_center"
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is not None and w.property("fx_tab_key") == tab_key:
-                self._tabs.setCurrentIndex(i)
-                if focus_task_id is not None and isinstance(w, GenerationTaskCenterTab):
-                    w.focus_task_by_id(focus_task_id)
-                return
-        tab = GenerationTaskCenterTab(self._generation_task_center, self)
-        tab.setProperty("fx_tab_key", tab_key)
-        idx = self._tabs.addTab(tab, "任务中心")
-        self._tabs.setCurrentIndex(idx)
-        if focus_task_id is not None:
-            tab.focus_task_by_id(focus_task_id)
-
-    def _on_toggle_main_toolbar(self, checked: bool) -> None:
-        if self._main_toolbar is not None:
-            self._main_toolbar.setVisible(checked)
+        self._docs.open_task_center_tab(focus_task_id=task_id)
 
     def _restore_layout_state(self) -> None:
         """从 QSettings 恢复窗口几何与分割条比例。"""
@@ -768,6 +534,8 @@ class MainWindow(QMainWindow):
         st = s.value("main_window/splitter_state")
         if st is not None:
             self._splitter.restoreState(st)
+        else:
+            self._splitter.setSizes([320, 880])
 
     def _on_about(self) -> None:
         try:
@@ -776,547 +544,117 @@ class MainWindow(QMainWindow):
             ver = version("fx")
         except Exception:
             ver = "0.1.0"
+        system_title = read_system_title()
         QMessageBox.about(
             self,
-            "关于 FX",
-            f"<h3>FX 虚拟文件资源管理</h3>"
-            f"<p>版本 <b>{ver}</b> · PySide6 · SQLModel</p>"
-            "<p>虚拟目录树、多工作空间、文档预览、Excel 工作表树、文档合并与导出等。</p>",
+            f"关于 {system_title}",
+            f"<h3>{system_title}</h3>"
+            f"<p>版本 <b>{ver}</b></p>"
+            f"{self._about_license_html()}"
+            "<p>目录树、多工作空间、文档预览、Excel 工作表树、文档合并与导出等。</p>",
         )
 
-    def _attach_tree_context_menu(self) -> None:
-        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._tree.customContextMenuRequested.connect(self._on_tree_context_menu)
+    @staticmethod
+    def _about_license_html() -> str:
+        """
+        「关于」中的授权信息块。
 
-    def _attach_tree_header_context_menu(self) -> None:
-        """表头（工作空间名）右键：全部展开 / 全部折叠。"""
-        hdr = self._tree.header()
-        hdr.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        hdr.customContextMenuRequested.connect(self._on_tree_header_context_menu)
+        只读本地注册码，不发起任何网络请求；任何异常都不应让「关于」打不开。
+        """
+        try:
+            summary = license_summary()
+        except Exception:  # noqa: BLE001
+            logger.warning("读取授权信息失败，关于对话框将省略该部分", exc_info=True)
+            return ""
 
-    def _on_tree_header_context_menu(self, pos) -> None:
-        if self._model is None:
-            return
-        hdr = self._tree.header()
-        menu = QMenu(self)
-        act_expand = QAction("全部展开", self)
-        act_expand.triggered.connect(self._tree_expand_all)
-        act_collapse = QAction("全部折叠", self)
-        act_collapse.triggered.connect(self._tree_collapse_all)
-        menu.addAction(act_expand)
-        menu.addAction(act_collapse)
-        menu.exec(hdr.mapToGlobal(pos))
+        text = summary.headline()
+        if summary.state == "active" and summary.days_left is not None:
+            if summary.days_left <= EXPIRY_WARNING_DAYS:
+                color = "#c62828" if summary.days_left <= 7 else "#ef6c00"
+                return (
+                    f'<p>授权：<b style="color:{color}">{text}</b></p>'
+                )
+        if summary.state == "expired":
+            return f'<p>授权：<b style="color:#c62828">{text}</b></p>'
+        if summary.state in {"inactive", "invalid"}:
+            return f'<p>授权：<b style="color:#c62828">{text}</b></p>'
+        return f"<p>授权：{text}</p>"
 
-    def _tree_expand_all(self) -> None:
-        if self._model is not None:
-            self._tree.expandAll()
-
-    def _tree_collapse_all(self) -> None:
-        if self._model is not None:
-            self._tree.collapseAll()
-
-    def _tree_context_dtos(self, vfs: VirtualFsService, indexes: list) -> list[NodeDTO]:
-        """树索引导出 VFS 节点；虚拟 Excel 工作表行解析为其工作簿（同一工作簿去重）。"""
-        if self._model is None:
-            return []
-        seen: set[str] = set()
-        out: list[NodeDTO] = []
-        for idx in indexes:
-            if not idx.isValid():
-                continue
-            sh = self._model.excel_sheet_from_index(idx)
-            if sh is not None:
-                wb_id, _ = sh
-                if wb_id not in seen:
-                    n = vfs.get(wb_id)
-                    if n is not None:
-                        out.append(n)
-                        seen.add(wb_id)
-                continue
-            nid = self._model.node_id_from_index(idx)
-            if nid is None or nid in seen:
-                continue
-            n = vfs.get(nid)
-            if n is not None:
-                out.append(n)
-                seen.add(nid)
-        return out
-
-    def _on_tree_context_menu(self, pos) -> None:
-        index = self._tree.indexAt(pos)
-        if self._binding is None or self._model is None:
-            return
-        vfs = self._binding.vfs()
-        selected = list(self._tree.selectionModel().selectedRows())
-        nodes = self._tree_context_dtos(vfs, selected)
-        if index.isValid() and not nodes:
-            nodes = self._tree_context_dtos(vfs, [index])
-        if not nodes:
-            pnode = vfs.get(ROOT_NODE_ID)
-            if pnode is not None:
-                nodes.append(pnode)
-        m = QMenu(self)
-        ctx = ActionContext(vfs=vfs, host=self, selected_nodes=nodes)
-        self._action_registry.populate_menu(m, ctx)
-
-        m.exec(self._tree.mapToGlobal(pos))
-
-    def _on_tree_clicked(self, index) -> None:
-        if not index.isValid():
-            return
-        # 扩展多选（Ctrl/Shift，macOS 上 Command）时不应触发「单击打开」
-        mods = QApplication.keyboardModifiers()
-        if mods & (
-            Qt.KeyboardModifier.ControlModifier
-            | Qt.KeyboardModifier.ShiftModifier
-            | Qt.KeyboardModifier.MetaModifier
-        ):
-            self._tree_open_timer.stop()
-            self._pending_tree_index = None
-            return
-        self._pending_tree_index = QPersistentModelIndex(index)
-        self._tree_open_timer.start()
-
-    def _flush_debounced_tree_open(self) -> None:
-        idx = self._pending_tree_index
-        self._pending_tree_index = None
-        if idx is None or not idx.isValid() or self._model is None:
-            return
-        sh = self._model.excel_sheet_from_index(idx)
-        if sh is not None:
-            wb_id, sheet_name = sh
-            self._open_or_focus_excel_sheet_tab(wb_id, sheet_name)
-            return
-        nid = self._model.node_id_from_index(idx)
-        if nid is None:
-            return
-        self.open_tree_node(nid)
+    def reveal_tree_node(self, node_id: str, *, open_node: bool = True) -> None:
+        """在左侧树中展开祖先、选中并滚动到 ``node_id``；可选再打开该节点。"""
+        self._tree_area.reveal(node_id, open_node=open_node)
 
     def open_tree_node(self, node_id: str) -> None:
         """
         树或文件夹表触发：文件夹打开浏览 Tab；文件先查特殊预览注册，否则系统默认打开。
         """
-        if self._binding is None or self._model is None:
-            return
-        vfs = self._binding.vfs()
-        node = vfs.get(node_id)
-        if node is None:
-            return
-        if node.is_folder:
-            self._open_or_focus_folder_tab(node_id)
-            return
-        ctx = TabOpenContext(node_id=node_id, node=node, vfs=vfs, host=self)
-        prov = self._special_tabs.resolve(ctx)
-        if prov is not None:
-            self._open_or_focus_special_tab(ctx, prov)
-            return
-        self._open_file_with_system_default(node_id)
+        self._tree_area.open_node(node_id)
 
-    def _tab_key_folder(self, folder_id: str) -> str:
-        return f"folder:{folder_id}"
+    def replace_spreadsheet_preview_sheet(self, old: SpreadsheetTab, sheet_name: str) -> None:
+        """用新 Tab 实例原位替换预览页并加载指定工作表；列宽与表头状态不跨表「串味」。"""
+        self._docs.replace_spreadsheet_preview_sheet(old, sheet_name)
 
-    def _tab_key_preview(self, node_id: str) -> str:
-        return f"preview:{node_id}"
-
-    def _open_or_focus_excel_sheet_tab(self, workbook_id: str, sheet_name: str) -> None:
+    def open_node_with_system_default(
+        self,
+        node_id: str,
+        *,
+        data: bytes | None = None,
+        filename: str | None = None,
+        prefix: str = "fx_open_",
+    ) -> Path | None:
         """
-        树中虚拟 sheet 行：使用 :class:`SpreadsheetTab` 打开工作簿并**固定该表**（无工作表下拉框；
-        仍可从树点击其他 sheet 在同一 Tab 内切换）。与双击整个工作簿文件（多表时显示切换器）不同。
+        用系统默认程序打开 VFS 节点；已登记的外部临时副本会被复用，失败时弹窗提示。
+
+        编排实现在 :class:`fx.ui.external_open.NodeSystemOpener`。
         """
-        assert self._binding is not None
-        vfs = self._binding.vfs()
-        key = self._tab_key_preview(workbook_id)
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is not None and w.property("fx_tab_key") == key and isinstance(w, SpreadsheetTab):
-                if w.node_id == workbook_id and w.focus_sheet(sheet_name):
-                    self._tabs.setCurrentIndex(i)
-                    node = vfs.get(workbook_id)
-                    base = node.name if node is not None else workbook_id
-                    self._status_bar.show_info(f"已切换工作表: {base} — {sheet_name}", 2000)
-                    return
-        tab = SpreadsheetTab(
-            workbook_id,
-            vfs,
-            self,
-            self._tabs,
-            initial_sheet_name=sheet_name,
-        )
-        tab.setProperty("fx_tab_key", key)
-        node = vfs.get(workbook_id)
-        base = node.name if node is not None else workbook_id
-        self._tabs.addTab(tab, base)
-        self._tabs.setCurrentWidget(tab)
-        self._status_bar.show_info(f"已打开: {base} — {sheet_name}", 2000)
-
-    def _folder_tab_title(self, folder_id: str) -> str:
-        if folder_id == ROOT_NODE_ID:
-            return "工作空间"
-        n = self._binding.vfs().get(folder_id) if self._binding is not None else None
-        return n.name if n is not None else folder_id
-
-    def _open_or_focus_folder_tab(self, folder_id: str) -> None:
-        assert self._binding is not None
-        key = self._tab_key_folder(folder_id)
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is not None and w.property("fx_tab_key") == key:
-                self._tabs.setCurrentIndex(i)
-                return
-        tab = FolderBrowseTab(
-            folder_id,
-            self._binding.vfs(),
-            self._file_icons,
-            self,
-            self._tabs,
-            action_registry=self._action_registry,
-        )
-        tab.setProperty("fx_tab_key", key)
-        tab.navigated.connect(lambda fid, title, t=tab: self._on_folder_tab_navigated(t, fid, title))
-        title = self._folder_tab_title(folder_id)
-        self._tabs.addTab(tab, title)
-        self._tabs.setCurrentWidget(tab)
-        self._status_bar.show_info(f"已打开文件夹: {title}", 2500)
-
-    def _on_folder_tab_navigated(self, tab: FolderBrowseTab, folder_id: str, title: str) -> None:
-        tab.setProperty("fx_tab_key", self._tab_key_folder(folder_id))
-        idx = self._tabs.indexOf(tab)
-        if idx >= 0:
-            self._tabs.setTabText(idx, title)
-
-    def _open_or_focus_special_tab(self, ctx: TabOpenContext, prov) -> None:
-        key = self._tab_key_preview(ctx.node_id)
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is not None and w.property("fx_tab_key") == key:
-                self._tabs.setCurrentIndex(i)
-                return
-        widget = prov.create_tab(ctx)
-        widget.setProperty("fx_tab_key", key)
-        label = ctx.node.name
-        self._tabs.addTab(widget, label)
-        self._tabs.setCurrentWidget(widget)
-        self._status_bar.show_info(f"已打开: {label}", 2000)
-
-    def _open_file_with_system_default(self, node_id: str) -> None:
-        if self._binding is None:
-            return
-        vfs = self._binding.vfs()
-        node = vfs.get(node_id)
-        if node is None or not node.is_file:
-            return
-        try:
-            data = vfs.read_file_bytes(node_id)
-            tmp = write_temp_copy(node.name, data)
-            open_local_default(tmp)
-            self.register_external_temp_open(node_id, tmp)
-        except OSError as e:
-            QMessageBox.warning(self, "打开失败", str(e))
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "打开失败", str(e))
-
-    def _refresh_folder_tabs_listing(self) -> None:
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if isinstance(w, FolderBrowseTab):
-                w.refresh_listing()
-
-    # -- tabs --
-    def _find_tab_index_for_node(self, node_id: str) -> int:
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if isinstance(w, TextEditorTab) and w.node_id == node_id:
-                return i
-        return -1
-
-    def _on_tab_close_requested(self, idx: int) -> None:
-        w = self._tabs.widget(idx)
-        if isinstance(w, WelcomeTab):
-            return
-        if isinstance(w, TextEditorTab) and w.is_dirty:
-            r = QMessageBox.question(
-                self,
-                "未保存",
-                "是否保存更改？",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-            )
-            if r == QMessageBox.StandardButton.Cancel:
-                return
-            if r == QMessageBox.StandardButton.Save:
-                w.save()
-        if isinstance(w, SpreadsheetTab) and w.is_dirty:
-            r = QMessageBox.question(
-                self,
-                "未保存",
-                "表格有未保存更改，是否保存？",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-            )
-            if r == QMessageBox.StandardButton.Cancel:
-                return
-            if r == QMessageBox.StandardButton.Save:
-                w.save()
-        self._tabs.removeTab(idx)
-        if w is not None:
-            w.deleteLater()
-
-    def _on_save_active_tab(self) -> None:
-        w = self._tabs.currentWidget()
-        if isinstance(w, TextEditorTab):
-            try:
-                w.save()
-                self._after_file_maybe_workbook_refresh(w.node_id)
-                self._status_bar.show_info("已保存当前文档", 2500)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "保存失败", str(e))
-            return
-        if isinstance(w, SpreadsheetTab):
-            try:
-                w.save()
-                self._after_file_maybe_workbook_refresh(w.node_id)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "保存失败", str(e))
-
-    def _after_file_maybe_workbook_refresh(self, node_id: str) -> None:
-        """保存文本后若节点为 Excel 工作簿，刷新树中虚拟 sheet 列表缓存。"""
-        if self._model is None or self._binding is None:
-            return
-        node = self._binding.vfs().get(node_id)
-        if node is not None and is_workbook_filename(node.name):
-            self._model.notify_workbook_bytes_changed(node_id)
-
-    # -- workspace slots --
-    def _on_new_workspace(self) -> None:
-        name, ok = QInputDialog.getText(self, "新建工作空间", "显示名称:")
-        if not ok or not name.strip():
-            return
-        with Session(registry_engine(self._app_paths.app_data_dir)) as s:
-            dto = self._registry.create_workspace(s, name.strip())
-        self._open_workspace(dto.id)
-
-    def _on_switch_workspace(self) -> None:
-        with Session(registry_engine(self._app_paths.app_data_dir)) as s:
-            items = self._registry.list_workspaces(s)
-        dlg = QDialog(self)
-        dlg.setWindowTitle("切换工作空间")
-        lay = QVBoxLayout(dlg)
-        lw = QListWidget(dlg)
-        for it in items:
-            lw.addItem(f"{it.name}  ({it.id})")
-        lay.addWidget(lw)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        lay.addWidget(buttons)
-        buttons.accepted.connect(dlg.accept)
-        buttons.rejected.connect(dlg.reject)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        row = lw.currentRow()
-        if row < 0 or row >= len(items):
-            return
-        self._open_workspace(items[row].id)
-
-    def _on_delete_workspace(self) -> None:
-        if QMessageBox.question(self, "确认", "删除当前工作空间（磁盘目录与注册表）？") != QMessageBox.StandardButton.Yes:
-            return
-        wid = self._workspace_id
-        with Session(registry_engine(self._app_paths.app_data_dir)) as s:
-            root = self._registry.delete_workspace_record(s, wid)
-        if root is not None and root.is_dir():
-            import shutil
-
-            shutil.rmtree(root, ignore_errors=True)
-        # 切换到任意剩余
-        with Session(registry_engine(self._app_paths.app_data_dir)) as s:
-            rest = self._registry.list_workspaces(s)
-        if not rest:
-            with Session(registry_engine(self._app_paths.app_data_dir)) as s:
-                dto = self._registry.create_workspace(s, DEFAULT_WORKSPACE_DISPLAY_NAME)
-            self._open_workspace(dto.id)
-        else:
-            self._open_workspace(rest[0].id)
-
-    def _workspace_archive_busy(self) -> bool:
-        w = self._workspace_archive_worker
-        return w is not None and w.isRunning()
-
-    def _finalize_workspace_archive_worker(self, worker: QThread) -> None:
-        if self._workspace_archive_worker is worker:
-            self._workspace_archive_worker = None
-        worker.deleteLater()
-
-    def _create_modal_archive_progress(self, window_title: str, message: str) -> QProgressDialog:
-        """
-        阻塞型任务用进度框：应用程序级模态，完成前用户不能操作主窗口其它区域。
-
-        与可在后台继续操作的「状态栏任务」（如本地文件导入、Word 转 PDF）区分。
-        """
-        dlg = QProgressDialog(message, "", 0, 0, self)
-        dlg.setWindowTitle(window_title)
-        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
-        dlg.setMinimumDuration(0)
-        dlg.setCancelButton(None)
-        dlg.setMinimumWidth(420)
-        dlg.setAutoClose(True)
-        dlg.setAutoReset(True)
-        return dlg
-
-    def _on_export_workspace_backup(self) -> None:
-        if self._binding is None:
-            self._on_app_status_message("请先打开工作空间", 3500)
-            return
-        if self._workspace_archive_busy():
-            QMessageBox.information(
-                self,
-                "请稍候",
-                "工作空间备份任务正在进行，请完成后重试。",
-            )
-            return
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "导出工作空间备份",
-            str(Path.home() / f"{self._workspace_display_name()}备份{WORKSPACE_ARCHIVE_EXTENSION}"),
-            WORKSPACE_ARCHIVE_FILE_FILTER,
-        )
-        if not path:
-            return
-        p = Path(path)
-        if p.suffix.lower() not in (".zip", WORKSPACE_ARCHIVE_EXTENSION):
-            p = p.with_suffix(WORKSPACE_ARCHIVE_EXTENSION)
-
-        progress = self._create_modal_archive_progress(
-            "导出工作空间备份",
-            "正在打包工作空间备份，完成前请勿操作主界面…",
-        )
-        worker = WorkspaceExportBackupWorker(self._workspace_root(), p, parent=self)
-        self._workspace_archive_worker = worker
-
-        def on_ok() -> None:
-            QMessageBox.information(self, "完成", f"备份已保存：{p.name}")
-
-        def on_fail(msg: str) -> None:
-            QMessageBox.warning(self, "导出失败", f"{msg}\n{traceback.format_exc()}")
-
-        worker.finished_ok.connect(on_ok)
-        worker.failed.connect(on_fail)
-        worker.finished.connect(lambda w=worker: self._finalize_workspace_archive_worker(w))
-        worker.finished.connect(progress.close)
-
-        progress.show()
-        worker.start()
-
-    def _on_import_workspace_backup(self) -> None:
-        if self._workspace_archive_busy():
-            QMessageBox.information(
-                self,
-                "请稍候",
-                "工作空间备份任务正在进行，请完成后重试。",
-            )
-            return
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "选择工作空间备份",
-            str(Path.home()),
-            WORKSPACE_ARCHIVE_FILE_FILTER,
-        )
-        if not path:
-            return
-        zip_path = Path(path)
-        dlg = QDialog(self)
-        dlg.setWindowTitle("导入工作空间备份")
-        form = QFormLayout(dlg)
-        name_edit = QLineEdit(zip_path.stem, dlg)
-        form.addRow("新工作空间名称", name_edit)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        form.addRow(buttons)
-        buttons.accepted.connect(dlg.accept)
-        buttons.rejected.connect(dlg.reject)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        display = name_edit.text().strip() or zip_path.stem
-
-        progress = self._create_modal_archive_progress(
-            "导入工作空间备份",
-            "正在解压并注册工作空间，完成前请勿操作主界面…",
-        )
-        worker = WorkspaceImportBackupWorker(
-            self._app_paths.app_data_dir,
-            zip_path,
-            display,
-            parent=self,
-        )
-        self._workspace_archive_worker = worker
-
-        def on_ok(dto: object) -> None:
-            if not isinstance(dto, WorkspaceSummaryDTO):
-                return
-            self._open_workspace(dto.id)
-            QMessageBox.information(self, "完成", f"已创建并切换到工作空间：{dto.name}")
-
-        def on_fail(msg: str) -> None:
-            QMessageBox.warning(self, "导入失败", msg)
-
-        worker.finished_ok.connect(on_ok)
-        worker.failed.connect(on_fail)
-        worker.finished.connect(lambda w=worker: self._finalize_workspace_archive_worker(w))
-        worker.finished.connect(progress.close)
-
-        progress.show()
-        worker.start()
+        return self._node_opener.open_node(node_id, data=data, filename=filename, prefix=prefix)
 
     def register_external_temp_open(self, node_id: str, path: Path) -> None:
         """登记通过临时文件从系统关联程序打开的文件；保存后监听器将字节写回对应虚拟节点。"""
-        self._temp_sync.register(node_id, path)
+        self._external_edits.register(node_id, path)
 
     def unregister_external_temp_path(self, path: Path) -> None:
         """临时文件删除前取消登记（例如预览 Tab 关闭）。"""
-        self._temp_sync.unregister_path(path)
+        self._external_edits.unregister_path(path)
 
-    def _on_external_temp_sync_requested(self, path_str: str, node_id: str) -> None:
-        if self._binding is None:
-            return
-        p = Path(path_str)
-        try:
-            data = p.read_bytes()
-        except PermissionError:
-            self._status_bar.show_info("外部文件正被占用，暂缓同步到工作区", 4000)
-            return
-        except OSError as e:
-            self._status_bar.show_info(f"无法读取临时文件: {e}", 4000)
-            return
-        vfs = self._binding.vfs()
-        try:
-            vfs.write_file_bytes(node_id, data)
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "同步失败", str(e))
-            return
-        self._refresh_open_tabs_for_node(node_id)
-        if self._model is not None:
-            self._model.notify_file_content_synced(node_id)
-        self._status_bar.show_info("已从关联程序保存同步到工作区", 3500)
+    def find_external_temp_path_for_node(self, node_id: str) -> Path | None:
+        """返回该节点当前仍有效的外部打开临时路径（若有）。"""
+        return self._external_edits.find_existing_path_for_node(node_id)
 
-    def _refresh_open_tabs_for_node(self, node_id: str) -> None:
-        """将已打开且对应该节点的 Tab 从 VFS 重新加载。"""
-        assert self._binding is not None
-        key = self._tab_key_preview(node_id)
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is None:
-                continue
-            if w.property("fx_tab_key") == key:
-                if isinstance(w, SpreadsheetTab):
-                    w.reload_from_vfs()
-                elif isinstance(w, DocxPreviewTab):
-                    w.reload_from_vfs()
-                elif isinstance(w, PdfPreviewTab):
-                    w.reload_from_vfs()
-            elif isinstance(w, TextEditorTab) and w.node_id == node_id:
-                w.reload_from_vfs()
+    def push_bytes_to_external_temp(self, node_id: str, data: bytes) -> bool:
+        """
+        将工作区最新字节写回已打开的外部临时文件（若存在且可写）。
+
+        用于变量求解等在副本上完成后，尽量让外部 Excel 窗口也能看到新结果。
+        Excel 占用锁定时可能失败，返回 ``False`` 即可。写回后会刷新监听基线，不会被当成用户保存。
+        """
+        return self._external_edits.replace_registered_bytes(node_id, data)
+
+    def refresh_external_temp(self, node_id: str, data: bytes) -> str:
+        """
+        工作区更新后刷新已登记副本。
+
+        外部还有未同步修改时不覆盖。文件被占用时返回 ``locked``。
+        """
+        return self._external_edits.refresh_registered_copy(node_id, data)
+
+    def touch_external_temp_registration(self, node_id: str, path: Path) -> None:
+        """刷新外部临时文件登记的 mtime，避免刚写入后被轮询误判为外部变更。"""
+        self._external_edits.register(node_id, path)
+
+    def _on_external_edit_committed(self, commit: ExternalEditCommit) -> None:
+        """外部保存已经进入工作区。预览自己订阅提交结果，这里只刷新树图标。"""
+        self.notify_file_decoration_refresh(commit.node_id)
+
+    def _write_external_edit(self, node_id: str, data: bytes) -> None:
+        """外部保存的字节写入当前工作区。工作区未打开时抛错，协调器会安排重试。"""
+        if self._workspace.catalog is None:
+            msg = "工作区未打开"
+            raise RuntimeError(msg)
+        self._workspace.require_vfs().write_file_bytes(node_id, data)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._import_worker is not None and self._import_worker.isRunning():
+        if self._imports.is_running():
             answer = QMessageBox.question(
                 self,
                 "确认退出",
@@ -1329,10 +667,7 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-            worker = self._import_worker
-            assert worker is not None
-            worker.requestInterruption()
-            if not worker.wait(15_000):
+            if not self._imports.stop_for_shutdown(cooperative_ms=500, terminate_wait_ms=15_000):
                 QMessageBox.warning(
                     self,
                     "无法退出",
@@ -1340,62 +675,112 @@ class MainWindow(QMainWindow):
                 )
                 event.ignore()
                 return
-            self._import_worker = None
-            self._import_task_id = None
-        if self._workspace_archive_worker is not None and self._workspace_archive_worker.isRunning():
-            QMessageBox.information(
-                self,
-                "请稍候",
-                "工作空间导入或导出尚未结束，请等待备份进度完成后关闭程序。",
-            )
+        if not self._workspace_actions.ensure_idle_for_close():
+            event.ignore()
+            return
+        if not self._confirm_external_copies_closed():
             event.ignore()
             return
         s = QSettings()
         s.setValue("main_window/geometry", self.saveGeometry())
         s.setValue("main_window/splitter_state", self._splitter.saveState())
-        for i in range(self._tabs.count() - 1, -1, -1):
-            self._on_tab_close_requested(i)
-        if self._binding is not None:
-            self._binding.close()
-        self._temp_sync.shutdown()
+        self._docs.close_all_tabs()
+        self._workspace.close()
+        self._external_edits.shutdown()
         super().closeEvent(event)
+
+    def _confirm_external_copies_closed(self) -> bool:
+        """
+        退出前确认没有仍打开的 Word/Excel 副本或未同步的修改。
+
+        这些副本放在系统临时目录，用户往往以为「关掉主程序也一并关掉了」。
+        若直接退出，外部窗口里之后保存的内容会写进一个随即被清理的临时文件，
+        数据就丢了。所以这里拦下并说明原因，让用户先处理。
+
+        Returns:
+            ``True`` 表示可以继续退出；``False`` 表示用户选择留在系统里。
+        """
+        labels = self._external_edits.open_copies_in_use()
+        if not labels:
+            return True
+        shown = "\n".join(f"　· {name}" for name in labels[:20])
+        more = f"\n　…另有 {len(labels) - 20} 个" if len(labels) > 20 else ""
+        answer = QMessageBox.warning(
+            self,
+            "还有文件未关闭",
+            "以下文件仍在 Word / Excel 等外部程序中打开，或有尚未同步回工作区的修改：\n\n"
+            f"{shown}{more}\n\n"
+            "此时退出，这些文件中的修改不会保存到系统里。\n"
+            "请先在外部程序中保存并关闭这些文件，再退出。",
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Ignore,
+            QMessageBox.StandardButton.Ok,
+        )
+        # 默认按钮是「知道了」，只有显式选择「仍要退出」才放行。
+        if answer == QMessageBox.StandardButton.Ignore:
+            return True
+        return False
 
 
 def bootstrap_or_open_workspace(app_paths: AppPaths) -> str:
     """确保注册表存在并返回应打开的工作空间 id。"""
-    reg = WorkspaceRegistryService(app_paths)
-    reg.ensure_schema()
-    active = reg.load_active_workspace_id()
-    with Session(registry_engine(app_paths.app_data_dir)) as s:
-        items = reg.list_workspaces(s)
-        if active and any(x.id == active for x in items):
-            return active
-        if items:
-            reg.save_active_workspace_id(items[0].id)
-            return items[0].id
-        dto = reg.create_workspace(s, DEFAULT_WORKSPACE_DISPLAY_NAME)
-        reg.save_active_workspace_id(dto.id)
-        return dto.id
+    return WorkspaceRegistryService(app_paths).ensure_active_workspace(DEFAULT_WORKSPACE_DISPLAY_NAME)
 
 
 def launch() -> None:
-    import os
     import sys
 
     app = QApplication(sys.argv)
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")
-    app.setStyle("Fusion")
+
+    from fx.ui.user_preferences import apply_ocr_engine_preferences
+
+    apply_ocr_engine_preferences()
+
+    from fx.ui.single_instance import SingleInstanceGuard
+
+    single_guard = SingleInstanceGuard(app)
+    if not single_guard.ensure_primary():
+        sys.exit(0)
+
+    # 必须先包装原生风格再加载 QSS：QStyleSheetStyle 会包裹当时的 base style，
+    # 顺序颠倒则代理不生效。作用见 fx.ui.theme.SelectionAccentSuppressor。
+    suppress_selection_accent(app)
     apply_light_stylesheet(app)
+    if not ensure_license_for_startup():
+        sys.exit(1)
+    # app.setStyle("Fusion")  不要设置Fusion风格，会导致样式不生效
+    translator = QTranslator(app)
+    translations_dir = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if translator.load("qtbase_zh_CN", translations_dir):
+        app.installTranslator(translator)
+        app._fx_qt_translator = translator  # type: ignore[attr-defined]
+    # 在 MainWindow 之前用独立隐藏窗口预热 WebEngine，避免挂到主窗后再初始化导致合成闪烁。
+    # from fx.ui.web_engine_preload import prewarm_web_engine_standalone_before_main_window
+    # 注释，现在最新版本不用预加载webengine了
+    # prewarm_web_engine_standalone_before_main_window(app)
     app_paths = AppPaths(get_app_data_dir())
     wid = bootstrap_or_open_workspace(app_paths)
     win = MainWindow(app_paths, wid)
+    single_guard.activated.connect(win.bring_to_front)
     win.show()
-    # 默认不在启动时挂接 WebEngine，避免主窗合成闪烁；需要时可设 FX_PREWARM_WEBENGINE=1。
-    if os.environ.get("FX_PREWARM_WEBENGINE", "").strip().lower() in ("1", "true", "yes", "on"):
-        from fx.ui.web_engine_preload import schedule_web_engine_prewarm
+    # 主窗口显示后再后台预热 OCR，避免第一次扫描干等引擎冷启动
+    from PySide6.QtCore import QTimer
 
-        schedule_web_engine_prewarm(win)
+    def _warm_ocr_later() -> None:
+        import threading
+
+        def _run() -> None:
+            try:
+                from layer.ocr.engine import warm_ocr_engine
+
+                warm_ocr_engine()
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_run, name="ocr-warmup", daemon=True).start()
+
+    QTimer.singleShot(800, _warm_ocr_later)
     sys.exit(app.exec())
 
 

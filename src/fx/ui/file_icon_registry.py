@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from PySide6.QtCore import QFileInfo
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QFileIconProvider
 
+from fx.domain.vfs_node_extra import DOCX_INTEGRITY_CORRUPT, FX_DOCX_INTEGRITY_KEY
 from fx.ui.icons import Icons
 
 
@@ -58,10 +61,31 @@ class FileIconRegistry:
             return ""
         return lower[dot:]
 
-    def icon_for_node(self, *, name: str, kind: str, mime_type: str | None) -> QIcon:
-        """``kind`` 为 ``folder`` / ``file``（与 ``NodeKind`` 值一致）。"""
+    def icon_for_node(
+        self,
+        *,
+        name: str,
+        kind: str,
+        mime_type: str | None,
+        extra: dict[str, Any] | None = None,
+        allow_system_icon: bool = True,
+    ) -> QIcon:
+        """
+        ``kind`` 为 ``folder`` / ``file``（与 ``NodeKind`` 值一致）；``extra`` 可含损坏标记等。
+
+        ``allow_system_icon=False`` 时跳过 ``QFileIconProvider``（Windows 上对未注册扩展名极慢），
+        目录树应使用内置/注册 SVG + 通用文件图标。
+        """
         if kind == "folder":
             return self._folder_icon
+
+        ex = extra or {}
+        low = name.lower()
+        if (
+            ex.get(FX_DOCX_INTEGRITY_KEY) == DOCX_INTEGRITY_CORRUPT
+            and (low.endswith(".docx") or low.endswith(".docm"))
+        ):
+            return Icons.file_docx_damaged()
 
         mime_norm = mime_type.lower().strip() if mime_type else ""
         suffix = self._suffix_from_name(name)
@@ -81,11 +105,12 @@ class FileIconRegistry:
             self._resolved_icons[cache_key] = registered
             return registered
 
-        # 与 OS 关联的类型图标（Windows / macOS 对虚拟名仍常能解析）
-        sys_icon = self._provider.icon(QFileInfo(name))
-        if not sys_icon.isNull():
-            self._resolved_icons[cache_key] = sys_icon
-            return sys_icon
+        if allow_system_icon:
+            # 与 OS 关联的类型图标（Windows 上对未注册扩展名可能极慢，树视图应关闭）
+            sys_icon = self._provider.icon(QFileInfo(name))
+            if not sys_icon.isNull():
+                self._resolved_icons[cache_key] = sys_icon
+                return sys_icon
 
         fallback = self.generic_file_icon()
         self._resolved_icons[cache_key] = fallback
@@ -100,11 +125,18 @@ def build_default_file_icon_registry() -> FileIconRegistry:
     reg.register_extension("docx", Icons.file_docx())
     reg.register_extension("xlsx", Icons.file_xlsx())
     reg.register_extension("pdf", Icons.file_pdf())
+    cad_icon = Icons.file_cad()
+    reg.register_extension("dwg", cad_icon)
+    reg.register_extension("dxf", cad_icon)
     reg.register_extension("txt", Icons.file_text())
     reg.register_extension("md", Icons.file_text())
     reg.register_extension("csv", Icons.data_file())
     reg.register_extension("json", Icons.data_file())
     reg.register_extension("parquet", Icons.data_file())
+    map_icon = Icons.data_file()
+    reg.register_extension("ovkml", map_icon)
+    reg.register_extension("kml", map_icon)
+    reg.register_extension("ovobj", map_icon)
     py_icon = Icons.file_python()
     reg.register_extension("py", py_icon)
     reg.register_mime("text/x-python", py_icon)

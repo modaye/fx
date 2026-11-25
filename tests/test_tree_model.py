@@ -14,11 +14,14 @@ from PySide6.QtCore import QMimeData, QModelIndex, Qt
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
+from fx.domain.vfs_node_extra import DOCX_INTEGRITY_CORRUPT, FX_DOCX_INTEGRITY_KEY
 from fx.persistence.session import catalog_engine, init_catalog_db
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.storage.port import StoragePort
 from fx.ui.file_icon_registry import FileIconRegistry
-from fx.ui.tree_model import MIME_NODE_ID, MIME_NODE_IDS, VfsTreeModel
+from fx.ui import tree_node_cache as tree_node_cache_module
+from fx.ui.tree_drag_drop import MIME_NODE_ID, MIME_NODE_IDS
+from fx.ui.tree_model import VfsTreeModel
 
 
 @pytest.fixture
@@ -87,13 +90,18 @@ class TestVfsTreeModelStructure:
             session.close()
             engine.dispose()
 
-    def test_display_role_and_decoration(self, qapp, tree_model_env) -> None:
-        model, _vfs, _session, _engine, _root = tree_model_env
-        idx = model.index(0, 0, QModelIndex())
-        name = model.data(idx, Qt.ItemDataRole.DisplayRole)
-        assert name == "MyFolder"
-        deco = model.data(idx, Qt.ItemDataRole.DecorationRole)
-        assert deco is not None
+    def test_notify_folder_children_resync_repairs_stale_cache(self, qapp, tree_model_env) -> None:
+        """缓存与 VFS 不一致时，单父级 resync 可恢复行数且不 reset 整模型。"""
+        model, vfs, _session, _engine, _root = tree_model_env
+        folder_idx = model.index(0, 0, QModelIndex())
+        folder_id = model.node_id_from_index(folder_idx)
+        assert folder_id is not None
+        assert model.rowCount(folder_idx) == 1
+        # 故意破坏父级子列表缓存（模拟漏信号或外部不一致）
+        model._nodes.assign_children(folder_id, [])  # noqa: SLF001
+        assert model.rowCount(folder_idx) == 0
+        model.notify_folder_children_resync(folder_id)
+        assert model.rowCount(folder_idx) == 1
 
 
 class TestVfsTreeModelDragDrop:
@@ -188,6 +196,35 @@ class TestVfsTreeModelIncrementalNotify:
         model.notify_node_inserted(ROOT_NODE_ID, dto.id)
         assert model.rowCount(QModelIndex()) == n0 + 1
 
+    def test_notify_node_removed_three_times_sequential(self, qapp, tmp_path: Path) -> None:
+        """连续多次增量删除：回归 Qt removeRows 与父缓存一致性（曾导致重复删除崩溃）。"""
+        root = tmp_path / "ws_seq_del"
+        root.mkdir()
+        (root / "data").mkdir()
+        init_catalog_db(root)
+        engine = catalog_engine(root)
+        session = Session(engine)
+        try:
+            vfs = VirtualFsService(session, StoragePort(root))
+            model = VfsTreeModel(vfs, FileIconRegistry(), None)
+            ids: list[str] = []
+            for name in ("a.txt", "b.txt", "c.txt"):
+                ids.append(vfs.create_file(ROOT_NODE_ID, name, b"x").id)
+            assert model.rowCount(QModelIndex()) == 3
+            for nid in ids:
+                kids = [n.id for n in vfs.list_children(ROOT_NODE_ID)]
+                row = kids.index(nid)
+                sub = vfs.subtree_node_ids(nid)
+                vfs.delete_subtree(nid)
+                model.notify_node_removed(ROOT_NODE_ID, nid, row, sub)
+                for _ in range(30):
+                    qapp.processEvents()
+            assert vfs.list_children(ROOT_NODE_ID) == []
+            assert model.rowCount(QModelIndex()) == 0
+        finally:
+            session.close()
+            engine.dispose()
+
     def test_notify_node_removed(self, qapp, tree_model_env) -> None:
         model, vfs, _session, _engine, _root = tree_model_env
         folder = vfs.list_children(ROOT_NODE_ID)[0]
@@ -205,7 +242,7 @@ class TestVfsTreeModelInvalidation:
     def test_invalidate_and_reset_refreshes_row_count(self, qapp, tree_model_env) -> None:
         model, vfs, _session, _engine, _root = tree_model_env
         _ = model.rowCount(QModelIndex())
-        assert model._cache  # noqa: SLF001
+        assert model._nodes.peek_children(model.root_id())  # noqa: SLF001
         vfs.create_folder(ROOT_NODE_ID, "NewSib")
         model.invalidate_and_reset()
         assert model.rowCount(QModelIndex()) == 2
@@ -244,7 +281,9 @@ class TestVfsTreeModelWorkbookLazy:
     回归：未展开工作簿前不应触发 openpyxl 读字节（原 QAbstractItemModel.hasChildren 会间接 rowCount）。
     """
 
-    def test_workbook_has_children_without_sheet_cache(self, qapp, tmp_path: Path) -> None:  # noqa: ARG001
+    def test_workbook_has_children_without_sheet_cache(
+        self, qapp, monkeypatch, tmp_path: Path
+    ) -> None:  # noqa: ARG001
         root = tmp_path / "ws"
         root.mkdir()
         (root / "data").mkdir()
@@ -252,6 +291,15 @@ class TestVfsTreeModelWorkbookLazy:
         engine = catalog_engine(root)
         session = Session(engine)
         try:
+            sheet_reads: list[str] = []
+
+            def counting_visible_sheet_names(*args, **kwargs):  # noqa: ARG001
+                sheet_reads.append("read")
+                return []
+
+            monkeypatch.setattr(
+                tree_node_cache_module, "visible_sheet_names", counting_visible_sheet_names
+            )
             vfs = VirtualFsService(session, StoragePort(root))
             dto = vfs.create_file(ROOT_NODE_ID, "book.xlsx", b"not-a-real-ooxml")
             model = VfsTreeModel(vfs, FileIconRegistry(), None)
@@ -263,7 +311,86 @@ class TestVfsTreeModelWorkbookLazy:
                     break
             assert wb_idx.isValid()
             assert model.hasChildren(wb_idx) is True
-            assert dto.id not in model._excel_sheet_cache  # noqa: SLF001
+            assert sheet_reads == []
+            assert model.rowCount(wb_idx) == 0
+            assert sheet_reads == ["read"]
+        finally:
+            session.close()
+            engine.dispose()
+
+
+class TestVfsTreeModelMetadataRefresh:
+    def test_notify_file_content_synced_refreshes_extra_for_icon(
+        self, qapp, tree_model_env
+    ) -> None:
+        """Word 校验写入 ``extra`` 后应立刻刷新图标，无需整树重建。"""
+        model, vfs, _session, _engine, _root = tree_model_env
+        kids = vfs.list_children(ROOT_NODE_ID)
+        folder = next(n for n in kids if n.is_folder)
+        docx = vfs.create_file(folder.id, "report.docx", b"PK\x03\x04")
+        model.notify_folder_children_resync(folder.id)
+        docx_idx = model.index_for_node_id(docx.id)
+        assert docx_idx.isValid()
+
+        icon_before = model.data(docx_idx, Qt.ItemDataRole.DecorationRole)
+
+        vfs.merge_node_extra(docx.id, {FX_DOCX_INTEGRITY_KEY: DOCX_INTEGRITY_CORRUPT})
+        model.notify_file_content_synced(docx.id)
+        docx_idx = model.index_for_node_id(docx.id)
+        assert docx_idx.isValid()
+        assert model.node_id_from_index(docx_idx) == docx.id
+        refreshed = model.metadata_for_node(docx.id)
+        assert refreshed is not None
+        assert refreshed.extra.get(FX_DOCX_INTEGRITY_KEY) == DOCX_INTEGRITY_CORRUPT
+        ptr_meta = model.metadata_for_node(model.node_id_from_index(docx_idx))
+        assert ptr_meta is not None
+        assert ptr_meta.extra.get(FX_DOCX_INTEGRITY_KEY) == DOCX_INTEGRITY_CORRUPT
+        icon_after = model.data(docx_idx, Qt.ItemDataRole.DecorationRole)
+        assert icon_after.cacheKey() != icon_before.cacheKey()
+
+
+class TestVfsTreeModelExpandPerformance:
+    """展开含多个子文件夹的目录时，``hasChildren`` 不应对每个子文件夹单独 ``list_children``。"""
+
+    def test_has_children_on_subfolders_uses_batch_counts(self, qapp, tmp_path: Path) -> None:  # noqa: ARG001
+        root = tmp_path / "ws_batch"
+        root.mkdir()
+        (root / "data").mkdir()
+        init_catalog_db(root)
+        engine = catalog_engine(root)
+        session = Session(engine)
+        try:
+            vfs = VirtualFsService(session, StoragePort(root))
+            parent = vfs.create_folder(ROOT_NODE_ID, "parent")
+            for i in range(12):
+                sub = vfs.create_folder(parent.id, f"sub{i}")
+                vfs.create_file(sub.id, f"f{i}.txt", b"x")
+            model = VfsTreeModel(vfs, FileIconRegistry(), None)
+            parent_idx = model.index(0, 0, QModelIndex())
+            assert model.node_id_from_index(parent_idx) == parent.id
+            _ = model.rowCount(parent_idx)
+            list_calls = 0
+            ordered_calls = 0
+            orig = vfs.list_children
+            orig_ordered = vfs.list_children_ordered
+
+            def counting_list_children(pid: str | None) -> list:
+                nonlocal list_calls
+                list_calls += 1
+                return orig(pid)
+
+            def counting_list_children_ordered(pid: str) -> list:
+                nonlocal ordered_calls
+                ordered_calls += 1
+                return orig_ordered(pid)
+
+            vfs.list_children = counting_list_children  # type: ignore[method-assign]
+            vfs.list_children_ordered = counting_list_children_ordered  # type: ignore[method-assign]
+            for r in range(model.rowCount(parent_idx)):
+                child_idx = model.index(r, 0, parent_idx)
+                assert model.hasChildren(child_idx) is True
+            assert list_calls == 0
+            assert ordered_calls == 0
         finally:
             session.close()
             engine.dispose()

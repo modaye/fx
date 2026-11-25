@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlmodel import Session
 
 from fx.domain.dtos import NodeDTO
@@ -46,10 +46,34 @@ class NodeRepository:
         stmt = (
             select(VfsNodeRow)
             .where(VfsNodeRow.parent_id == parent_id)
-            .order_by(VfsNodeRow.order_index, VfsNodeRow.name)
+            .order_by(
+                case((VfsNodeRow.kind == NodeKind.FOLDER.value, 0), else_=1),
+                VfsNodeRow.order_index,
+                VfsNodeRow.name,
+            )
         )
         rows = list(self._session.scalars(stmt))
         return [_row_to_dto(r) for r in rows]
+
+    def folder_has_children(self, parent_id: str) -> bool:
+        """是否存在至少一个直接子节点（单次 ``LIMIT 1`` 查询，供树 ``hasChildren`` 懒判断）。"""
+        stmt = select(VfsNodeRow.id).where(VfsNodeRow.parent_id == parent_id).limit(1)
+        return self._session.scalar(stmt) is not None
+
+    def child_counts_for_parents(self, parent_ids: list[str]) -> dict[str, int]:
+        """批量统计各父节点直接子节点数量（展开大目录时避免对每个子文件夹单独 ``list_children``）。"""
+        if not parent_ids:
+            return {}
+        stmt = (
+            select(VfsNodeRow.parent_id, func.count())
+            .where(VfsNodeRow.parent_id.in_(parent_ids))
+            .group_by(VfsNodeRow.parent_id)
+        )
+        out: dict[str, int] = {}
+        for pid, cnt in self._session.execute(stmt):
+            if pid is not None:
+                out[str(pid)] = int(cnt)
+        return out
 
     def child_name_exists(self, parent_id: str | None, name: str, *, exclude_id: str | None = None) -> bool:
         stmt = select(VfsNodeRow).where(VfsNodeRow.parent_id == parent_id, VfsNodeRow.name == name)
@@ -84,3 +108,8 @@ class NodeRepository:
                 out.append(child.id)
                 frontier.append(child.id)
         return out
+
+    def list_all_nodes(self) -> list[NodeDTO]:
+        """单次查询返回工作空间内全部节点（供全局筛选等批量场景，避免 N+1）。"""
+        rows = list(self._session.scalars(select(VfsNodeRow)))
+        return [_row_to_dto(r) for r in rows]

@@ -1,0 +1,195 @@
+/*
+ * FX 注册 / 授权界面 — 简洁大气，与主应用 #1976D2 主色一致。
+ */
+
+#LicenseActivationDialog,
+#LicenseIssuerWindow {
+    background-color: #FAFAFA;
+}
+
+#licenseHeader {
+    background-color: #FFFFFF;
+    border: 1px solid #E8EAF0;
+    border-radius: 12px;
+    padding: 20px 24px;
+    margin-bottom: 4px;
+}
+
+#licenseTitle {
+    font-size: 22px;
+    font-weight: 600;
+    color: #1565C0;
+    padding: 0;
+    margin: 0;
+}
+
+#licenseSubtitle {
+    font-size: 12px;
+    color: #90A4AE;
+    padding: 4px 0 0 0;
+}
+
+#licenseHint {
+    font-size: 13px;
+    color: #616161;
+    line-height: 1.55;
+    padding: 16px 4px 8px 4px;
+}
+
+#licenseCard,
+QFrame#licenseCard {
+    background-color: #FFFFFF;
+    border: 1px solid #E0E0E0;
+    border-radius: 10px;
+    padding: 4px;
+}
+
+#licenseCard QLabel,
+QFrame#licenseCard QLabel {
+    color: #546E7A;
+    font-size: 12px;
+    font-weight: 500;
+    padding-top: 8px;
+}
+
+#licenseDeviceEdit {
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+    font-size: 12px;
+    letter-spacing: 0.5px;
+    background-color: #F5F7FA;
+    border: 1px solid #E0E0E0;
+    border-radius: 6px;
+    padding: 8px 12px;
+    color: #37474F;
+}
+
+#licenseDeviceEdit:focus {
+    border-color: #90CAF9;
+    background-color: #FFFFFF;
+}
+
+#licenseCodeEdit {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 12px;
+    background-color: #FFFFFF;
+    border: 1px solid #E0E0E0;
+    border-radius: 8px;
+    padding: 10px 12px;
+    min-height: 72px;
+}
+
+#licenseCodeEdit:focus {
+    border-color: #1976D2;
+    border-width: 2px;
+    padding: 9px 11px;
+}
+
+#licenseOutput {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 12px;
+    background-color: #F5F7FA;
+    border: 1px dashed #B0BEC5;
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: #263238;
+}
+
+QPushButton[licenseSecondary="true"] {
+    background-color: #FFFFFF;
+    border: 1px solid #CFD8DC;
+    color: #455A64;
+    border-radius: 6px;
+    padding: 6px 14px;
+    min-width: 88px;
+}
+
+QPushButton[licenseSecondary="true"]:hover {
+    border-color: #1976D2;
+    color: #1976D2;
+    background-color: #F5F9FF;
+}
+
+#licenseButtonRow QPushButton[primary="true"] {
+    min-width: 100px;
+    padding: 8px 24px;
+    font-weight: 500;
+}
+
+#licenseButtonRow QPushButton[licenseGhost="true"] {
+    background: transparent;
+    border: 1px solid transparent;
+    color: #757575;
+    min-width: 72px;
+}
+
+#licenseButtonRow QPushButton[licenseGhost="true"]:hover {
+    color: #424242;
+    background-color: #EEEEEE;
+    border-radius: 6px;
+}
+
+#LicenseIssuerWindow QTabWidget::pane {
+    border: 1px solid #E0E0E0;
+    border-radius: 10px;
+    background: #FFFFFF;
+    top: -1px;
+    padding: 16px;
+}
+
+#LicenseIssuerWindow QTabBar::tab {
+    background: #EEEEEE;
+    color: #616161;
+    border: 1px solid #E0E0E0;
+    border-bottom: none;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 8px 20px;
+    margin-right: 4px;
+    font-size: 13px;
+}
+
+#LicenseIssuerWindow QTabBar::tab:selected {
+    background: #FFFFFF;
+    color: #1565C0;
+    font-weight: 600;
+    border-color: #E0E0E0;
+}
+
+#licenseIssuerHint {
+    color: #616161;
+    font-size: 13px;
+    padding-bottom: 12px;
+}
+
+#licenseVerifyOk {
+    color: #2E7D32;
+    font-size: 13px;
+    padding: 12px;
+    background-color: #E8F5E9;
+    border-radius: 8px;
+    border: 1px solid #C8E6C9;
+}
+
+#licenseVerifyFail {
+    color: #C62828;
+    font-size: 13px;
+    padding: 12px;
+    background-color: #FFEBEE;
+    border-radius: 8px;
+    border: 1px solid #FFCDD2;
+}
+
+#LicenseIssuerWindow QGroupBox#licenseOutputGroup {
+    border: 1px solid #E0E0E0;
+    border-radius: 10px;
+    margin-top: 16px;
+    padding-top: 22px;
+    font-weight: 600;
+    color: #37474F;
+}
+
+#LicenseIssuerWindow QPushButton[primary="true"] {
+    min-width: 120px;
+    padding: 8px 20px;
+    font-weight: 500;
+}

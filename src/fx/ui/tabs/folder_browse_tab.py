@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
+from PySide6.QtCore import QModelIndex, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -14,7 +12,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QTableView,
     QVBoxLayout,
@@ -22,137 +19,23 @@ from PySide6.QtWidgets import (
 )
 
 from fx.domain.dtos import NodeDTO
+from fx.domain.reference_directory import spec_from_extra
+from fx.services.directory_visibility import DirectoryVisibilityPolicy
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext, ActionRegistry
+from fx.ui.document_area_keys import folder_tab_key
 from fx.ui.file_icon_registry import FileIconRegistry
-
-
-def _human_size(n: int | None) -> str:
-    if n is None:
-        return ""
-    size = float(n)
-    for unit in ("B", "KB", "MB", "GB"):
-        if size < 1024:
-            if unit == "B":
-                return f"{int(size)} {unit}"
-            return f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} TB"
-
-
-def _type_label(node: NodeDTO) -> str:
-    if node.is_folder:
-        return "文件夹"
-    name = node.name.lower()
-    mapping = {
-        ".pdf": "PDF",
-        ".docx": "Word 文档",
-        ".xlsx": "Excel",
-        ".txt": "文本",
-        ".md": "Markdown",
-        ".py": "Python",
-        ".json": "JSON",
-        ".csv": "CSV",
-    }
-    for ext, label in mapping.items():
-        if name.endswith(ext):
-            return label
-    if "." in name:
-        return f"{name[name.rindex('.') + 1 :].upper()} 文件"
-    return "文件"
-
-
-class _FolderTableModel(QAbstractTableModel):
-    HEADERS = ["名称", "类型", "大小", "修改时间"]
-
-    def __init__(self, vfs: VirtualFsService, folder_id: str, icons: FileIconRegistry) -> None:
-        super().__init__()
-        self._vfs = vfs
-        self._icons = icons
-        self._folder_id = folder_id
-        self._filter_lower: str = ""
-        self._all_rows: list[NodeDTO] = []
-        self._rows: list[NodeDTO] = []
-        self._reload()
-
-    def set_folder_id(self, folder_id: str) -> None:
-        self.beginResetModel()
-        self._folder_id = folder_id
-        self._reload()
-        self.endResetModel()
-
-    def set_name_filter(self, text: str) -> None:
-        """按名称子串过滤当前列表（不区分大小写）。"""
-        self.beginResetModel()
-        self._filter_lower = text.strip().lower()
-        self._apply_filter()
-        self.endResetModel()
-
-    def _reload(self) -> None:
-        kids = self._vfs.list_children(self._folder_id)
-        folders = [c for c in kids if c.is_folder]
-        files = [c for c in kids if c.is_file]
-        folders.sort(key=lambda x: x.name.lower())
-        files.sort(key=lambda x: x.name.lower())
-        self._all_rows = folders + files
-        self._apply_filter()
-
-    def _apply_filter(self) -> None:
-        if not self._filter_lower:
-            self._rows = list(self._all_rows)
-        else:
-            self._rows = [n for n in self._all_rows if self._filter_lower in n.name.lower()]
-
-    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[assignment]
-        if parent.isValid():
-            return 0
-        return len(self._rows)
-
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[assignment]
-        return 4
-
-    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:  # type: ignore[assignment]
-        if not index.isValid():
-            return None
-        node = self._rows[index.row()]
-        col = index.column()
-        if role == Qt.ItemDataRole.DisplayRole:
-            if col == 0:
-                return node.name
-            if col == 1:
-                return _type_label(node)
-            if col == 2:
-                return _human_size(node.size_bytes) if node.is_file else ""
-            if col == 3:
-                return node.updated_at.strftime("%Y-%m-%d %H:%M")
-        if role == Qt.ItemDataRole.DecorationRole and col == 0:
-            return self._icons.icon_for_node(
-                name=node.name,
-                kind=node.kind.value,
-                mime_type=node.mime_type,
-            )
-        if role == Qt.ItemDataRole.UserRole:
-            return node.id
-        return None
-
-    def headerData(
-        self,
-        section: int,
-        orientation: Qt.Orientation,
-        role: int = Qt.ItemDataRole.DisplayRole,
-    ) -> Any:
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            return self.HEADERS[section]
-        return None
-
-    def node_at_row(self, row: int) -> NodeDTO | None:
-        if 0 <= row < len(self._rows):
-            return self._rows[row]
-        return None
-
-    @property
-    def folder_id(self) -> str:
-        return self._folder_id
+from fx.ui.host_shell import HostShell
+from fx.ui.reference_appearance import PROJECTION_BANNER_BG
+from fx.ui.tabs.folder_browse_crumbs import FolderBreadcrumbs
+from fx.ui.tabs.folder_browse_model import FolderTableModel
+from fx.ui.tabs.folder_browse_nav import (
+    folder_tab_title,
+    path_segments,
+    projection_path_segments,
+    projection_up_id,
+    visible_parent_id,
+)
 
 
 class FolderBrowseTab(QWidget):
@@ -161,11 +44,13 @@ class FolderBrowseTab(QWidget):
 
     顶栏为单行：「上一级」、可横向滚动的路径面包屑（``›`` 分隔）、右侧固定宽度名称筛选框，
     布局与视觉参考 py-tplx ``FolderViewTab``，避免搜索框占满整行。
+    表格支持点击列头排序；默认不启用列排序，子项顺序与目录树一致（``order_index``）。
+    切换当前浏览的文件夹时会清空名称筛选与列排序，避免沿用上级的关键字导致子目录「似乎缺项」。
 
     ``navigated`` 在目录切换时发出，供主窗口更新 Tab 标题与 ``fx_tab_key``。
 
-    当前使用独立的 ``_FolderTableModel``（表格列与懒加载策略与 ``VfsTreeModel`` 不同）；
-    与树视图的同步依赖 ``MainWindow._refresh_folder_tabs_listing``；若要合并为同一模型需额外的
+    当前使用独立的 ``FolderTableModel``（表格列与懒加载策略与 ``VfsTreeModel`` 不同）；
+    与树视图的同步依赖 ``DocumentAreaController.refresh_folder_listings``；若要合并为同一模型需额外的
     QAbstractProxyModel/适配层，改动面大，暂不实施。
     """
 
@@ -176,18 +61,32 @@ class FolderBrowseTab(QWidget):
         folder_node_id: str,
         vfs: VirtualFsService,
         icons: FileIconRegistry,
-        host: QWidget,
+        host: HostShell,
         parent: QWidget | None = None,
         *,
         action_registry: ActionRegistry | None = None,
+        directory_visibility: DirectoryVisibilityPolicy | None = None,
+        projection_anchor: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FolderBrowseTab")
         self._vfs = vfs
-        self._icons = icons
         self._host = host
         self._action_registry = action_registry
-        self._model = _FolderTableModel(vfs, folder_node_id, icons)
+        self._visibility = directory_visibility
+        anchor = projection_anchor
+        if anchor is None:
+            node = vfs.get(folder_node_id)
+            if node is not None and spec_from_extra(node.extra) is not None:
+                anchor = folder_node_id
+        self._projection_anchor = anchor
+        self._model = FolderTableModel(
+            vfs,
+            folder_node_id,
+            icons,
+            directory_visibility=directory_visibility,
+            projection_anchor=anchor,
+        )
         self._setup_ui()
         self._emit_nav_title()
 
@@ -210,23 +109,8 @@ class FolderBrowseTab(QWidget):
         self._up_btn.clicked.connect(self._go_up)
         top.addWidget(self._up_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self._crumb_scroll = QScrollArea(top_bar)
-        self._crumb_scroll.setObjectName("folderBrowseCrumbScroll")
-        self._crumb_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._crumb_scroll.setWidgetResizable(True)
-        self._crumb_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._crumb_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._crumb_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._crumb_scroll.setFixedHeight(30)
-        self._crumb_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self._crumb_inner = QWidget()
-        self._crumb_inner.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
-        self._crumb_layout = QHBoxLayout(self._crumb_inner)
-        self._crumb_layout.setContentsMargins(0, 0, 0, 0)
-        self._crumb_layout.setSpacing(2)
-        self._crumb_scroll.setWidget(self._crumb_inner)
-        top.addWidget(self._crumb_scroll, stretch=1)
+        self._crumbs = FolderBreadcrumbs(top_bar)
+        top.addWidget(self._crumbs.scroll, stretch=1)
 
         self._filter_edit = QLineEdit(top_bar)
         self._filter_edit.setObjectName("folderBrowseFilter")
@@ -240,6 +124,19 @@ class FolderBrowseTab(QWidget):
 
         layout.addWidget(top_bar)
 
+        self._banner = QLabel(self)
+        self._banner.setWordWrap(True)
+        self._banner.setStyleSheet(
+            f"QLabel {{ background: {PROJECTION_BANNER_BG}; color: #4A148C; "
+            "border-radius: 4px; padding: 6px 8px; }"
+        )
+        self._banner.setText(
+            "引用目录。名单按表格的一列匹配源文件夹，可以打开、检查和导出原文件；"
+            "不能移动、改名或删除这些投影。表格内容变化后，名单会跟着变。"
+        )
+        self._banner.setVisible(self._projection_anchor is not None)
+        layout.addWidget(self._banner)
+
         self._table = QTableView(self)
         self._table.setModel(self._model)
         self._table.setAlternatingRowColors(True)
@@ -252,6 +149,10 @@ class FolderBrowseTab(QWidget):
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for c in (1, 2, 3):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionsClickable(True)
+        hdr.setSortIndicatorShown(True)
+        self._table.setSortingEnabled(True)
+        hdr.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         self._table.clicked.connect(self._on_row_clicked)
         layout.addWidget(self._table)
 
@@ -273,68 +174,110 @@ class FolderBrowseTab(QWidget):
             n = self._model.node_at_row(idx.row())
             if n is not None:
                 nodes.append(n)
+        background = False
         if not nodes:
             cur = self._vfs.get(self._model.folder_id)
             if cur is not None:
                 nodes = [cur]
+                background = True
         m = QMenu(self)
-        ctx = ActionContext(vfs=self._vfs, host=self._host, selected_nodes=nodes)
+        ctx = ActionContext(
+            vfs=self._vfs,
+            host=self._host,
+            selected_nodes=nodes,
+            structure_lock=self._structure_lock(nodes, background=background),
+        )
         self._action_registry.populate_menu(m, ctx)
         m.exec(self._table.viewport().mapToGlobal(pos))
 
-    def _tab_title_for_folder(self, folder_id: str) -> str:
-        if folder_id == ROOT_NODE_ID:
-            return "工作空间"
-        n = self._vfs.get(folder_id)
-        return n.name if n is not None else folder_id
+    @property
+    def folder_id(self) -> str:
+        """当前浏览的文件夹节点 id。"""
+        return self._model.folder_id
+
+    @property
+    def projection_anchor(self) -> str | None:
+        """非空表示这个页签走的是引用目录的只读投影。"""
+        return self._projection_anchor
+
+    def tab_key(self) -> str:
+        """投影页签始终用引用目录做键，避免和真实文件夹的页签撞在一起。"""
+        if self._projection_anchor:
+            return folder_tab_key(self._projection_anchor, projection_anchor=self._projection_anchor)
+        return folder_tab_key(self._model.folder_id)
+
+    def reveal(self, folder_id: str) -> None:
+        """在当前投影里打开另一个文件夹；普通页签则只刷新。"""
+        if folder_id == self._model.folder_id:
+            self.refresh_listing()
+            return
+        self._navigate_to(folder_id)
+
+    def refresh_if_bound(self, table_node_id: str) -> None:
+        """打开中的表格变了，并且这个页签绑的就是那张表时，重算名单。"""
+        anchor_id = self._projection_anchor
+        if not anchor_id:
+            return
+        anchor = self._vfs.get(anchor_id)
+        spec = spec_from_extra(anchor.extra) if anchor is not None else None
+        if spec is not None and spec.table_node_id == table_node_id:
+            self.refresh_listing()
+
+    def _structure_lock(self, nodes: list[NodeDTO], *, background: bool) -> str:
+        if self._projection_anchor:
+            if background and len(nodes) == 1 and nodes[0].id == self._projection_anchor:
+                return "reference"
+            return "projection"
+        if len(nodes) == 1 and spec_from_extra(nodes[0].extra) is not None:
+            return "reference"
+        return ""
 
     def _emit_nav_title(self) -> None:
         fid = self._model.folder_id
-        self.navigated.emit(fid, self._tab_title_for_folder(fid))
+        title = folder_tab_title(fid, self._vfs)
+        if self._projection_anchor:
+            title = f"引用 · {title}"
+        self.navigated.emit(fid, title)
 
-    def _path_segments(self, folder_id: str) -> list[tuple[str, str]]:
-        """自根到当前 (标题, 节点 id)。"""
-        chain: list[tuple[str, str]] = []
-        cur: str | None = folder_id
-        while cur:
-            n = self._vfs.get(cur)
-            if n is None:
-                break
-            chain.append((n.name if cur != ROOT_NODE_ID else "工作空间", cur))
-            cur = n.parent_id
-        chain.reverse()
-        return chain
+    def apply_directory_visibility(self, policy: DirectoryVisibilityPolicy | None) -> None:
+        """配置变更后更新列表与面包屑，并在当前目录被隐藏时跳转到可见祖先。"""
+        self._visibility = policy
+        self._model.set_directory_visibility(policy)
+        self._redirect_if_current_obscured()
+        self.refresh_listing()
+
+    def _redirect_if_current_obscured(self) -> None:
+        if self._visibility is None or self._visibility.show_all:
+            return
+        fid = self._model.folder_id
+        if not self._visibility.is_obscured(fid, self._vfs):
+            return
+        target = self._visibility.nearest_visible_ancestor_id(fid, self._vfs)
+        if target != fid:
+            self._model.set_folder_id(target, reset_name_filter=True)
 
     def _rebuild_breadcrumbs(self) -> None:
-        while self._crumb_layout.count():
-            item = self._crumb_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        fid = self._model.folder_id
+        if self._projection_anchor:
+            segments = projection_path_segments(self._projection_anchor, fid, self._vfs)
+            self._up_btn.setEnabled(fid != self._projection_anchor)
+        else:
+            segments = path_segments(fid, self._vfs, self._visibility)
+            self._up_btn.setEnabled(fid != ROOT_NODE_ID)
+        self._crumbs.rebuild(segments, on_navigate=self._navigate_to)
 
-        segments = self._path_segments(self._model.folder_id)
-        for i, (title, nid) in enumerate(segments):
-            if i > 0:
-                sep = QLabel("›", self._crumb_inner)
-                sep.setObjectName("folderBrowseCrumbSep")
-                sep.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                sep.setFixedWidth(14)
-                sep.setContentsMargins(0, 0, 0, 0)
-                self._crumb_layout.addWidget(sep, alignment=Qt.AlignmentFlag.AlignVCenter)
-            btn = QPushButton(title, self._crumb_inner)
-            btn.setObjectName("folderBrowseCrumbBtn")
-            btn.setFlat(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
-            btn.clicked.connect(lambda checked=False, x=nid: self._navigate_to(x))
-            self._crumb_layout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self._crumb_layout.addStretch(1)
-
-        at_root = self._model.folder_id == ROOT_NODE_ID
-        self._up_btn.setEnabled(not at_root)
+    def _clear_table_sort_indicator(self) -> None:
+        hdr = self._table.horizontalHeader()
+        hdr.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
 
     def _navigate_to(self, folder_id: str) -> None:
-        self._model.set_folder_id(folder_id)
+        changed = folder_id != self._model.folder_id
+        if changed:
+            self._filter_edit.blockSignals(True)
+            self._filter_edit.clear()
+            self._filter_edit.blockSignals(False)
+            self._clear_table_sort_indicator()
+        self._model.set_folder_id(folder_id, reset_name_filter=changed)
         self._rebuild_crumbs_after_model_change()
 
     def _rebuild_crumbs_after_model_change(self) -> None:
@@ -342,11 +285,17 @@ class FolderBrowseTab(QWidget):
         self._emit_nav_title()
 
     def _go_up(self) -> None:
-        n = self._vfs.get(self._model.folder_id)
-        if n is None or n.parent_id is None:
+        if self._projection_anchor:
+            pid = projection_up_id(self._projection_anchor, self._model.folder_id, self._vfs)
+        else:
+            pid = visible_parent_id(self._model.folder_id, self._vfs, self._visibility)
+        if pid is None:
             return
-        pid = n.parent_id
-        self._model.set_folder_id(pid)
+        self._filter_edit.blockSignals(True)
+        self._filter_edit.clear()
+        self._filter_edit.blockSignals(False)
+        self._clear_table_sort_indicator()
+        self._model.set_folder_id(pid, reset_name_filter=True)
         self._rebuild_crumbs_after_model_change()
 
     def _on_row_clicked(self, index: QModelIndex) -> None:
@@ -367,17 +316,24 @@ class FolderBrowseTab(QWidget):
         if node.is_folder:
             if extended_select:
                 return
-            self._model.set_folder_id(node.id)
+            self._filter_edit.blockSignals(True)
+            self._filter_edit.clear()
+            self._filter_edit.blockSignals(False)
+            self._clear_table_sort_indicator()
+            self._model.set_folder_id(node.id, reset_name_filter=True)
             self._rebuild_crumbs_after_model_change()
             return
         if extended_select:
             return
-        opener = getattr(self._host, "open_tree_node", None)
-        if callable(opener):
-            opener(node.id)
+        self._host.open_tree_node(node.id)
+
+    def notify_file_content_synced(self, node_id: str) -> None:
+        """虚拟文件元数据/内容变更后刷新列表行图标等（与目录树 ``notify_file_content_synced`` 对齐）。"""
+        self._model.notify_file_content_synced(node_id)
 
     def refresh_listing(self) -> None:
         """VFS 变更后刷新当前目录列表与面包屑文案。"""
+        self._redirect_if_current_obscured()
         fid = self._model.folder_id
         self._model.set_folder_id(fid)
         self._rebuild_breadcrumbs()

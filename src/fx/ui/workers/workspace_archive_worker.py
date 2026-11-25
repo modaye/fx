@@ -5,10 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
-from sqlmodel import Session
 
-from fx.domain.dtos import WorkspaceSummaryDTO
-from fx.persistence.session import registry_engine
+from fx.services.portable_app_settings import PortableAppSettings
 from fx.services.workspace_registry import import_workspace_from_zip, export_workspace_to_zip
 
 
@@ -28,26 +26,28 @@ class WorkspaceExportBackupWorker(QThread):
         workspace_root: Path,
         zip_path: Path,
         *,
+        portable_settings: PortableAppSettings | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._workspace_root = workspace_root.resolve()
         self._zip_path = zip_path
+        self._portable_settings = portable_settings
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            export_workspace_to_zip(self._workspace_root, self._zip_path)
+            export_workspace_to_zip(
+                self._workspace_root,
+                self._zip_path,
+                portable_settings=self._portable_settings,
+            )
             self.finished_ok.emit()
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
 
 
 class WorkspaceImportBackupWorker(QThread):
-    """
-    从备份 zip 注册新工作空间。
-
-    在子线程内创建独立的 registry ``Session``，结束后释放引擎。
-    """
+    """从备份 zip 注册新工作空间（服务内部自建 registry 会话）。"""
 
     finished_ok = Signal(object)
     """成功时发出 :class:`~fx.domain.dtos.WorkspaceSummaryDTO`。"""
@@ -66,22 +66,22 @@ class WorkspaceImportBackupWorker(QThread):
         self._app_data_dir = app_data_dir.resolve()
         self._zip_path = zip_path.resolve()
         self._display_name = display_name
+        self.portable_settings: PortableAppSettings | None = None
 
     def run(self) -> None:  # type: ignore[override]
-        engine = registry_engine(self._app_data_dir)
         try:
-            with Session(engine) as session:
-                dto = import_workspace_from_zip(
-                    self._app_data_dir,
-                    session,
-                    self._zip_path,
-                    self._display_name,
-                )
+            # 配置写回放到界面线程：QSettings 不在这个工作线程里改。
+            holder: list[PortableAppSettings] = []
+            dto = import_workspace_from_zip(
+                self._app_data_dir,
+                self._zip_path,
+                self._display_name,
+                portable_settings_out=holder,
+            )
+            self.portable_settings = holder[0] if holder else None
             self.finished_ok.emit(dto)
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
-        finally:
-            engine.dispose()
 
 
 __all__ = ["WorkspaceExportBackupWorker", "WorkspaceImportBackupWorker"]

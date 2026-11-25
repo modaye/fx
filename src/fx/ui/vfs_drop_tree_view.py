@@ -7,11 +7,14 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from loguru import logger
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import QTreeView, QWidget
 
-from fx.ui.tree_model import MIME_NODE_ID, MIME_NODE_IDS
+from fx.ui.host_shell import ImportHost
+from fx.ui.sidebar_tree_debug import sidebar_tree_debug_enabled
+from fx.ui.tree_drag_drop import has_node_drag_formats
 
 _LOG = logging.getLogger(__name__)
 
@@ -22,7 +25,7 @@ class VfsDropTreeView(QTreeView):
     当含 ``text/uri-list`` / 本地 ``QUrl`` 时由宿主解析落点并启动与菜单一致的本地导入流程。
     """
 
-    def __init__(self, host: QWidget, parent: QWidget | None = None) -> None:
+    def __init__(self, host: ImportHost, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._host = host
 
@@ -45,7 +48,10 @@ class VfsDropTreeView(QTreeView):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         md = event.mimeData()
-        if self.model() is not None and (md.hasFormat(MIME_NODE_IDS) or md.hasFormat(MIME_NODE_ID)):
+        if sidebar_tree_debug_enabled():
+            fmts = md.formats() if md is not None else []
+            logger.debug("VfsDropTreeView.dragEnterEvent formats={}", list(fmts))
+        if self.model() is not None and has_node_drag_formats(md):
             super().dragEnterEvent(event)
             return
         paths = self._local_paths_from_mime(md)
@@ -57,7 +63,7 @@ class VfsDropTreeView(QTreeView):
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
         md = event.mimeData()
-        if self.model() is not None and (md.hasFormat(MIME_NODE_IDS) or md.hasFormat(MIME_NODE_ID)):
+        if self.model() is not None and has_node_drag_formats(md):
             super().dragMoveEvent(event)
             return
         paths = self._local_paths_from_mime(md)
@@ -69,27 +75,28 @@ class VfsDropTreeView(QTreeView):
 
     def dropEvent(self, event: QDropEvent) -> None:
         md = event.mimeData()
-        if self.model() is not None and (md.hasFormat(MIME_NODE_IDS) or md.hasFormat(MIME_NODE_ID)):
+        if self.model() is not None and has_node_drag_formats(md):
             super().dropEvent(event)
             return
         paths = self._local_paths_from_mime(md)
+        if sidebar_tree_debug_enabled():
+            logger.debug("VfsDropTreeView.dropEvent external_paths={}", paths)
         if not paths or self.model() is None:
             super().dropEvent(event)
             return
         event.setDropAction(Qt.DropAction.CopyAction)
         idx = self.indexAt(event.position().toPoint())
-        resolver = getattr(self._host, "folder_id_for_tree_external_drop", None)
-        parent_id = resolver(idx) if callable(resolver) else None
-        if parent_id is None:
-            from fx.services.virtual_fs import ROOT_NODE_ID
-
-            parent_id = ROOT_NODE_ID
-        runner = getattr(self._host, "run_external_paths_import", None)
-        if callable(runner):
-            try:
-                runner(paths, parent_id)
-            except Exception:  # noqa: BLE001
-                _LOG.exception("拖放导入失败")
+        parent_id = self._host.folder_id_for_tree_external_drop(idx)
+        if not parent_id:
+            signals = getattr(self._host, "signals", None)
+            if signals is not None:
+                signals.status_message.emit("引用目录只显示匹配结果，不能拖入文件", 3500)
+            event.ignore()
+            return
+        try:
+            self._host.run_external_paths_import(paths, parent_id)
+        except Exception:  # noqa: BLE001
+            _LOG.exception("拖放导入失败")
         event.accept()
 
 

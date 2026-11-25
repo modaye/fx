@@ -1,0 +1,4 @@
+# 编译产物放到仓库 build/，不要留在 layer 源码树里。
+# 相对路径相对于本 .cargo 目录的上一级，即 oar-ocr-json 包目录。
+[build]
+target-dir = "../../build/oar-ocr-json"

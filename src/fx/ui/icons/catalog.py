@@ -18,6 +18,7 @@ _FOLDER = "#FF8F00"
 _DELETE = "#D32F2F"
 _ACC_BLUE = "#1565C0"
 _ACC_GREEN = "#2E7D32"
+_ACC_ORANGE = "#EF6C00"
 _ACC_RED = "#C62828"
 _PY = "#3776AB"
 
@@ -130,6 +131,19 @@ class Icons:
         )
 
     @staticmethod
+    def navigation_panel() -> QIcon:
+        """导航面板（九宫格快捷入口）。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_BLUE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/>
+            <rect x="14" y="14" width="7" height="7" rx="1"/>
+        </svg>'''
+        )
+
+    @staticmethod
     def batch_generation_tasks() -> QIcon:
         """批量生成 / 任务列表（文档 + 列表线与勾选感）。"""
         return icon_from_svg_string(
@@ -195,6 +209,58 @@ class Icons:
         </svg>'''
         )
 
+    @staticmethod
+    def reference_folder() -> QIcon:
+        """引用目录：紫色文件夹加链接箭头，和普通橙色文件夹区分开。"""
+        return icon_from_svg_string(
+            '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="#6A1B9A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            <path d="M10 13h4"/>
+            <path d="M13 11l2 2-2 2"/>
+        </svg>'''
+        )
+
+    # -- 地图要素（奥维预览对象树）--
+
+    @staticmethod
+    def map_folder() -> QIcon:
+        """地图对象树里的文件夹。用橙色与文件树一致，一眼能认出是可展开的分组。"""
+        return Icons.folder()
+
+    @staticmethod
+    def map_point() -> QIcon:
+        """点标记（塔位、跨越点）。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_RED}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3.2" fill="{_ACC_RED}"/>
+            <circle cx="12" cy="12" r="8"/>
+        </svg>'''
+        )
+
+    @staticmethod
+    def map_line() -> QIcon:
+        """折线、导线、轨迹。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_BLUE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 17 9 8 14 13 21 5"/>
+            <circle cx="3" cy="17" r="1.6" fill="{_ACC_BLUE}"/>
+            <circle cx="21" cy="5" r="1.6" fill="{_ACC_BLUE}"/>
+        </svg>'''
+        )
+
+    @staticmethod
+    def map_area() -> QIcon:
+        """闭合面（砍伐范围、占地范围）。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_GREEN}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 8l7-4 9 5-3 10-9 1z" fill="{_ACC_GREEN}" fill-opacity="0.18"/>
+        </svg>'''
+        )
+
     # -- 按扩展名 --
 
     @staticmethod
@@ -206,6 +272,20 @@ class Icons:
             <polyline points="14 2 14 8 20 8"/>
             <line x1="8" y1="13" x2="16" y2="13"/>
             <line x1="8" y1="17" x2="16" y2="17"/>
+        </svg>'''
+        )
+
+    @staticmethod
+    def file_docx_damaged() -> QIcon:
+        """校验失败或无法打开的 Word：红描边 + 警示折线。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_RED}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="8" y1="13" x2="16" y2="13"/>
+            <line x1="8" y1="17" x2="12" y2="17"/>
+            <path d="M10 20l4-6"/>
         </svg>'''
         )
 
@@ -222,10 +302,24 @@ class Icons:
         )
 
     @staticmethod
+    def file_cad() -> QIcon:
+        """CAD 图纸（DWG/DXF）：用制图三角板与圆表现工程图。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_BLUE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <path d="M8 12l6 7"/>
+            <path d="M8 19h6"/>
+            <circle cx="9" cy="11" r="1.6"/>
+        </svg>'''
+        )
+
+    @staticmethod
     def file_pdf() -> QIcon:
         return icon_from_svg_string(
             f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-            stroke="{_ACC_RED}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            stroke="{_ACC_ORANGE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
             <polyline points="14 2 14 8 20 8"/>
             <path d="M8 16h2a2 2 0 0 0 0-4H8v8"/>
