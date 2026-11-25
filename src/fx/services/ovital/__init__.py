@@ -7,8 +7,19 @@
 
 from __future__ import annotations
 
-from fx.services.ovital.errors import OvitalDecodeError, OvitalFormatError, OvitalMapError
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, MapPart
+from fx.services.ovital.errors import (
+    OvitalDecodeError,
+    OvitalFormatError,
+    OvitalMapError,
+)
+from fx.services.ovital.model import (
+    FeatureStyle,
+    GeometryKind,
+    MapDocument,
+    MapFeature,
+    MapPart,
+    SourceCrs,
+)
 from fx.services.ovital.reader import (
     OVITAL_MIME_TYPES,
     OVITAL_SUFFIX_SET,
@@ -18,8 +29,9 @@ from fx.services.ovital.reader import (
 
 __all__ = [
     "OVITAL_MIME_TYPES",
-    "OVITAL_SUFFIX_SET",
     "OVITAL_SUFFIXES",
+    "OVITAL_SUFFIX_SET",
+    "FeatureStyle",
     "GeometryKind",
     "MapDocument",
     "MapFeature",
@@ -27,5 +39,6 @@ __all__ = [
     "OvitalDecodeError",
     "OvitalFormatError",
     "OvitalMapError",
+    "SourceCrs",
     "read_ovital_bytes",
 ]

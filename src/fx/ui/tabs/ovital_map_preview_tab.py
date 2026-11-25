@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
-from PySide6.QtGui import QBrush
+from loguru import logger
+from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt, QTimer
+from PySide6.QtGui import QBrush, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -22,13 +24,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from loguru import logger
 
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature
+from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, SourceCrs
 from fx.services.virtual_fs import VirtualFsService
 from fx.ui.host_shell import HostShell
+from fx.ui.icons import Icons
 from fx.ui.signals import AppSignals
 from fx.ui.tabs.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
+from fx.ui.theme import tree_branch_expander_stylesheet
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
 from fx.ui.workers.ovital_map_load_worker import OvitalMapLoadWorker
@@ -109,12 +112,27 @@ class OvitalMapPreviewTab(QWidget):
         self._zoom_out_button = self._tool_button("缩小", lambda: self._canvas.zoom_by(1 / 1.25))
         self._labels = QCheckBox("显示标注", parent)
         self._labels.setChecked(True)
+        self._imagery = QCheckBox("卫星影像", parent)
+        self._imagery.setChecked(True)
+        self._imagery.setToolTip("Esri 全球影像，Web 墨卡托。没有网络时仍显示线路。")
+        self._flat = QCheckBox("走廊放平", parent)
+        self._flat.setChecked(True)
+        self._flat.setToolTip("把最长线路转到水平方向，起点在左、终点在右。")
+        self._crs = QComboBox(parent)
+        self._crs.addItem("坐标系：跟随文件", None)
+        self._crs.addItem("按 WGS84", SourceCrs.WGS84)
+        self._crs.addItem("按 CGCS2000", SourceCrs.CGCS2000)
+        self._crs.addItem("按 GCJ-02", SourceCrs.GCJ02)
+        self._crs.setToolTip("文件标成 CGCS2000 时和 WGS84 几乎重合。只有实际是火星坐标时才选 GCJ-02。")
         self._summary = QLabel("", parent)
         self._summary.setStyleSheet("color: #616161;")
         toolbar.addWidget(self._fit_button)
         toolbar.addWidget(self._zoom_in_button)
         toolbar.addWidget(self._zoom_out_button)
         toolbar.addWidget(self._labels)
+        toolbar.addWidget(self._imagery)
+        toolbar.addWidget(self._flat)
+        toolbar.addWidget(self._crs)
         toolbar.addStretch(1)
         toolbar.addWidget(self._summary)
         layout.addLayout(toolbar)
@@ -130,7 +148,16 @@ class OvitalMapPreviewTab(QWidget):
         self._tree = QTreeWidget(side)
         self._tree.setHeaderHidden(True)
         self._tree.setIndentation(16)
+        self._tree.setIconSize(QSize(16, 16))
+        self._tree.setUniformRowHeights(True)
+        # 展开状态由单击自己管，双击不再重复翻转。
+        self._tree.setExpandsOnDoubleClick(False)
+        # 默认样式下分支展开箭头会被主题抹掉，看不出文件夹是开还是合。
+        branch_qss = tree_branch_expander_stylesheet()
+        if branch_qss:
+            self._tree.setStyleSheet(branch_qss)
         self._tree.currentItemChanged.connect(self._on_tree_current_changed)
+        self._tree.itemClicked.connect(self._on_tree_item_clicked)
         self._tree.itemDoubleClicked.connect(self._on_tree_double_clicked)
         side_layout.addWidget(self._filter)
         side_layout.addWidget(self._tree, 1)
@@ -138,6 +165,9 @@ class OvitalMapPreviewTab(QWidget):
         self._canvas = OvitalMapCanvas(splitter)
         self._canvas.feature_selected.connect(self._on_canvas_selected)
         self._labels.toggled.connect(self._canvas.set_labels_visible)
+        self._imagery.toggled.connect(self._canvas.set_basemap_enabled)
+        self._flat.toggled.connect(self._canvas.set_corridor_flat)
+        self._crs.currentIndexChanged.connect(self._on_crs_changed)
         splitter.addWidget(side)
         splitter.addWidget(self._canvas)
         splitter.setStretchFactor(0, 0)
@@ -173,6 +203,7 @@ class OvitalMapPreviewTab(QWidget):
             return
         self._document = document
         self._canvas.set_document(document)
+        self._flat.setEnabled(self._canvas.has_corridor)
         self._fill_tree(document)
         count = len(document.features)
         self._summary.setText(f"{count} 个对象，{document.point_count} 个点")
@@ -202,10 +233,13 @@ class OvitalMapPreviewTab(QWidget):
             item = QTreeWidgetItem(parent, [feature.name])
             item.setData(0, _ROLE_ID, feature.id)
             item.setData(0, _ROLE_KIND, "feature")
+            item.setIcon(0, _feature_icon(feature))
             item.setToolTip(0, _feature_tip(feature))
             item.setForeground(0, QBrush(self._canvas.color_for_folder(feature.folder or feature.id)))
             self._items_by_id[feature.id] = item
-        self._tree.expandToDepth(1)
+        # 文件夹是「工程 / 工程 / 分组」多层嵌套，地物常在第 3 层。
+        # 只展开一层等于只露出几个空文件夹，因此这里全部展开，用户再按需收起。
+        self._tree.expandAll()
 
     def _folder_item(self, folders: dict[str, QTreeWidgetItem], folder: str) -> QTreeWidgetItem:
         """按 ``父级 / 子级`` 建出文件夹节点。没有文件夹时挂在树根上。"""
@@ -219,6 +253,7 @@ class OvitalMapPreviewTab(QWidget):
             if found is None:
                 found = QTreeWidgetItem(parent, [part])
                 found.setData(0, _ROLE_KIND, "folder")
+                found.setIcon(0, Icons.map_folder())
                 if built == folder:
                     found.setForeground(0, QBrush(self._canvas.color_for_folder(folder)))
                 folders[built] = found
@@ -247,6 +282,7 @@ class OvitalMapPreviewTab(QWidget):
     def _on_tree_current_changed(self, current: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None) -> None:
         if self._syncing or current is None:
             return
+        # 只有地物才在画布上选中。文件夹没有 id，点它不应清掉当前选中。
         feature_id = current.data(0, _ROLE_ID)
         if not isinstance(feature_id, str) or not feature_id:
             return
@@ -256,7 +292,19 @@ class OvitalMapPreviewTab(QWidget):
         finally:
             self._syncing = False
 
+    def _on_tree_item_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        """
+        单击文件夹展开或收起。
+
+        默认 ``QTreeWidget`` 只双击才展开，而这里的文件夹藏了三层，
+        用户点上去没反应会以为坏了。双击时 Qt 还会再切一次，所以这里
+        关掉 ``expandsOnDoubleClick``，只保留单击切换，避免两次翻转抵消。
+        """
+        if item.data(0, _ROLE_KIND) == "folder":
+            item.setExpanded(not item.isExpanded())
+
     def _on_tree_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        """双击只对地物聚焦；文件夹的双击交给展开逻辑，不移动视野。"""
         feature_id = item.data(0, _ROLE_ID)
         if isinstance(feature_id, str) and feature_id:
             self._canvas.focus_feature(feature_id)
@@ -278,6 +326,10 @@ class OvitalMapPreviewTab(QWidget):
 
     def _canvas_fit(self) -> None:
         self._canvas.fit_view()
+
+    def _on_crs_changed(self, _index: int) -> None:
+        choice = self._crs.currentData()
+        self._canvas.set_source_crs(choice if isinstance(choice, SourceCrs) else None)
 
     def event(self, event: QEvent) -> bool:  # type: ignore[override]
         """``deleteLater`` 不一定走 ``closeEvent``。析构前先停掉解析线程。"""
@@ -304,6 +356,16 @@ class OvitalMapPreviewTab(QWidget):
                 logger.warning("奥维地图解析线程未在 5 秒内结束: node_id={}", self._node_id)
             worker.deleteLater()
         QCoreApplication.removePostedEvents(self)
+
+
+def _feature_icon(feature: MapFeature) -> QIcon:
+    """按几何类型选图标：点是塔位、面是范围、其余是线。"""
+    kinds = {part.kind for part in feature.parts}
+    if kinds == {GeometryKind.POINT}:
+        return Icons.map_point()
+    if GeometryKind.RING in kinds and GeometryKind.LINE not in kinds:
+        return Icons.map_area()
+    return Icons.map_line()
 
 
 def _feature_tip(feature: MapFeature) -> str:

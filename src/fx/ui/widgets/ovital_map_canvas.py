@@ -1,4 +1,7 @@
-"""奥维地图画布：平移、缩放，并把点、线和闭合环画在同一地理比例下。
+"""奥维地图画布：平移、缩放、走廊放平，并把点、线和闭合环叠在卫星瓦片上。
+
+坐标先投到 Web 墨卡托，和 XYZ 瓦片同一套平面。最长折线默认转到水平方向
+（起点在左、终点在右），北朝上时一条南北向线路会竖满屏幕，和奥维里放平的视图对不上。
 
 ## 为什么不用 ``QPainterPath``
 
@@ -19,11 +22,19 @@ from __future__ import annotations
 import math
 from array import array
 
-from PySide6.QtCore import QPointF, QTimer, Qt, Signal
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QWidget
 
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature
+from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, SourceCrs
+from fx.services.ovital.projection import (
+    MapCamera,
+    WebMercatorProjector,
+    corridor_rotation,
+    covering_tiles,
+    zoom_for_scale,
+)
+from fx.ui.widgets.ovital_tile_layer import XyzTileLayer
 
 __all__ = ["OvitalMapCanvas"]
 
@@ -34,6 +45,12 @@ _HALO = QColor(255, 255, 255, 230)
 _SELECTED = QColor("#C62828")
 _POINT_RADIUS = 3.0
 _HIT_PIXELS = 8.0
+_DEFAULT_LINE_WIDTH = 1.4
+"""文件没声明线宽时用的屏幕像素宽度。"""
+
+_MIN_LINE_WIDTH = 1.0
+_MAX_LINE_WIDTH = 6.0
+"""KML 里的线宽是设备无关像素，映射到屏幕上要限幅，否则宽线会盖住整条走廊。"""
 _MIN_SCALE_RATIO = 1.0 / 80.0
 _MAX_SCALE_RATIO = 80.0
 
@@ -52,6 +69,10 @@ _LABEL_LIMIT = 400
 #: 标注避让的格子尺寸（像素）。同一格只画一个名字。
 _LABEL_CELL_W = 64
 _LABEL_CELL_H = 16
+_SCREEN_MARGIN = 8.0
+"""判定「在屏幕上」时允许的余量（像素），避免边缘标注被误裁。"""
+_SCREEN_CLAMP = 1.0e7
+"""屏幕坐标参与整数运算前的夹取范围，远离 ``int32`` 上限，杜绝溢出。"""
 
 
 class _Part:
@@ -81,15 +102,32 @@ class _Part:
 
 
 class _Item:
-    """一个地物：颜色、若干几何段、以及标注锚点。"""
+    """一个地物：颜色、线宽、若干几何段、以及标注锚点。"""
 
-    __slots__ = ("color", "feature_id", "folder", "name", "parts", "points", "bounds", "label_anchor")
+    __slots__ = (
+        "bounds",
+        "color",
+        "feature_id",
+        "folder",
+        "label_anchor",
+        "line_width",
+        "name",
+        "parts",
+        "points",
+    )
 
-    def __init__(self, feature: MapFeature, color: QColor, cos_lat: float) -> None:
+    def __init__(
+        self,
+        feature: MapFeature,
+        color: QColor,
+        projector: WebMercatorProjector,
+        line_width: float = _DEFAULT_LINE_WIDTH,
+    ) -> None:
         self.feature_id = feature.id
         self.name = feature.name
         self.folder = feature.folder
         self.color = color
+        self.line_width = line_width
         self.parts: list[_Part] = []
         self.points: list[QPointF] = []
         min_x = min_y = max_x = max_y = None
@@ -98,13 +136,10 @@ class _Item:
             if not vertices:
                 continue
             if part.kind is GeometryKind.POINT:
-                for lon, lat in vertices:
-                    self.points.append(QPointF(lon * cos_lat, lat))
+                xs, ys = projector.project_vertices(vertices)
+                self.points.extend(QPointF(float(x), float(y)) for x, y in zip(xs, ys, strict=True))
             else:
-                coords = array("d")
-                for lon, lat in vertices:
-                    coords.append(lon * cos_lat)
-                    coords.append(lat)
+                coords = projector.project_flat(vertices)
                 if len(coords) < 4:
                     continue
                 self.parts.append(_Part(part.kind, coords, closed=part.kind is GeometryKind.RING))
@@ -132,7 +167,7 @@ class OvitalMapCanvas(QWidget):
     feature_selected = Signal(str)
     """单击命中的地物 id。点在空白处时发出空串。"""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, basemap: bool = True) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
@@ -141,12 +176,16 @@ class OvitalMapCanvas(QWidget):
         self._by_id: dict[str, _Item] = {}
         self._folder_colors: dict[str, QColor] = {}
         self._pens: dict[tuple[int, bool], QPen] = {}
-        self._cos_lat = 1.0
-        self._center_x = 0.0
-        self._center_y = 0.0
-        self._scale = 1.0
+        self._camera = MapCamera()
+        self._projector = WebMercatorProjector(SourceCrs.WGS84)
+        self._crs_override: SourceCrs | None = None
         self._fit_scale = 1.0
         self._needs_fit = False
+        self._flatten = True
+        self._has_corridor = False
+        self._corridor_rotation = 0.0
+        self._basemap = basemap
+        self._tiles: XyzTileLayer | None = None
         self._selected_id = ""
         self._show_labels = True
         self._panning = False
@@ -159,29 +198,141 @@ class OvitalMapCanvas(QWidget):
         self._quality_timer.setInterval(_QUALITY_DELAY_MS)
         self._quality_timer.timeout.connect(self._leave_fast_mode)
         self._cache: QPixmap | None = None
-        self._cache_scale = 0.0
-        self._cache_center = (0.0, 0.0)
+        self._cache_view: tuple[float, float, float, float, bool] | None = None
         self._cache_size = (0, 0)
         self._cache_selection = ""
         self._cache_labels = True
+        if basemap:
+            self._ensure_tile_layer()
+
+    @property
+    def _center_x(self) -> float:
+        return self._camera.center_x
+
+    @_center_x.setter
+    def _center_x(self, value: float) -> None:
+        self._camera.center_x = value
+
+    @property
+    def _center_y(self) -> float:
+        return self._camera.center_y
+
+    @_center_y.setter
+    def _center_y(self, value: float) -> None:
+        self._camera.center_y = value
+
+    @property
+    def _scale(self) -> float:
+        return self._camera.scale
+
+    @_scale.setter
+    def _scale(self, value: float) -> None:
+        self._camera.scale = value
 
     @property
     def document(self) -> MapDocument | None:
         """当前文档。还没加载完成时为 ``None``。"""
         return self._document
 
+    @property
+    def has_corridor(self) -> bool:
+        """文档里有折线时才有“放平”的方向。只有点或面时开关不起作用。"""
+        return self._has_corridor
+
+    def set_corridor_flat(self, enabled: bool) -> None:
+        """
+        是否把最长折线转到水平方向。
+
+        打开时起点在左、终点在右。关掉则恢复北朝上，并重新适应范围。
+        """
+        enabled = bool(enabled)
+        self._flatten = enabled
+        self._camera.set_rotation(self._corridor_rotation if enabled else 0.0)
+        self.fit_view()
+
+    def set_basemap_enabled(self, enabled: bool) -> None:
+        """是否在线路下面铺卫星瓦片。没有网络时仍显示线路。"""
+        enabled = bool(enabled)
+        if self._basemap == enabled:
+            return
+        self._basemap = enabled
+        if enabled:
+            self._ensure_tile_layer()
+        self._invalidate_cache()
+        self.update()
+
+    def set_source_crs(self, crs: SourceCrs | None) -> None:
+        """
+        覆盖文件里的坐标系。``None`` 表示跟随 ``OvCoordType``。
+
+        广元这类工程通常标的是 CGCS2000，和 WGS84 几乎重合。只有文件实际是
+        GCJ-02 时，纠偏才会把线路挪几百米，贴回卫星影像上的山谷。
+        """
+        self._crs_override = crs
+        if self._document is None:
+            return
+        self._project_document(self._document)
+        self.fit_view()
+
+    def project_lonlat(self, lon: float, lat: float) -> tuple[float, float]:
+        """当前纠偏规则下的墨卡托坐标。点选测试和外部对齐都走这一条。"""
+        return self._projector.project_one(lon, lat)
+
     def set_document(self, document: MapDocument) -> None:
         """换成新文档，并在控件有尺寸时缩放到整图范围。"""
         self._document = document
         self._selected_id = ""
-        self._invalidate_cache()
-        self._rebuild(document)
+        self._project_document(document)
         self._needs_fit = True
         self.fit_view()
+
+    def _project_document(self, document: MapDocument) -> None:
+        """按当前坐标系把地物投到墨卡托，并更新走廊方向。"""
+        self._projector = WebMercatorProjector(self._effective_crs(document))
+        rotation = corridor_rotation(document, self._projector)
+        self._has_corridor = rotation is not None
+        self._corridor_rotation = 0.0 if rotation is None else rotation
+        self._camera.set_rotation(self._corridor_rotation if self._flatten else 0.0)
+        self._rebuild(document)
+        self._invalidate_cache()
+
+    def _effective_crs(self, document: MapDocument) -> SourceCrs:
+        if self._crs_override is not None:
+            return self._crs_override
+        return document.source_crs
+
+    def _ensure_tile_layer(self) -> None:
+        if self._tiles is not None:
+            return
+        self._tiles = XyzTileLayer(self)
+        self._tiles.tiles_ready.connect(self._on_tiles_ready)
+
+    def _on_tiles_ready(self) -> None:
+        if not self._basemap:
+            return
+        self._invalidate_cache()
+        self.update()
 
     def color_for_folder(self, folder: str) -> QColor:
         """某个文件夹在画布上的颜色，对象列表用同一套颜色。"""
         return self._folder_colors.get(folder, QColor(_PALETTE[0]))
+
+    def _feature_color(self, feature: MapFeature, fallback: QColor) -> tuple[QColor, float]:
+        """
+        地物实际使用的颜色与线宽。
+
+        文件里声明了 ``LineStyle`` 就照它画，这样同一条走廊里的青、黄、蓝、紫能和奥维对上；
+        没声明时回退到文件夹配色，保证没有样式的文件也有区分度。
+        """
+        style = feature.style
+        if style is None or style.is_empty:
+            return fallback, _DEFAULT_LINE_WIDTH
+        color = QColor(style.color)
+        color.setAlphaF(max(0.0, min(1.0, style.opacity)))
+        width = _DEFAULT_LINE_WIDTH
+        if style.width is not None:
+            width = min(max(style.width, _MIN_LINE_WIDTH), _MAX_LINE_WIDTH)
+        return color, width
 
     def set_labels_visible(self, visible: bool) -> None:
         """是否绘制名称。缩小到全图时文字会互相压住，可按需关掉。"""
@@ -235,25 +386,33 @@ class OvitalMapCanvas(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(self.rect(), _BACKGROUND)
-        if not self._items or self._scale <= 0:
+        try:
+            painter.fillRect(self.rect(), _BACKGROUND)
+            if not self._items or self._scale <= 0:
+                return
+            if self._interacting:
+                # 拖动和连续缩放期间只求跟手：不抗锯齿、粗抽稀、不画标注。
+                self._paint_scene(painter, fast=True, with_labels=False)
+                return
+            pixmap = self._still_pixmap()
+            if pixmap is not None:
+                painter.drawPixmap(0, 0, pixmap)
+                return
+            self._paint_scene(painter, fast=False, with_labels=self._show_labels)
+        finally:
+            # 必须无条件结束：绘制中途抛异常时，未结束的 painter 会让 Qt
+            # 报「active painter」并连带销毁绘图设备，症状比原始错误更难查。
             painter.end()
-            return
-        if self._interacting:
-            # 拖动和连续缩放期间只求跟手：不抗锯齿、粗抽稀、不画标注。
-            self._paint_scene(painter, fast=True, with_labels=False)
-            painter.end()
-            return
-        pixmap = self._still_pixmap()
-        if pixmap is not None:
-            painter.drawPixmap(0, 0, pixmap)
-            painter.end()
-            return
-        self._paint_scene(painter, fast=False, with_labels=self._show_labels)
-        painter.end()
 
     def _paint_scene(self, painter: QPainter, *, fast: bool, with_labels: bool) -> None:
         """画一幅完整画面。``fast`` 为真时降低画质换帧率。"""
+        keys: list[tuple[int, int, int]] = []
+        if self._basemap and self._tiles is not None and self._scale > 0:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not fast)
+            keys = self._visible_tiles()
+            if not fast:
+                self._tiles.prefetch(keys)
+            self._tiles.paint(painter, self._view_transform(), keys)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, not fast)
         bucket, bucket_scale = self._bucket()
         visible = self._visible_world_rect()
@@ -264,6 +423,8 @@ class OvitalMapCanvas(QWidget):
             self._paint_selected(painter, selected, bucket, bucket_scale, visible, fast=fast)
         if with_labels:
             self._paint_labels(painter, visible)
+        if self._basemap and self._tiles is not None:
+            self._paint_tile_overlay(painter, keys)
 
     def _still_pixmap(self) -> QPixmap | None:
         """
@@ -283,8 +444,7 @@ class OvitalMapCanvas(QWidget):
         self._paint_scene(painter, fast=False, with_labels=self._show_labels)
         painter.end()
         self._cache = pixmap
-        self._cache_scale = self._scale
-        self._cache_center = (self._center_x, self._center_y)
+        self._cache_view = self._view_key()
         self._cache_size = (size.width(), size.height())
         self._cache_selection = self._selected_id
         self._cache_labels = self._show_labels
@@ -294,12 +454,15 @@ class OvitalMapCanvas(QWidget):
         """缓存是否仍对应当前视野、尺寸、选中项和标注开关。"""
         return (
             self._cache is not None
-            and self._cache_scale == self._scale
-            and self._cache_center == (self._center_x, self._center_y)
+            and self._cache_view == self._view_key()
             and self._cache_size == (self.width(), self.height())
             and self._cache_selection == self._selected_id
             and self._cache_labels == self._show_labels
         )
+
+    def _view_key(self) -> tuple[float, float, float, float, bool]:
+        """视野缓存键：中心、比例、旋转和底图开关。瓦片到达时另外丢掉缓存。"""
+        return (self._center_x, self._center_y, self._scale, self._camera.rotation, self._basemap)
 
     def _invalidate_cache(self) -> None:
         """视野或画质相关状态变了，丢掉位图缓存。"""
@@ -344,8 +507,7 @@ class OvitalMapCanvas(QWidget):
                 self._moved = True
                 self._begin_interaction()
             self._press = pos
-            self._center_x -= delta.x() / self._scale
-            self._center_y += delta.y() / self._scale
+            self._camera.pan_pixels(delta.x(), delta.y())
             self._needs_fit = False
             self._invalidate_cache()
             self.update()
@@ -392,13 +554,13 @@ class OvitalMapCanvas(QWidget):
         painter.setTransform(transform)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         paint_segment = painter.drawPolyline
-        current_pen_key = -1
+        current_pen_key = None
         for item in self._items:
             if item is skip or not item.parts:
                 continue
-            pen_key = item.color.rgb()
+            pen_key = (item.color.rgba(), item.line_width)
             if pen_key != current_pen_key:
-                painter.setPen(self._pen(item.color, selected=False))
+                painter.setPen(self._pen(item.color, item.line_width, selected=False))
                 current_pen_key = pen_key
             for part in item.parts:
                 if not _bounds_visible(part.bounds, visible):
@@ -422,7 +584,7 @@ class OvitalMapCanvas(QWidget):
         painter.save()
         painter.setTransform(self._view_transform())
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(self._pen(_SELECTED, selected=True))
+        painter.setPen(self._pen(_SELECTED, item.line_width, selected=True))
         for part in item.parts:
             if not _bounds_visible(part.bounds, visible):
                 continue
@@ -456,9 +618,9 @@ class OvitalMapCanvas(QWidget):
             if anchor is None or not item.name or not _bounds_visible(item.bounds, visible):
                 continue
             screen = self._world_to_screen(anchor.x(), anchor.y())
-            if not self.rect().contains(int(screen.x()), int(screen.y())):
+            if not _on_screen(screen, self.rect()):
                 continue
-            cell = (int(screen.x()) // _LABEL_CELL_W, int(screen.y()) // _LABEL_CELL_H)
+            cell = (_grid_index(screen.x(), _LABEL_CELL_W), _grid_index(screen.y(), _LABEL_CELL_H))
             if cell in occupied and item.feature_id != self._selected_id:
                 continue
             occupied.add(cell)
@@ -469,12 +631,6 @@ class OvitalMapCanvas(QWidget):
     # --------------------------------------------------------- 坐标与视图
 
     def _rebuild(self, document: MapDocument) -> None:
-        bounds = document.bounds()
-        if bounds is None:
-            self._cos_lat = 1.0
-        else:
-            mean_lat = math.radians((bounds[1] + bounds[3]) * 0.5)
-            self._cos_lat = max(math.cos(mean_lat), 0.2)
         folders: list[str] = []
         for feature in document.features:
             key = feature.folder or feature.id
@@ -486,7 +642,8 @@ class OvitalMapCanvas(QWidget):
         self._pens = {}
         for feature in document.features:
             key = feature.folder or feature.id
-            item = _Item(feature, self._folder_colors[key], self._cos_lat)
+            color, width = self._feature_color(feature, self._folder_colors[key])
+            item = _Item(feature, color, self._projector, line_width=width)
             if item.bounds is None:
                 continue
             self._items.append(item)
@@ -511,14 +668,8 @@ class OvitalMapCanvas(QWidget):
         if width < 20 or height < 20:
             self._needs_fit = True
             return
-        min_x, min_y, max_x, max_y = bounds
-        span_x = max(max_x - min_x, 1e-9)
-        span_y = max(max_y - min_y, 1e-9)
-        pad = 36.0
-        self._scale = min((width - pad * 2) / span_x, (height - pad * 2) / span_y)
+        self._camera.fit(bounds, width, height, 36.0)
         self._fit_scale = self._scale
-        self._center_x = (min_x + max_x) / 2
-        self._center_y = (min_y + max_y) / 2
         self._needs_fit = False
         self._invalidate_cache()
         self.update()
@@ -534,8 +685,7 @@ class OvitalMapCanvas(QWidget):
         if new_scale == self._scale:
             return
         self._scale = new_scale
-        self._center_x = world_x - (sx - self.width() / 2) / self._scale
-        self._center_y = world_y + (sy - self.height() / 2) / self._scale
+        self._camera.recenter_on(world_x, world_y, sx, sy, self.width(), self.height())
         self._needs_fit = False
         self._invalidate_cache()
         self.update()
@@ -546,48 +696,92 @@ class OvitalMapCanvas(QWidget):
         return index, _BUCKET_RATIO**index
 
     def _visible_world_rect(self) -> tuple[float, float, float, float]:
-        """视口四角对应的世界坐标范围。"""
-        half_w = self.width() / (2 * self._scale)
-        half_h = self.height() / (2 * self._scale)
-        return (self._center_x - half_w, self._center_y - half_h, self._center_x + half_w, self._center_y + half_h)
+        """视口四角在墨卡托平面上的外接矩形。旋转后会比视口略大，裁剪不会漏画。"""
+        return self._camera.visible_bounds(self.width(), self.height())
+
+    def _visible_tiles(self) -> list[tuple[int, int, int]]:
+        """当前视口需要的瓦片。拖动时也用它贴缓存，但只有停下来才去下载。"""
+        return covering_tiles(self._visible_world_rect(), zoom_for_scale(self._scale))
 
     def _view_transform(self) -> QTransform:
+        """世界坐标 → 屏幕。最后一次调用最先作用到点上，所以先平移到中心，再旋转、翻转 y。"""
         transform = QTransform()
         transform.translate(self.width() / 2, self.height() / 2)
         transform.scale(self._scale, -self._scale)
+        transform.rotate(math.degrees(self._camera.rotation))
         transform.translate(-self._center_x, -self._center_y)
         return transform
 
     def _screen_to_world(self, sx: float, sy: float) -> tuple[float, float]:
-        world_x = self._center_x + (sx - self.width() / 2) / self._scale
-        world_y = self._center_y - (sy - self.height() / 2) / self._scale
-        return world_x, world_y
+        return self._camera.screen_to_world(sx, sy, self.width(), self.height())
 
     def _world_to_screen(self, x: float, y: float) -> QPointF:
-        sx = self.width() / 2 + (x - self._center_x) * self._scale
-        sy = self.height() / 2 - (y - self._center_y) * self._scale
+        sx, sy = self._camera.world_to_screen(x, y, self.width(), self.height())
         return QPointF(sx, sy)
 
-    def _pen(self, color: QColor, *, selected: bool) -> QPen:
-        """线宽固定为屏幕像素，缩放时不会跟着变粗。同色笔缓存复用。"""
-        key = (color.rgb(), selected)
+    def _paint_tile_overlay(self, painter: QPainter, keys: list[tuple[int, int, int]]) -> None:
+        """影像来源，以及整屏都没取到瓦片时的一句说明。写在屏幕坐标上，不跟着地图转。"""
+        if self._tiles is None:
+            return
+        painter.save()
+        painter.resetTransform()
+        painter.setFont(self._font)
+        text = "卫星影像加载失败，仅显示线路" if self._tiles.unavailable(keys) else self._tiles.attribution
+        origin = QPointF(8, self.height() - 8)
+        painter.setPen(_HALO)
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            painter.drawText(origin + QPointF(dx, dy), text)
+        painter.setPen(_LABEL)
+        painter.drawText(origin, text)
+        painter.restore()
+
+    def _pen(self, color: QColor, width: float, *, selected: bool) -> QPen:
+        """线宽固定为屏幕像素，缩放时不会跟着变粗。同色同宽的笔缓存复用。"""
+        key = (color.rgba(), round(width, 2), selected)
         pen = self._pens.get(key)
         if pen is not None:
             return pen
         pen = QPen(_SELECTED if selected else color)
         pen.setCosmetic(True)
-        pen.setWidthF(2.6 if selected else 1.4)
+        pen.setWidthF(max(width, _DEFAULT_LINE_WIDTH) + 1.2 if selected else width)
         self._pens[key] = pen
         return pen
 
     # ------------------------------------------------------------- 命中测试
 
     def _pick(self, sx: float, sy: float) -> str:
-        """找光标附近的最近地物。用当前的抽稀结果，因此点得再多也不慢。"""
+        """
+        找光标附近的最近地物。
+
+        点标记优先：塔位点常常正好压在线上（L回_04 就在 L回 的顶点上），
+        按几何距离比较会先命中整条线，用户点不到那个点。
+        """
+        point_id, point_distance = self._pick_point(sx, sy)
+        if point_id:
+            return point_id
+        return self._pick_segment(sx, sy, minimum=point_distance)
+
+    def _pick_point(self, sx: float, sy: float) -> tuple[str, float]:
+        """最近的点标记。没有命中时返回空串和最小命中阈值。"""
+        best_id = ""
+        best_distance = _HIT_PIXELS
+        for item in self._items:
+            if not item.points or item.bounds is None:
+                continue
+            for point in item.points:
+                screen = self._world_to_screen(point.x(), point.y())
+                distance = math.hypot(screen.x() - sx, screen.y() - sy)
+                if distance < best_distance:
+                    best_distance = distance
+                    best_id = item.feature_id
+        return best_id, best_distance
+
+    def _pick_segment(self, sx: float, sy: float, *, minimum: float) -> str:
+        """最近的一段线。只有比已命中的点更近才换，保证点优先。"""
         bucket, bucket_scale = self._bucket()
         visible = self._visible_world_rect()
         best_id = ""
-        best_distance = _HIT_PIXELS
+        best_distance = minimum
         for item in self._items:
             if item.bounds is None or not _bounds_visible(item.bounds, visible):
                 continue
@@ -599,12 +793,6 @@ class OvitalMapCanvas(QWidget):
                 or sy > screen_bounds[3] + _HIT_PIXELS
             ):
                 continue
-            for point in item.points:
-                screen = self._world_to_screen(point.x(), point.y())
-                distance = math.hypot(screen.x() - sx, screen.y() - sy)
-                if distance < best_distance:
-                    best_distance = distance
-                    best_id = item.feature_id
             for part in item.parts:
                 distance = self._segment_distance(part.polygon(bucket, bucket_scale), part.closed, sx, sy)
                 if distance < best_distance:
@@ -613,13 +801,18 @@ class OvitalMapCanvas(QWidget):
         return best_id
 
     def _screen_bounds(self, bounds: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
-        """世界范围换成屏幕范围。``y`` 轴翻转，因此上下要取反。"""
+        """世界范围换成屏幕范围。旋转后取四个角的外接框。"""
         left, bottom, right, top = bounds
-        x1 = self.width() / 2 + (left - self._center_x) * self._scale
-        x2 = self.width() / 2 + (right - self._center_x) * self._scale
-        y1 = self.height() / 2 - (top - self._center_y) * self._scale
-        y2 = self.height() / 2 - (bottom - self._center_y) * self._scale
-        return x1, y1, x2, y2
+        width, height = self.width(), self.height()
+        corners = (
+            self._camera.world_to_screen(left, bottom, width, height),
+            self._camera.world_to_screen(right, bottom, width, height),
+            self._camera.world_to_screen(left, top, width, height),
+            self._camera.world_to_screen(right, top, width, height),
+        )
+        xs = [point[0] for point in corners]
+        ys = [point[1] for point in corners]
+        return min(xs), min(ys), max(xs), max(ys)
 
     def _segment_distance(self, poly: QPolygonF, closed: bool, sx: float, sy: float) -> float:
         """折线到光标的最近屏幕距离。超出阈值的段直接跳过，不参与开方。"""
@@ -627,13 +820,13 @@ class OvitalMapCanvas(QWidget):
         if count < 2:
             return math.inf
         best = math.inf
-        prev_x = self.width() / 2 + (poly.at(0).x() - self._center_x) * self._scale
-        prev_y = self.height() / 2 - (poly.at(0).y() - self._center_y) * self._scale
+        prev = self._world_to_screen(poly.at(0).x(), poly.at(0).y())
+        prev_x, prev_y = prev.x(), prev.y()
         limit_sq = _HIT_PIXELS * _HIT_PIXELS
         for index in range(1, count + (1 if closed else 0)):
             point = poly.at(index % count)
-            cur_x = self.width() / 2 + (point.x() - self._center_x) * self._scale
-            cur_y = self.height() / 2 - (point.y() - self._center_y) * self._scale
+            current = self._world_to_screen(point.x(), point.y())
+            cur_x, cur_y = current.x(), current.y()
             distance = _segment_distance_sq(prev_x, prev_y, cur_x, cur_y, sx, sy)
             if distance < limit_sq and distance < best * best:
                 best = math.sqrt(distance)
@@ -675,6 +868,30 @@ def _flat_bounds(coords: array) -> tuple[float, float, float, float] | None:
     xs = coords[0::2]
     ys = coords[1::2]
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def _on_screen(point: QPointF, rect, margin: float = _SCREEN_MARGIN) -> bool:  # noqa: ANN001
+    """
+    屏幕坐标是否落在视口内（含一点余量）。
+
+    不能写成 ``rect().contains(int(x), int(y))``：视图被缩放到极点时
+    ``x`` 可能是 1e12，``int()`` 转换会抛 ``OverflowError``，
+    而这个函数在 ``paintEvent`` 里被调用，异常直接让整个窗口崩掉。
+    这里全程用浮点比较，非有限值一律当作不可见。
+    """
+    if not (math.isfinite(point.x()) and math.isfinite(point.y())):
+        return False
+    left = rect.left() - margin
+    top = rect.top() - margin
+    right = rect.right() + margin
+    bottom = rect.bottom() + margin
+    return left <= point.x() <= right and top <= point.y() <= bottom
+
+
+def _grid_index(value: float, size: int) -> int:
+    """屏幕像素坐标落到的避让格子序号。超大值先夹到安全区间，避免整数溢出。"""
+    clamped = min(max(value, -_SCREEN_CLAMP), _SCREEN_CLAMP)
+    return int(clamped) // size
 
 
 def _merge_point(min_x, min_y, max_x, max_y, x: float, y: float):  # noqa: ANN001

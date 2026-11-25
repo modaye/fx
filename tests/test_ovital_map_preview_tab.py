@@ -122,10 +122,139 @@ def test_canvas_fits_and_picks_a_point(qapp, vfs: VirtualFsService) -> None:
         qapp.processEvents()
         feature = tab.document.features[0]  # type: ignore[union-attr]
         lon, lat = feature.parts[0].vertices[0]
-        screen = canvas._world_to_screen(lon * canvas._cos_lat, lat)  # noqa: SLF001
+        world_x, world_y = canvas.project_lonlat(lon, lat)
+        screen = canvas._world_to_screen(world_x, world_y)  # noqa: SLF001
         assert canvas._pick(screen.x(), screen.y()) == feature.id  # noqa: SLF001
     finally:
         _close_tab(qapp, tab)
+
+
+def test_tree_nodes_have_icons(qapp, vfs: VirtualFsService) -> None:
+    """对象树每个节点都要有图标：文件夹和点、线、面各自区分。"""
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    host = _FakeHost()
+    tab = OvitalMapPreviewTab(node.id, vfs, host)  # type: ignore[arg-type]
+    tab.resize(900, 600)
+    tab.show()
+    try:
+        _wait_until_loaded(qapp, tab)
+        tree = tab._tree  # noqa: SLF001
+        plain: list[str] = []
+
+        def walk(item) -> None:  # noqa: ANN001
+            if item.icon(0).isNull():
+                plain.append(item.text(0))
+            for index in range(item.childCount()):
+                walk(item.child(index))
+
+        for index in range(tree.topLevelItemCount()):
+            walk(tree.topLevelItem(index))
+        assert plain == [], f"这些节点没有图标: {plain}"
+    finally:
+        _close_tab(qapp, tab)
+
+
+def test_tree_branch_expander_stylesheet_applied(qapp, vfs: VirtualFsService) -> None:
+    """分支展开箭头必须生效，否则看不出文件夹是开还是合。"""
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    host = _FakeHost()
+    tab = OvitalMapPreviewTab(node.id, vfs, host)  # type: ignore[arg-type]
+    tab.resize(900, 600)
+    tab.show()
+    try:
+        _wait_until_loaded(qapp, tab)
+        qss = tab._tree.styleSheet()  # noqa: SLF001
+        assert "branch" in qss
+    finally:
+        _close_tab(qapp, tab)
+
+
+def test_clicking_folder_toggles_expansion(qapp, vfs: VirtualFsService) -> None:
+    """单击文件夹应展开或收起；默认只双击有效，用户会以为点坏了。"""
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    host = _FakeHost()
+    tab = OvitalMapPreviewTab(node.id, vfs, host)  # type: ignore[arg-type]
+    tab.resize(900, 600)
+    tab.show()
+    try:
+        _wait_until_loaded(qapp, tab)
+        tree = tab._tree  # noqa: SLF001
+        item = tree.topLevelItem(0)
+        assert item is not None
+        item.setExpanded(True)
+
+        tab._on_tree_item_clicked(item, 0)  # noqa: SLF001
+        assert item.isExpanded() is False
+
+        tab._on_tree_item_clicked(item, 0)  # noqa: SLF001
+        assert item.isExpanded() is True
+    finally:
+        _close_tab(qapp, tab)
+
+
+def test_clicking_folder_keeps_canvas_selection(qapp, vfs: VirtualFsService) -> None:
+    """选中地物后点到文件夹，画布上的选中不应被清掉。"""
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    host = _FakeHost()
+    tab = OvitalMapPreviewTab(node.id, vfs, host)  # type: ignore[arg-type]
+    tab.resize(900, 600)
+    tab.show()
+    try:
+        _wait_until_loaded(qapp, tab)
+        tree = tab._tree  # noqa: SLF001
+        feature_item = tab._items_by_id["ovkml-0000"]  # noqa: SLF001
+        tree.setCurrentItem(feature_item)
+        qapp.processEvents()
+        selected = tab._canvas._selected_id  # noqa: SLF001
+        assert selected == "ovkml-0000"
+
+        tree.setCurrentItem(tree.topLevelItem(0))
+        qapp.processEvents()
+
+        assert tab._canvas._selected_id == selected  # noqa: SLF001
+    finally:
+        _close_tab(qapp, tab)
+
+
+def test_feature_icon_differs_by_geometry(qapp) -> None:  # noqa: ARG001
+    """点、线、面的图标应不同，否则一眼分不出对象类型。"""
+    from fx.services.ovital import GeometryKind, MapFeature, MapPart
+    from fx.ui.tabs.ovital_map_preview_tab import _feature_icon
+
+    point = MapFeature(id="p", name="塔", folder="", parts=(MapPart(GeometryKind.POINT, ((105.9, 31.8),)),))
+    line = MapFeature(
+        id="l",
+        name="线",
+        folder="",
+        parts=(MapPart(GeometryKind.LINE, ((105.9, 31.8), (105.91, 31.81))),),
+    )
+    ring = MapFeature(
+        id="r",
+        name="面",
+        folder="",
+        parts=(
+            MapPart(
+                GeometryKind.RING,
+                ((105.9, 31.8), (105.91, 31.8), (105.91, 31.81), (105.9, 31.8)),
+            ),
+        ),
+    )
+
+    keys = {
+        name: icon.pixmap(16, 16).toImage().bits().tobytes()
+        for name, icon in (
+            ("point", _feature_icon(point)),
+            ("line", _feature_icon(line)),
+            ("ring", _feature_icon(ring)),
+        )
+    }
+    assert keys["point"] != keys["line"]
+    assert keys["ring"] != keys["line"]
+    assert keys["point"] != keys["ring"]
 
 
 def _wait_until_loaded(qapp, tab: OvitalMapPreviewTab) -> None:

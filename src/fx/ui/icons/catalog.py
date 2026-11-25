@@ -221,6 +221,46 @@ class Icons:
         </svg>'''
         )
 
+    # -- 地图要素（奥维预览对象树）--
+
+    @staticmethod
+    def map_folder() -> QIcon:
+        """地图对象树里的文件夹。用橙色与文件树一致，一眼能认出是可展开的分组。"""
+        return Icons.folder()
+
+    @staticmethod
+    def map_point() -> QIcon:
+        """点标记（塔位、跨越点）。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_RED}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3.2" fill="{_ACC_RED}"/>
+            <circle cx="12" cy="12" r="8"/>
+        </svg>'''
+        )
+
+    @staticmethod
+    def map_line() -> QIcon:
+        """折线、导线、轨迹。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_BLUE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 17 9 8 14 13 21 5"/>
+            <circle cx="3" cy="17" r="1.6" fill="{_ACC_BLUE}"/>
+            <circle cx="21" cy="5" r="1.6" fill="{_ACC_BLUE}"/>
+        </svg>'''
+        )
+
+    @staticmethod
+    def map_area() -> QIcon:
+        """闭合面（砍伐范围、占地范围）。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_ACC_GREEN}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 8l7-4 9 5-3 10-9 1z" fill="{_ACC_GREEN}" fill-opacity="0.18"/>
+        </svg>'''
+        )
+
     # -- 按扩展名 --
 
     @staticmethod

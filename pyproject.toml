@@ -33,6 +33,9 @@ dependencies = [
     "python-dateutil>=2.9.0",
     "pywin32>=308; sys_platform == 'win32'",
     "pillow>=12.2.0",
+    "pyproj>=3.8.0",
+    "mercantile>=1.2.1",
+    "xyconvert>=0.1.2",
     "cadcore",
     "cad-editor",
 ]

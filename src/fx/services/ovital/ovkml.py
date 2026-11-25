@@ -1,7 +1,7 @@
 """读取奥维导出的 KML（``.ovkml`` / ``.kml``）。
 
-奥维的 ``.ovkml`` 是带 ``OvCoordType`` 的 KML 2.2。坐标已是经纬度（度），
-常见标注为 CGCS2000。预览按地理坐标直接画，不做投影换算。
+奥维的 ``.ovkml`` 是带 ``OvCoordType`` 的 KML 2.2。这里只记下坐标系，
+经纬度原样放进模型；画布再用 pyproj / xyconvert 纠偏并投到 Web 墨卡托。
 """
 
 from __future__ import annotations
@@ -11,12 +11,20 @@ from pathlib import Path
 from xml.etree.ElementTree import Element
 
 from fx.services.ovital.errors import OvitalDecodeError, OvitalFormatError
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, MapPart
+from fx.services.ovital.model import (
+    FeatureStyle,
+    GeometryKind,
+    MapDocument,
+    MapFeature,
+    MapPart,
+)
+from fx.services.ovital.projection import describe_crs, parse_source_crs
 
 __all__ = ["read_ovkml_bytes"]
 
 _GEOMETRY_TAGS = frozenset({"Point", "LineString", "LinearRing", "Polygon", "MultiGeometry"})
 _BOUNDARY_TAGS = frozenset({"outerBoundaryIs", "innerBoundaryIs"})
+_KML_OPAQUE = 255.0
 
 
 def read_ovkml_bytes(data: bytes, *, name: str = "") -> MapDocument:
@@ -35,11 +43,13 @@ def read_ovkml_bytes(data: bytes, *, name: str = "") -> MapDocument:
     _walk(root, [], features, coord_types)
     if not features:
         raise OvitalDecodeError("文件里没有可显示的点或线。")
+    source_crs = parse_source_crs(coord_types)
     return MapDocument(
         name=title,
         source_format="ovkml",
-        coordinate_note=_coordinate_note(coord_types),
+        coordinate_note=describe_crs(source_crs, coord_types),
         features=tuple(features),
+        source_crs=source_crs,
     )
 
 
@@ -83,9 +93,15 @@ def _walk(
             if note:
                 coord_types.add(note)
 
-
 def _read_placemark(element: Element, folders: list[str], index: int) -> MapFeature | None:
-    """读一个地标。没有有效顶点时返回 ``None``，让空样式块不进预览。"""
+    """
+    读一个地标。没有有效顶点时返回 ``None``，让空样式块不进预览。
+
+    奥维会给线路首点额外写一条 ``<OvAttr><OvIgnore>1</OvIgnore></OvAttr>`` 的辅助点标，
+    用来在奥维里画线但不显示点。这类地标必须跳过，否则会出现和线路首点重合的重复条目。
+    """
+    if _is_hidden_by_ovital(element):
+        return None
     parts = _collect_parts(element)
     if not parts:
         return None
@@ -95,7 +111,66 @@ def _read_placemark(element: Element, folders: list[str], index: int) -> MapFeat
         name=label,
         folder=" / ".join(folders),
         parts=tuple(parts),
+        style=_read_style(element),
+        description=_direct_text(element, "description"),
     )
+
+
+def _is_hidden_by_ovital(element: Element) -> bool:
+    """``OvAttr/OvIgnore`` 为真时表示奥维自己隐藏这个对象。"""
+    for child in element:
+        if _local(child.tag) != "OvAttr":
+            continue
+        for flag in child:
+            if _local(flag.tag) == "OvIgnore" and (flag.text or "").strip() not in {"", "0"}:
+                return True
+    return False
+
+
+def _read_style(element: Element) -> FeatureStyle | None:
+    """
+    读 ``Style/LineStyle`` 里的颜色和线宽。
+
+    奥维导出的样式一律内联，没有 ``styleUrl`` 和 ``<Style id=...>``，
+    因此不需要做样式表解析。点标记只有 ``IconStyle``，没有线条样式时返回 ``None``。
+    """
+    for child in element:
+        if _local(child.tag) != "Style":
+            continue
+        for style in child:
+            if _local(style.tag) != "LineStyle":
+                continue
+            color = _kml_color(_direct_text(style, "color"))
+            width = _kml_width(_direct_text(style, "width"))
+            if color is None and width is None:
+                return None
+            hex_color, opacity = color if color is not None else (None, 1.0)
+            return FeatureStyle(color=hex_color, opacity=opacity, width=width)
+    return None
+
+
+def _kml_color(text: str) -> tuple[str, float] | None:
+    """把 KML 的 ``aabbggrr`` 十六进制转成 ``(#rrggbb, 不透明度)``。"""
+    compact = text.strip().lstrip("#")
+    if len(compact) != 8:
+        return None
+    try:
+        alpha = int(compact[0:2], 16)
+        blue = int(compact[2:4], 16)
+        green = int(compact[4:6], 16)
+        red = int(compact[6:8], 16)
+    except ValueError:
+        return None
+    return f"#{red:02x}{green:02x}{blue:02x}", alpha / _KML_OPAQUE
+
+
+def _kml_width(text: str) -> float | None:
+    """线宽是像素值。0 在奥维里表示“按默认”，当作没有声明。"""
+    try:
+        value = float(text.strip())
+    except ValueError:
+        return None
+    return value if value > 0 else None
 
 
 def _collect_parts(element: Element) -> list[MapPart]:
@@ -184,12 +259,3 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _coordinate_note(coord_types: set[str]) -> str:
-    """把文件里的 ``OvCoordType`` 收成一句说明。"""
-    if not coord_types:
-        label = "未标注"
-    elif len(coord_types) == 1:
-        label = next(iter(coord_types))
-    else:
-        label = "、".join(sorted(coord_types))
-    return f"经纬度（度），坐标系 {label}。按地理坐标直接显示，未做投影换算。"

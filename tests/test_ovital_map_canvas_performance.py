@@ -10,10 +10,16 @@ import math
 import time
 
 import pytest
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, QPointF
 from PySide6.QtGui import QImage
 
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart
+from fx.services.ovital import (
+    FeatureStyle,
+    GeometryKind,
+    MapDocument,
+    MapFeature,
+    MapPart,
+)
 from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
 
 
@@ -41,7 +47,7 @@ def _dense_document(count: int = 60_000) -> MapDocument:
 
 @pytest.fixture
 def canvas(qapp) -> OvitalMapCanvas:  # noqa: ARG001
-    widget = OvitalMapCanvas()
+    widget = OvitalMapCanvas(basemap=False)
     widget.resize(1200, 800)
     widget.set_document(_dense_document())
     widget.fit_view()
@@ -120,3 +126,138 @@ def test_labels_toggle_invalidates_cache(canvas: OvitalMapCanvas) -> None:
     canvas.render(image, QPoint())
     canvas.set_labels_visible(False)
     assert canvas._cache is None  # noqa: SLF001
+
+
+def test_point_marker_wins_over_line_through_it(qapp) -> None:  # noqa: ARG001
+    """塔位点常压在线上。点选必须优先命中点，否则用户永远选不到塔位。"""
+    line = MapFeature(
+        id="line",
+        name="回路",
+        folder="测试",
+        parts=(
+            MapPart(
+                GeometryKind.LINE,
+                ((105.0, 31.0), (105.05, 31.05), (105.1, 31.0)),
+            ),
+        ),
+    )
+    middle = (105.05, 31.05)
+    marker = MapFeature(
+        id="tower",
+        name="塔位",
+        folder="测试",
+        parts=(MapPart(GeometryKind.POINT, (middle,)),),
+    )
+    document = MapDocument(
+        name="点选样本",
+        source_format="ovkml",
+        coordinate_note="测试",
+        features=(line, marker),
+    )
+    canvas = OvitalMapCanvas(basemap=False)
+    canvas.resize(800, 600)
+    canvas.set_document(document)
+    canvas.fit_view()
+
+    world = canvas.project_lonlat(*middle)
+    screen = canvas._world_to_screen(*world)  # noqa: SLF001
+    assert canvas._pick(screen.x(), screen.y()) == "tower"  # noqa: SLF001
+
+
+def test_focusing_single_point_does_not_overflow(qapp) -> None:  # noqa: ARG001
+    """
+    双击塔位点（单点地物）后必须还能正常绘制。
+
+    单点地物的包围盒宽高都是 0。曾经用 ``1e-6`` 兜底，缩放被推到 6 亿倍，
+    屏幕坐标达到 1e12，``int(screen.x())`` 在 ``paintEvent`` 里抛
+    ``OverflowError``，连带把绘图设备销毁，窗口直接崩掉。
+    """
+    tower = MapFeature(
+        id="tower",
+        name="L回_04",
+        folder="塔位",
+        parts=(MapPart(GeometryKind.POINT, ((105.05, 31.05),)),),
+    )
+    # 另放一条远处的线，放大后才明显偏离中心，暴露坐标溢出。
+    line = MapFeature(
+        id="far-line",
+        name="远处线路",
+        folder="塔位",
+        parts=(MapPart(GeometryKind.LINE, ((105.30, 31.30), (105.32, 31.32))),),
+    )
+    document = MapDocument(
+        name="单点聚焦",
+        source_format="ovkml",
+        coordinate_note="测试",
+        features=(tower, line),
+    )
+    canvas = OvitalMapCanvas(basemap=False)
+    canvas.resize(800, 600)
+    canvas.set_document(document)
+    canvas.fit_view()
+    fit_scale = canvas._scale  # noqa: SLF001
+
+    canvas.focus_feature("tower")
+
+    # 缩放必须留在合理范围：单点聚焦是「放大到街区级」，不是放大到原子级。
+    assert canvas._scale < fit_scale * 10_000  # noqa: SLF001
+    # 真正会崩的那一步：绘制一帧
+    image = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+    canvas.render(image, QPoint())
+
+    # 屏幕坐标必须是有限且有限的量级
+    anchor = canvas._by_id["tower"].label_anchor
+    screen = canvas._world_to_screen(anchor.x(), anchor.y())  # noqa: SLF001
+    assert abs(screen.x()) < 1e7
+    assert abs(screen.y()) < 1e7
+
+
+def test_on_screen_rejects_huge_coordinates() -> None:
+    """视口判定不能依赖 ``int()``：超大坐标要判为不可见而不是抛异常。"""
+    from PySide6.QtCore import QRect
+
+    from fx.ui.widgets.ovital_map_canvas import _grid_index, _on_screen
+
+    rect = QRect(0, 0, 800, 600)
+    assert _on_screen(QPointF(400, 300), rect) is True
+    assert _on_screen(QPointF(2_337_223_711_278, 300), rect) is False
+    assert _on_screen(QPointF(float("inf"), 300), rect) is False
+    assert _on_screen(QPointF(float("nan"), 300), rect) is False
+
+    # 格子序号同样不能溢出
+    assert abs(_grid_index(1.99e11, 64)) < 10**7
+
+
+def test_file_style_overrides_folder_colour(qapp) -> None:  # noqa: ARG001
+    """文件里声明了 LineStyle 就用它，同一条走廊才画得出奥维里的多种颜色。"""
+    styled = MapFeature(
+        id="styled",
+        name="带样式",
+        folder="测试",
+        parts=(MapPart(GeometryKind.LINE, ((105.0, 31.0), (105.1, 31.05))),),
+        style=FeatureStyle(color="#00ffff", opacity=0.5, width=3.0),
+    )
+    plain = MapFeature(
+        id="plain",
+        name="无样式",
+        folder="测试",
+        parts=(MapPart(GeometryKind.LINE, ((105.0, 31.1), (105.1, 31.15))),),
+    )
+    document = MapDocument(
+        name="样式样本",
+        source_format="ovkml",
+        coordinate_note="测试",
+        features=(styled, plain),
+    )
+    canvas = OvitalMapCanvas(basemap=False)
+    canvas.resize(800, 600)
+    canvas.set_document(document)
+
+    styled_item = canvas._by_id["styled"]  # noqa: SLF001
+    plain_item = canvas._by_id["plain"]  # noqa: SLF001
+    assert styled_item.color.name() == "#00ffff"
+    assert styled_item.color.alphaF() == pytest.approx(0.5, abs=0.01)
+    assert styled_item.line_width == pytest.approx(3.0)
+    # 没有样式的地物仍按文件夹配色，并且线宽回到默认值。
+    assert plain_item.color.name() == canvas.color_for_folder("测试").name()
+    assert plain_item.line_width == pytest.approx(1.4)

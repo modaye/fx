@@ -144,5 +144,6 @@ class TestRegistry:
     def test_registers_providers_by_descending_priority(self, vfs: VirtualFsService, host: QMainWindow) -> None:
         reg = build_default_action_registry()
         priorities = [p.priority for p in reg._providers]  # noqa: SLF001
-        assert len(priorities) == 13
+        # 新增动作时同步这个数字，避免漏注册或多注册。
+        assert len(priorities) == 14
         assert priorities == sorted(priorities, reverse=True)

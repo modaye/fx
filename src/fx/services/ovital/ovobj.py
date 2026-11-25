@@ -1,6 +1,16 @@
 """读取奥维对象文件（``.ovobj``）。
 
-这是对样本格式的逆向读取，不是官方规格，目前对照 ``demo2.ovobj`` 校验。
+这是对样本格式的逆向读取，不是官方规格，目前对照 ``demo2.ovobj``、
+``阿坝施工7标.ovobj`` 及其同源 ``.ovkml`` 校验。
+
+同一份文件里存在两种完全不同的坐标记录，必须各用一条路径扫：
+
+* **折线/闭合环**：``<IIqq>`` 头（点数、0、首点纬度、首点经度，整数单位 1e-8 度），
+  后面是变长增量流，名称在记录**前面**的样式块里。
+* **单点标记（塔位、跨越点）**：``<dd>`` 双精度（纬度在前、经度在后）直接坐标，
+  隔 15 字节样式块，紧跟长度前缀 UTF-8 名称。这类记录没有增量流，
+  用折线扫描器永远读不到。
+
 坐标增量解码改编自 MIT 许可的 good9527/ovobj-converter：
 
 https://github.com/good9527/ovobj-converter
@@ -14,13 +24,21 @@ from __future__ import annotations
 import math
 import re
 import struct
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from fx.services.ovital.errors import OvitalDecodeError, OvitalFormatError
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, MapPart
+from fx.services.ovital.model import (
+    GeometryKind,
+    MapDocument,
+    MapFeature,
+    MapPart,
+    SourceCrs,
+)
+from fx.services.ovital.projection import describe_crs
 
 __all__ = ["read_ovobj_bytes"]
 
@@ -28,6 +46,30 @@ _MAGIC = b"OviO"
 _COORD_HEADER = struct.Struct("<IIqq")
 _COORD_SCALE = 100_000_000
 _CANCEL_CHECK_STRIDE = 65_536
+
+_POINT_HEADER = struct.Struct("<dd")
+"""单点标记：双精度纬度、双精度经度，单位是度。"""
+
+_POINT_STYLE_BLOCK = 15
+"""双精度坐标与长度前缀名称之间的固定样式块长度。"""
+
+_POINT_NAME_SCAN = 64
+"""允许名称比样式块再往后挪的字节数，留一点余量给版本差异。"""
+
+_MIN_RECORD_POINTS = 2
+"""一条折线记录至少几个点才收。两点线（交叉跨越）是有效地物，不能按 3 点起算。"""
+
+_NAME_PAD = 16
+"""折线记录里名称与坐标头之间允许的填充字节数。样本实测为 5。"""
+
+_COORD_PADDING = 512
+"""折线名称回退查找的窗口。紧邻匹配失败时才退回这个老办法。"""
+
+_MAX_NAME_BYTES = 120
+"""长度前缀名称的字节上限。"""
+
+_DEGREE_EPSILON = 0.01
+"""小于这个值就当作占位坐标（0,0）。文件夹记录用的就是零坐标。"""
 
 
 @dataclass
@@ -45,7 +87,34 @@ class _Record:
     id: str
     name: str
     point_count: int
+    span: tuple[int, int]
+    """这条记录在文件里占的字节区间，点扫描要跳过它，免得把增量流当成双精度。"""
     paths: list[_Path] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class _PointRecord:
+    """扫描到的一条单点标记记录。坐标已经是度，不需要增量解码。"""
+
+    id: str
+    name: str
+    longitude: float
+    latitude: float
+
+
+class _SpanIndex:
+    """一组已占用的字节区间，用来判断某个偏移是否落在里面。"""
+
+    __slots__ = ("_ends", "_starts")
+
+    def __init__(self, spans: list[tuple[int, int]]) -> None:
+        ordered = sorted(spans)
+        self._starts = [start for start, _end in ordered]
+        self._ends = [end for _start, end in ordered]
+
+    def __contains__(self, offset: int) -> bool:
+        index = bisect_right(self._starts, offset) - 1
+        return index >= 0 and offset < self._ends[index]
 
 
 def read_ovobj_bytes(
@@ -63,15 +132,19 @@ def read_ovobj_bytes(
         raise OvitalFormatError("这不是可识别的 OVOBJ 文件。")
 
     records = _scan_records(data, should_stop)
+    occupied = _SpanIndex([record.span for record in records])
+    points = _scan_point_records(data, occupied, should_stop)
     features = tuple(_to_feature(record) for record in records if record.paths)
+    features += tuple(_to_point_feature(record) for record in points)
     if not features:
         raise OvitalDecodeError("OVOBJ 里没有解出可显示的坐标。文件可能是别的版本。")
     title = Path(name).stem or "未命名地图"
     return MapDocument(
         name=title,
         source_format="ovobj",
-        coordinate_note="经纬度（度）。OVOBJ 未标注坐标系，按地理坐标直接显示，未做投影换算。",
+        coordinate_note=describe_crs(SourceCrs.UNKNOWN, ()),
         features=features,
+        source_crs=SourceCrs.UNKNOWN,
     )
 
 
@@ -93,6 +166,16 @@ def _to_feature(record: _Record) -> MapFeature:
     )
 
 
+def _to_point_feature(record: _PointRecord) -> MapFeature:
+    """把一条单点标记收成点地物。"""
+    return MapFeature(
+        id=record.id,
+        name=record.name or record.id,
+        folder="",
+        parts=(MapPart(GeometryKind.POINT, ((record.longitude, record.latitude),)),),
+    )
+
+
 def _scan_records(data: bytes, should_stop: Callable[[], bool] | None) -> list[_Record]:
     """按字节扫描坐标头。命中一条完整记录后从它的结尾继续，避免把坐标流再认成下一条。"""
     records: list[_Record] = []
@@ -105,7 +188,7 @@ def _scan_records(data: bytes, should_stop: Callable[[], bool] | None) -> list[_
         if should_stop is not None and checked % _CANCEL_CHECK_STRIDE == 0 and should_stop():
             raise OvitalDecodeError("已取消读取。")
         point_count, reserved, lat0, lon0 = _COORD_HEADER.unpack_from(data, scan)
-        if reserved == 0 and 3 <= point_count <= 500_000 and _valid_lon_lat(lon0, lat0):
+        if reserved == 0 and 2 <= point_count <= 500_000 and _valid_lon_lat(lon0, lat0):
             parsed = _parse_record(data, scan, metadata_start)
             if parsed is not None:
                 record, next_offset = parsed
@@ -121,7 +204,7 @@ def _scan_records(data: bytes, should_stop: Callable[[], bool] | None) -> list[_
 def _parse_record(data: bytes, offset: int, metadata_start: int) -> tuple[_Record, int] | None:
     """尝试把 ``offset`` 处当成一条坐标记录。对不上就返回 ``None``，扫描器继续往后看。"""
     point_count, reserved, lat0, lon0 = _COORD_HEADER.unpack_from(data, offset)
-    if reserved != 0 or not 1 <= point_count <= 500_000 or not _valid_lon_lat(lon0, lat0):
+    if reserved != 0 or not _MIN_RECORD_POINTS <= point_count <= 500_000 or not _valid_lon_lat(lon0, lat0):
         return None
     # 样本里有些图标字节很像坐标头，但锚点在原点附近，不是地理要素。
     if abs(lon0) <= 100 and abs(lat0) <= 100:
@@ -145,20 +228,21 @@ def _parse_record(data: bytes, offset: int, metadata_start: int) -> tuple[_Recor
             return None
         scaled.append((lon_i, lat_i))
 
-    metadata_begin = max(metadata_start, offset - 512, 0)
-    label, _properties = _extract_metadata(data[metadata_begin:offset])
+    label = _name_before_header(data, offset)
     if not label:
         return None
 
     coordinates = [(lon / _COORD_SCALE, lat / _COORD_SCALE) for lon, lat in scaled]
+    next_offset = stream_start + consumed
     return (
         _Record(
             id=f"ovobj_{offset:08x}",
             name=label,
             point_count=point_count,
+            span=(offset, next_offset),
             paths=_split_paths(coordinates),
         ),
-        stream_start + consumed,
+        next_offset,
     )
 
 
@@ -224,6 +308,117 @@ def _unpack_pair(k: int, carry: int, chunk: bytes | memoryview) -> tuple[int, in
     return (carry << 32) | int.from_bytes(chunk[:4], "big"), int.from_bytes(chunk[4:8], "big")
 
 
+def _name_before_header(data: bytes, header: int) -> str:
+    """
+    读折线记录的名称。
+
+    名称是长度前缀 UTF-8，样本里紧跟坐标头（中间 5 字节样式）。先按紧邻位置找，
+    找不到再退回整段窗口的宽松查找，兼容早期样本里名称离得更远的情况。
+    """
+    label = _padded_label(data, header, _NAME_PAD)
+    if label:
+        return label
+    begin = max(header - _COORD_PADDING, 0)
+    label, _properties = _extract_metadata(data[begin:header])
+    return label
+
+
+def _padded_label(data: bytes, header: int, max_pad: int) -> str:
+    """在坐标头前面 ``max_pad`` 字节以内找 ``长度前缀 + 文本 + NUL``。"""
+    for pad in range(max_pad + 1):
+        terminator = header - pad - 1
+        if terminator < 1 or data[terminator] != 0:
+            continue
+        for length in range(1, _MAX_NAME_BYTES + 1):
+            start = terminator - length
+            if start < 1 or data[start - 1] != length:
+                continue
+            try:
+                text = data[start:terminator].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if _looks_like_label(text):
+                return text
+    return ""
+
+
+def _scan_point_records(
+    data: bytes,
+    occupied: _SpanIndex,
+    should_stop: Callable[[], bool] | None,
+) -> list[_PointRecord]:
+    """
+    扫描单点标记记录。
+
+    这类记录在文件里是双精度 ``(纬度, 经度)``，隔 15 字节样式块后紧跟长度前缀名称。
+    它们没有增量流，折线扫描器一条也读不到，塔位点全靠这里。
+
+    ``occupied`` 是折线记录已占用的字节区间：增量流里碰巧出现像经纬度的双精度很常见，
+    跳过这些区间才不会把一条线的内部字节读成几十个假点。
+    """
+    records: list[_PointRecord] = []
+    scan = 0
+    limit = len(data)
+    checked = 0
+    while scan + _POINT_HEADER.size + _POINT_STYLE_BLOCK + 1 <= limit:
+        checked += 1
+        if should_stop is not None and checked % _CANCEL_CHECK_STRIDE == 0 and should_stop():
+            raise OvitalDecodeError("已取消读取。")
+        if scan in occupied:
+            scan += 1
+            continue
+        latitude, longitude = _POINT_HEADER.unpack_from(data, scan)
+        if not _valid_degrees(longitude, latitude):
+            scan += 1
+            continue
+        label = _label_after_point(data, scan)
+        if not label:
+            scan += 1
+            continue
+        records.append(
+            _PointRecord(
+                id=f"ovobj_p{scan:08x}",
+                name=label,
+                longitude=longitude,
+                latitude=latitude,
+            )
+        )
+        scan += _POINT_HEADER.size
+    return records
+
+
+def _label_after_point(data: bytes, offset: int) -> str:
+    """读取双精度坐标之后的名称。先按固定样式块，失败再往后小幅搜索。"""
+    base = offset + _POINT_HEADER.size
+    for extra in range(_POINT_NAME_SCAN):
+        index = base + _POINT_STYLE_BLOCK + extra
+        if index >= len(data):
+            return ""
+        length = data[index]
+        if not 1 <= length <= _MAX_NAME_BYTES:
+            continue
+        end = index + 1 + length
+        if end >= len(data) or data[end] != 0:
+            continue
+        try:
+            text = data[index + 1 : end].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if _looks_like_label(text):
+            return text
+    return ""
+
+
+def _valid_degrees(longitude: float, latitude: float) -> bool:
+    """双精度度能否当地理坐标。占位记录是 ``(0, 0)``，必须排除，否则每条文件夹都会变成点。"""
+    return (
+        -180.0 <= longitude <= 180.0
+        and -90.0 <= latitude <= 90.0
+        and abs(longitude) > _DEGREE_EPSILON
+        and abs(latitude) > _DEGREE_EPSILON
+    )
+
+
 def _extract_metadata(region: bytes) -> tuple[str, dict[str, Any]]:
     """从坐标记录前面一小段字节里取名称。只要靠近本条记录、像人名或地名的标签。"""
     properties: dict[str, Any] = {}
@@ -253,7 +448,11 @@ def _extract_metadata(region: bytes) -> tuple[str, dict[str, Any]]:
 
 
 def _looks_like_name(text: str) -> bool:
-    """长度前缀里的二进制经常能被误当成汉字。要求大部分字符都像名称。"""
+    """
+    长度前缀里的二进制经常能被误当成汉字。要求大部分字符都像名称，并且含汉字。
+
+    这条较严的判断用于整段窗口的宽松查找：窗口里有几十个长度前缀，放宽就会读到样式字节。
+    """
     if not text or text.startswith(("{", "<")) or not all(ch.isprintable() for ch in text):
         return False
     has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text)
@@ -264,6 +463,29 @@ def _looks_like_name(text: str) -> bool:
         return "\u4e00" <= ch <= "\u9fff" or (ch.isascii() and (ch.isalnum() or ch in " -_（）()《》.,%"))
 
     return sum(1 for ch in text if allowed(ch)) / len(text) >= 0.85
+
+
+def _looks_like_label(text: str) -> bool:
+    """
+    紧邻坐标的名称。允许 ``0_24``、``2L054``、``3L001/J3L001`` 这类纯 ASCII 杆号。
+
+    只在位置已经确定（名称紧贴坐标头、中间只隔固定样式块）时使用，
+    所以可以比 :func:`_looks_like_name` 宽松。
+    """
+    if not 1 <= len(text) <= _MAX_NAME_BYTES or not all(ch.isprintable() for ch in text):
+        return False
+    if text.startswith(("{", "<")):
+        return False
+
+    def allowed(ch: str) -> bool:
+        if "\u4e00" <= ch <= "\u9fff":
+            return True
+        return ch.isascii() and (ch.isalnum() or ch in " -_（）()《》.,%/:、")
+
+    if sum(1 for ch in text if allowed(ch)) / len(text) < 0.85:
+        return False
+    # 至少要有两个字母数字，免得单个字节碰巧像个字符。
+    return sum(1 for ch in text if ch.isalnum()) >= 2
 
 
 def _decode_text(raw: bytes) -> str | None:
@@ -296,8 +518,12 @@ def _split_paths(coordinates: list[tuple[float, float]]) -> list[_Path]:
         nonlocal current
         if not current:
             return
-        closed = len(current) >= 4 and current[0] == current[-1]
-        paths.append(_Path(coordinates=current, closed=closed))
+        # 闭合环末尾常补一个重复点，收尾后剩下的那段只有零长度。它紧跟在闭合环后面，
+        # 画出来是一个点，不该当地物。除此之外全同顶点的段仍然保留：单点记录就长这样。
+        degenerate_tail = paths and paths[-1].closed and all(point == current[0] for point in current[1:])
+        if not degenerate_tail:
+            closed = len(current) >= 4 and current[0] == current[-1]
+            paths.append(_Path(coordinates=current, closed=closed))
         current = []
 
     for point in coordinates:
