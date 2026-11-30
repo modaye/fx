@@ -27,6 +27,11 @@ dist/
 # 工具与测试产生的临时文件（不入库）
 .pyscn/
 _bench_*.xlsx
+# 证书扫描压测样本（200 个 PNG，约 9 MB，脚本可重新生成）
+_certscan_bench_*/
+_certscan_samples/
+# 文档演示图（约 14 MB 二进制；需要时用 demo 脚本重新生成）
+docs/img/
 *.rar
 
 # 本地试用的 Rust 依赖/实验工程（源码可自备；勿提交构建产物）
