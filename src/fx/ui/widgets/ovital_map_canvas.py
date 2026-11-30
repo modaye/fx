@@ -27,14 +27,19 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTr
 from PySide6.QtWidgets import QWidget
 
 from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, SourceCrs
+from fx.services.map_annotations.model import AnnotationDocument
+from fx.services.map_annotations.symbols import SymbolLibrary
 from fx.services.ovital.projection import (
     MapCamera,
     WebMercatorProjector,
     corridor_rotation,
     covering_tiles,
+    mercator_to_lonlat,
     zoom_for_scale,
 )
+from fx.ui.widgets.annotation_controller import AnnotationController, InteractionMode
 from fx.ui.widgets.ovital_tile_layer import XyzTileLayer
+from fx.ui.widgets.symbol_palette import SYMBOL_MIME_TYPE
 
 __all__ = ["OvitalMapCanvas"]
 
@@ -167,6 +172,15 @@ class OvitalMapCanvas(QWidget):
     feature_selected = Signal(str)
     """单击命中的地物 id。点在空白处时发出空串。"""
 
+    annotation_changed = Signal()
+    """标注数据被修改（新增、移动、删除）。页签据此标记未保存。"""
+
+    annotation_selected = Signal(str)
+    """选中的标注 id。取消选中时发出空串。"""
+
+    region_selected = Signal(object)
+    """框选完成，携带世界坐标范围 ``(west, south, east, north)``。"""
+
     def __init__(self, parent: QWidget | None = None, *, basemap: bool = True) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
@@ -202,6 +216,8 @@ class OvitalMapCanvas(QWidget):
         self._cache_size = (0, 0)
         self._cache_selection = ""
         self._cache_labels = True
+        self._annotations: AnnotationController | None = None
+        self.setAcceptDrops(True)
         if basemap:
             self._ensure_tile_layer()
 
@@ -278,6 +294,18 @@ class OvitalMapCanvas(QWidget):
         """当前纠偏规则下的墨卡托坐标。点选测试和外部对齐都走这一条。"""
         return self._projector.project_one(lon, lat)
 
+    def screen_to_world(self, sx: float, sy: float) -> tuple[float, float]:
+        """
+        屏幕像素 → 墨卡托米。
+
+        公开给标注层用：落点时要把光标位置换算成经纬度存进 KML。
+        """
+        return self._screen_to_world(sx, sy)
+
+    def world_to_screen(self, x: float, y: float) -> QPointF:
+        """墨卡托米 → 屏幕像素。公开版本，供标注层定位图标。"""
+        return self._world_to_screen(x, y)
+
     def set_document(self, document: MapDocument) -> None:
         """换成新文档，并在控件有尺寸时缩放到整图范围。"""
         self._document = document
@@ -342,6 +370,92 @@ class OvitalMapCanvas(QWidget):
         self._invalidate_cache()
         self.update()
 
+    # ------------------------------------------------------------- 标注层
+
+    def enable_annotations(
+        self,
+        library: SymbolLibrary,
+        document: AnnotationDocument | None = None,
+    ) -> AnnotationController:
+        """
+        打开标注层。
+
+        标注坐标一律按 WGS84 处理，与地图文件自身的坐标系无关：用户是在
+        **看到正确位置之后**点的图标，那时屏幕上已经是纠偏后的正确位置。
+
+        参数:
+            library: 符号库，用于解析图标。
+            document: 已有的标注。``None`` 表示从空开始。
+
+        返回:
+            :class:`AnnotationController`，页签用它增删与切换模式。
+        """
+        projector = WebMercatorProjector(SourceCrs.WGS84)
+        controller = AnnotationController(
+            self,
+            projector.project_one,
+            lambda x, y: _unproject(projector, x, y),
+            parent=self,
+        )
+        controller.set_library(library)
+        if document is not None:
+            controller.set_document(document)
+        controller.changed.connect(self.annotation_changed.emit)
+        controller.selection_changed.connect(self.annotation_selected.emit)
+        controller.region_selected.connect(self._on_region_selected)
+        self._annotations = controller
+        self._invalidate_cache()
+        self.update()
+        return controller
+
+    @property
+    def annotations(self) -> AnnotationController | None:
+        """标注控制器。没开启标注层时为 ``None``。"""
+        return self._annotations
+
+    def set_annotation_mode(self, mode: InteractionMode) -> None:
+        """切换查看/框选模式。"""
+        if self._annotations is None:
+            return
+        self._annotations.set_mode(mode)
+        self.setCursor(
+            Qt.CursorShape.CrossCursor if mode is InteractionMode.SELECT else Qt.CursorShape.ArrowCursor
+        )
+
+    def _on_region_selected(self, selection) -> None:  # noqa: ANN001
+        """框选完成：把范围发给页签，并自动切回查看模式。"""
+        if not selection.is_valid:
+            return
+        self.region_selected.emit(selection.bounds)
+        if self._annotations is not None:
+            self._annotations.set_mode(InteractionMode.VIEW)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    # 拖放：从符号面板拖进来时落一个图钉。
+
+    def dragEnterEvent(self, event) -> None:  # noqa: ANN001, N802
+        if event.mimeData().hasFormat(SYMBOL_MIME_TYPE):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: ANN001, N802
+        if event.mimeData().hasFormat(SYMBOL_MIME_TYPE):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: ANN001, N802
+        if not event.mimeData().hasFormat(SYMBOL_MIME_TYPE) or self._annotations is None:
+            super().dropEvent(event)
+            return
+        key = bytes(event.mimeData().data(SYMBOL_MIME_TYPE)).decode("utf-8")
+        if key:
+            self._annotations.add_pin(key, screen=event.position())
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
+
     def select_feature(self, feature_id: str) -> None:
         """只高亮，不改变当前视野。"""
         if self._selected_id == feature_id:
@@ -397,8 +511,13 @@ class OvitalMapCanvas(QWidget):
             pixmap = self._still_pixmap()
             if pixmap is not None:
                 painter.drawPixmap(0, 0, pixmap)
+                # 框选矩形不参与位图缓存：它每帧都在变，缓存会让虚线拖不动。
+                if self._annotations is not None:
+                    self._annotations.paint_selection_overlay(painter)
                 return
             self._paint_scene(painter, fast=False, with_labels=self._show_labels)
+            if self._annotations is not None:
+                self._annotations.paint_selection_overlay(painter)
         finally:
             # 必须无条件结束：绘制中途抛异常时，未结束的 painter 会让 Qt
             # 报「active painter」并连带销毁绘图设备，症状比原始错误更难查。
@@ -423,6 +542,10 @@ class OvitalMapCanvas(QWidget):
             self._paint_selected(painter, selected, bucket, bucket_scale, visible, fast=fast)
         if with_labels:
             self._paint_labels(painter, visible)
+        if self._annotations is not None:
+            # 标注画在要素之上，图标不能被线路压住。交互期也用完整精度：
+            # 拖动图标时它必须跟手，缩略画法会让光标和图钉错开。
+            self._annotations.paint(painter, scale_hint=_annotation_scale(self.width(), self.height()))
         if self._basemap and self._tiles is not None:
             self._paint_tile_overlay(painter, keys)
 
@@ -432,7 +555,11 @@ class OvitalMapCanvas(QWidget):
 
         视野不变时重绘（窗口露出、鼠标移过、被其它窗口遮挡后恢复）直接贴图，
         不再重算描边。视野、尺寸或标注开关变化时缓存自动失效。
+
+        框选进行中不使用缓存：选框本身每帧都在变，贴旧图会让虚线卡住不动。
         """
+        if self._annotations is not None and self._annotations.is_selecting:
+            return None
         if self._cache is not None and self._cache_valid():
             return self._cache
         size = self.size()
@@ -464,6 +591,34 @@ class OvitalMapCanvas(QWidget):
         """视野缓存键：中心、比例、旋转和底图开关。瓦片到达时另外丢掉缓存。"""
         return (self._center_x, self._center_y, self._scale, self._camera.rotation, self._basemap)
 
+    def _still_pixmap(self) -> QPixmap | None:
+        """
+        静止画面的位图缓存。
+
+        视野不变时重绘（窗口露出、鼠标移过、被其它窗口遮挡后恢复）直接贴图，
+        不再重算描边。视野、尺寸或标注开关变化时缓存自动失效。
+
+        框选进行中不使用缓存：选框本身每帧都在变，贴旧图会让虚线卡住不动。
+        """
+        if self._annotations is not None and self._annotations.is_selecting:
+            return None
+        if self._cache is not None and self._cache_valid():
+            return self._cache
+        size = self.size()
+        if size.width() <= 0 or size.height() <= 0:
+            return None
+        pixmap = QPixmap(size)
+        pixmap.fill(_BACKGROUND)
+        painter = QPainter(pixmap)
+        self._paint_scene(painter, fast=False, with_labels=self._show_labels)
+        painter.end()
+        self._cache = pixmap
+        self._cache_view = self._view_key()
+        self._cache_size = (size.width(), size.height())
+        self._cache_selection = self._selected_id
+        self._cache_labels = self._show_labels
+        return self._cache
+
     def _invalidate_cache(self) -> None:
         """视野或画质相关状态变了，丢掉位图缓存。"""
         self._cache = None
@@ -493,6 +648,10 @@ class OvitalMapCanvas(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: ANN001, N802
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._annotations is not None and self._annotations.handle_press(event.position()):
+                # 标注层接手了这次按下（点中图钉或处于框选模式），不平移地图。
+                event.accept()
+                return
             self._panning = True
             self._moved = False
             self._press = event.position()
@@ -500,6 +659,9 @@ class OvitalMapCanvas(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: ANN001, N802
+        if self._annotations is not None and self._annotations.handle_move(event.position()):
+            event.accept()
+            return
         if self._panning and self._scale > 0:
             pos = event.position()
             delta = pos - self._press
@@ -514,6 +676,10 @@ class OvitalMapCanvas(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: ANN001, N802
+        if event.button() == Qt.MouseButton.LeftButton and self._annotations is not None:
+            if self._annotations.handle_release(event.position()):
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.LeftButton and self._panning:
             self._panning = False
             self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -899,6 +1065,23 @@ def _merge_point(min_x, min_y, max_x, max_y, x: float, y: float):  # noqa: ANN00
     if min_x is None:
         return x, y, x, y
     return min(min_x, x), min(min_y, y), max(max_x, x), max(max_y, y)
+
+
+def _unproject(projector: WebMercatorProjector, x: float, y: float) -> tuple[float, float]:
+    """墨卡托米 → ``(经度, 纬度)``。标注落点时用。"""
+    lons, lats = mercator_to_lonlat(x, y)
+    return float(lons[0]), float(lats[0])
+
+
+def _annotation_scale(width: int, height: int) -> float:
+    """
+    画布上图标的放大系数。
+
+    与导出图用同一套基准（短边 1200），保证"屏幕上看到的比例 = 导出图的比列"。
+    上限 1.6：画布通常比导出图小，放太大图标会挤成一团。
+    """
+    short_side = min(width, height)
+    return max(1.0, min(short_side / 1200.0, 1.6))
 
 
 def _bounds_visible(bounds: tuple[float, float, float, float] | None, visible: tuple[float, float, float, float]) -> bool:

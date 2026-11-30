@@ -6,8 +6,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QThread, Signal
 from loguru import logger
+from PySide6.QtCore import QObject, QThread, Signal
 
 from fx.services.ovital import OvitalMapError, read_ovital_bytes
 from fx.services.virtual_fs import VirtualFsService
@@ -18,8 +18,12 @@ __all__ = ["OvitalMapLoadWorker"]
 class OvitalMapLoadWorker(QThread):
     """在后台读出节点字节并解析成地图文档。"""
 
-    finished_ok = Signal(object)
-    """成功时携带 :class:`~fx.services.ovital.MapDocument`。"""
+    finished_ok = Signal(object, object)
+    """成功时携带 ``(MapDocument, 原始字节)``。
+
+    原始字节要一起带回来：标注写回 KML 时需要在**原始文件**上追加，
+    而不是在解析后的模型上重建——重建会丢掉奥维的扩展标签和命名空间。
+    """
 
     failed = Signal(str)
     """失败时携带面向用户的中文说明。"""
@@ -48,7 +52,7 @@ class OvitalMapLoadWorker(QThread):
             )
             if self.isInterruptionRequested():
                 return
-            self.finished_ok.emit(document)
+            self.finished_ok.emit(document, data)
         except Exception as exc:  # noqa: BLE001
             if self.isInterruptionRequested():
                 return
