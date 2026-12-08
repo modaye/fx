@@ -65,6 +65,7 @@ class WorkspaceSession:
         self._workspace_id = workspace_id
         self._catalog = new_catalog
         self._registry.save_active_workspace_id(workspace_id)
+        self._registry.mark_opened(workspace_id)
         if previous is not None:
             previous.close()
         return new_catalog

@@ -46,6 +46,7 @@ def _to_summary(row: WorkspaceRow) -> WorkspaceSummaryDTO:
         name=row.name,
         root_path=row.root_path,
         created_at=row.created_at,
+        last_opened_at=row.last_opened_at,
     )
 
 
@@ -74,29 +75,55 @@ class WorkspaceRegistryService:
 
     def __init__(self, app_paths: AppPaths) -> None:
         self._app_paths = app_paths
+        self._schema_ready = False
 
     def ensure_schema(self) -> None:
+        if self._schema_ready:
+            return
         init_registry_db(self._app_paths.app_data_dir)
+        self._schema_ready = True
 
     def list_workspaces(self) -> list[WorkspaceSummaryDTO]:
+        self.ensure_schema()
         with registry_session(self._app_paths.app_data_dir) as session:
             rows = list(session.scalars(select(WorkspaceRow).order_by(WorkspaceRow.created_at)))
             return [_to_summary(r) for r in rows]
 
     def create_workspace(self, display_name: str) -> WorkspaceSummaryDTO:
+        self.ensure_schema()
         wid = str(uuid.uuid4())
         root = self._app_paths.app_data_dir / "workspaces" / wid
         root.mkdir(parents=True, exist_ok=True)
         (root / "data").mkdir(parents=True, exist_ok=True)
         init_catalog_db(root)
+        created_at = _utc_now()
         with registry_session(self._app_paths.app_data_dir) as session:
-            row = WorkspaceRow(id=wid, name=display_name, root_path=str(root.resolve()))
+            row = WorkspaceRow(
+                id=wid,
+                name=display_name,
+                root_path=str(root.resolve()),
+                created_at=created_at,
+                last_opened_at=created_at,
+            )
             session.add(row)
             session.commit()
             session.refresh(row)
             return _to_summary(row)
 
+    def mark_opened(self, workspace_id: str) -> None:
+        """记下这个工作空间刚刚被打开，供切换列表按最近使用排序。"""
+        self.ensure_schema()
+        opened_at = _utc_now()
+        with registry_session(self._app_paths.app_data_dir) as session:
+            row = session.get(WorkspaceRow, workspace_id)
+            if row is None:
+                return
+            row.last_opened_at = opened_at
+            session.add(row)
+            session.commit()
+
     def get(self, workspace_id: str) -> WorkspaceSummaryDTO | None:
+        self.ensure_schema()
         with registry_session(self._app_paths.app_data_dir) as session:
             row = session.get(WorkspaceRow, workspace_id)
             return _to_summary(row) if row is not None else None

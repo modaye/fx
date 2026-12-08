@@ -14,10 +14,8 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QInputDialog,
     QLineEdit,
-    QListWidget,
     QMessageBox,
     QProgressDialog,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -31,6 +29,7 @@ from fx.services.workspace_registry import (
     WorkspaceRegistryService,
 )
 from fx.services.workspace_session import WorkspaceSession
+from fx.ui.dialogs.workspace_switch_dialog import WorkspaceSwitchDialog
 from fx.ui.workers.workspace_archive_worker import (
     WorkspaceExportBackupWorker,
     WorkspaceImportBackupWorker,
@@ -71,23 +70,17 @@ class WorkspaceActions:
 
     def switch_workspace(self) -> None:
         items = self._registry.list_workspaces()
-        dlg = QDialog(self._parent)
-        dlg.setWindowTitle("切换工作空间")
-        lay = QVBoxLayout(dlg)
-        lw = QListWidget(dlg)
-        for item in items:
-            lw.addItem(f"{item.name}  ({item.id})")
-        lay.addWidget(lw)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        lay.addWidget(buttons)
-        buttons.accepted.connect(dlg.accept)
-        buttons.rejected.connect(dlg.reject)
+        dlg = WorkspaceSwitchDialog(
+            items,
+            current_id=self._session.workspace_id,
+            parent=self._parent,
+        )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        row = lw.currentRow()
-        if row < 0 or row >= len(items):
+        chosen = dlg.selected_workspace_id()
+        if chosen is None:
             return
-        self._open_workspace(items[row].id)
+        self._open_workspace(chosen)
 
     def delete_current_workspace(self) -> None:
         workspace_id = self._session.workspace_id

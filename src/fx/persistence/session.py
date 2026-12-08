@@ -67,11 +67,29 @@ def catalog_session(workspace_root: Path) -> Generator[Session, None, None]:
 
 
 def init_registry_db(app_data_dir: Path) -> None:
-    """创建全局注册表结构。"""
+    """创建全局注册表结构，并给已有库补上最近打开时间列。"""
     from fx.persistence.tables import WorkspaceRow
 
     eng = registry_engine(app_data_dir)
     SQLModel.metadata.create_all(eng, tables=[WorkspaceRow.__table__])
+    _ensure_workspace_last_opened_column(eng)
+
+
+def _ensure_workspace_last_opened_column(engine: Engine) -> None:
+    """老注册库的 ``workspace`` 表没有 ``last_opened_at`` 时补上一列。
+
+    ``create_all`` 不会改已经存在的表。切换列表要按最近打开排序，缺列时查询会失败。
+    """
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    if not inspector.has_table("workspace"):
+        return
+    names = {column["name"] for column in inspector.get_columns("workspace")}
+    if "last_opened_at" in names:
+        return
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE workspace ADD COLUMN last_opened_at DATETIME"))
 
 
 def init_catalog_db(workspace_root: Path, *, root_folder_name: str = "根目录") -> str:

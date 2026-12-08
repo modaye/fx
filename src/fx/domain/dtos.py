@@ -42,6 +42,8 @@ class WorkspaceSummaryDTO:
     name: str
     root_path: str
     created_at: datetime
+    last_opened_at: datetime | None = None
+    """最近一次打开时间。旧注册表没有这一列时为 ``None``，排序回落到创建时间。"""
 
 
 __all__ = ["NodeDTO", "WorkspaceSummaryDTO"]

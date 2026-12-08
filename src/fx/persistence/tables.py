@@ -28,6 +28,8 @@ class WorkspaceRow(SQLModel, table=True):
     name: str = Field(index=True, max_length=256)
     root_path: str = Field(unique=True, sa_column_kwargs={"nullable": False})
     created_at: datetime = Field(default_factory=_utc_now)
+    last_opened_at: datetime | None = Field(default=None)
+    """最近一次被打开的时间。切换列表按它倒序；空值表示尚未记录。"""
 
 
 class VfsNodeRow(SQLModel, table=True):
