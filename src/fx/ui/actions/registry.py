@@ -13,6 +13,7 @@ from fx.ui.document_actions.folder_export import FolderExportProvider
 from fx.ui.document_actions.merge import MergeDocxProvider, MergePdfProvider
 from fx.ui.document_actions.multi_file_convert import MultiFileLocalActionsProvider
 from fx.ui.document_actions.ovital_dxf import ExportOvitalDxfProvider
+from fx.ui.document_actions.ovital_map_image import ExportMapImageProvider
 from fx.ui.document_actions.pdf_export import (
     ExportDocxDoubleLayerPdfProvider,
     ExportDocxPdfProvider,
@@ -33,6 +34,7 @@ def build_default_action_registry() -> ActionRegistry:
     reg.register(ExportDocxDoubleLayerPdfProvider())
     reg.register(ExportDocxPdfProvider())
     reg.register(ExportOvitalDxfProvider())
+    reg.register(ExportMapImageProvider())
     reg.register(MergeDocxProvider())
     reg.register(MergePdfProvider())
     reg.register(MultiFileLocalActionsProvider())

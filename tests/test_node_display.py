@@ -46,6 +46,13 @@ def test_type_label_covers_known_and_unknown_extensions() -> None:
     assert type_label(_node("README")) == "文件"
 
 
+def test_type_label_marks_cad_drawings() -> None:
+    """CAD 图纸要和普通未知扩展名区分开，大小写不敏感。"""
+    assert type_label(_node("施工图.dwg")) == "CAD 图纸"
+    assert type_label(_node("施工图.DXF")) == "CAD 图纸"
+    assert type_label(_node("线路导出.dxf")) == "CAD 图纸"
+
+
 def test_format_local_datetime_treats_naive_input_as_utc() -> None:
     aware = datetime(2026, 5, 1, 12, 30, tzinfo=timezone.utc)
     naive = datetime(2026, 5, 1, 12, 30)

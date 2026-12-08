@@ -35,6 +35,8 @@ def type_label(node: NodeDTO) -> str:
         ".ovobj": "奥维对象",
         ".docx": "Word 文档",
         ".xlsx": "Excel",
+        ".dwg": "CAD 图纸",
+        ".dxf": "CAD 图纸",
         ".txt": "文本",
         ".md": "Markdown",
         ".py": "Python",

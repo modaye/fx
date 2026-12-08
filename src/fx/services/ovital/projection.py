@@ -30,6 +30,8 @@ __all__ = [
     "corridor_rotation",
     "covering_tiles",
     "describe_crs",
+    "gcj02_mercator_to_wgs84_mercator",
+    "mercator_to_lonlat",
     "parse_source_crs",
     "tile_mercator_bounds",
     "zoom_for_scale",
@@ -180,6 +182,58 @@ def tile_mercator_bounds(tx: int, ty: int, zoom: int) -> tuple[float, float, flo
     """瓦片的 Web 墨卡托范围 ``(west, south, east, north)``，单位米。"""
     box = mercantile.xy_bounds(tx, ty, zoom)
     return box.left, box.bottom, box.right, box.top
+
+
+def mercator_to_lonlat(xs, ys) -> tuple[np.ndarray, np.ndarray]:  # noqa: ANN001
+    """
+    Web 墨卡托米 → ``(经度, 纬度)``。
+
+    与 :meth:`WebMercatorProjector._inverse_mercator` 共用同一个 transformer，
+    不另写反算公式。
+
+    参数:
+        xs: 墨卡托 x 坐标，标量或数组。
+        ys: 墨卡托 y 坐标，同上。
+
+    返回:
+        两个一维 ``float64`` 数组。传入标量时长度为 1，调用方不必区分标量与序列。
+    """
+    transformer = WebMercatorProjector._inverse_mercator()
+    lons, lats = transformer.transform(xs, ys)
+    return (
+        np.atleast_1d(np.asarray(lons, dtype=np.float64)),
+        np.atleast_1d(np.asarray(lats, dtype=np.float64)),
+    )
+
+
+def gcj02_mercator_to_wgs84_mercator(xs, ys) -> tuple[np.ndarray, np.ndarray]:  # noqa: ANN001
+    """
+    把「GCJ-02 网格下的 Web 墨卡托米」纠正到「WGS84 墨卡托米」。
+
+    高德、腾讯、天地图等国内瓦片的编号是在火星坐标（GCJ-02）网格上算的，
+    而线路按 WGS84 投影。两者在四川一带差三四百米，z16 上有两百多像素，
+    不纠偏线路会跑到河对岸。
+
+    做法是三步，每一步都用现成的库，不自己写偏移公式：
+
+    1. 墨卡托米 → 经纬度（此时数值其实是 GCJ-02 经纬度）；
+    2. 用 ``xyconvert.gcj2wgs`` 纠偏到 WGS84；
+    3. 再用 ``pyproj`` 投回墨卡托米。
+
+    参数:
+        xs: GCJ-02 网格下的墨卡托 x，标量或数组。
+        ys: 同上，墨卡托 y。
+
+    返回:
+        纠正后的 WGS84 墨卡托 ``(x, y)``，两个 ``float64`` 数组。
+    """
+    lon, lat = mercator_to_lonlat(xs, ys)
+    converted = xyconvert.gcj2wgs(np.column_stack((lon.ravel(), lat.ravel())))
+    wgs_lon = np.asarray(converted[:, 0], dtype=np.float64).reshape(lon.shape)
+    wgs_lat = np.asarray(converted[:, 1], dtype=np.float64).reshape(lat.shape)
+    transformer = WebMercatorProjector._mercator()
+    out_x, out_y = transformer.transform(wgs_lon, wgs_lat)
+    return np.asarray(out_x, dtype=np.float64), np.asarray(out_y, dtype=np.float64)
 
 
 def covering_tiles(
