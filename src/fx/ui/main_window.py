@@ -789,6 +789,40 @@ class MainWindow(QMainWindow):
         return False
 
 
+def _explain_ocr_startup_failure() -> None:
+    """
+    OCR 引擎起不来时，把最可能的原因写进日志。
+
+    实测现场：``oar-ocr-json.exe`` 静态依赖 ``DirectML.dll``，
+    而该文件是 0 字节（下载中断或被杀软清空），子进程一启动就以
+    0xC0000135（缺 DLL）退出，终端只剩引擎自己 print 的一行关闭提示。
+    这里主动检查一次，省去下次翻目录找原因。
+    """
+    try:
+        from layer.paths import resolve_oarocr_exe
+
+        exe = resolve_oarocr_exe()
+    except Exception:  # noqa: BLE001
+        return
+    if exe is None:
+        return
+    dll = exe.parent / "DirectML.dll"
+    if not dll.exists():
+        logger.warning(
+            "OCR 引擎缺少 DirectML.dll：{}。证书扫描与证书信息提取会不可用，"
+            "其它功能不受影响。",
+            dll,
+        )
+        return
+    size = dll.stat().st_size
+    if size == 0:
+        logger.warning(
+            "DirectML.dll 是 0 字节（损坏）：{}。OCR 子进程会以缺 DLL 退出，"
+            "证书扫描与证书信息提取不可用，其它功能不受影响。请重新获取该 DLL。",
+            dll,
+        )
+
+
 def bootstrap_or_open_workspace(app_paths: AppPaths) -> str:
     """确保注册表存在并返回应打开的工作空间 id。"""
     return WorkspaceRegistryService(app_paths).ensure_active_workspace(DEFAULT_WORKSPACE_DISPLAY_NAME)
@@ -846,6 +880,7 @@ def launch() -> None:
                 # 预热失败不影响使用：第一次扫描时会再试。
                 # 但要留下原因，否则终端只剩引擎子进程的噪音，排查无从下手。
                 logger.warning("OCR 预热失败（不影响扫描，首次使用会重试）: {}", exc)
+                _explain_ocr_startup_failure()
 
         threading.Thread(target=_run, name="ocr-warmup", daemon=True).start()
 
