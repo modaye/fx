@@ -29,7 +29,10 @@ class ShareLayout:
         "fx-license",
         "fx-certscan",
         "fx-docxtpl",
+        "thirdparty",
     )
+    """要带走的目录。``thirdparty`` 是 pyproject 里 path 依赖的预编译 wheel，
+    缺了它 ``uv sync`` 会直接失败。"""
     resource_dirs: tuple[str, ...] = (
         "runtime/oar-ocr-json",
         "poppler-24.02.0",
