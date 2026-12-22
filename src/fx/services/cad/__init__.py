@@ -9,8 +9,11 @@ from fx.services.cad.service import (
     CadAvailability,
     CadDocumentLoader,
     canvas_available,
+    create_cad_canvas,
     diagnose,
+    harden_canvas_chrome,
     is_available,
+    release_cad_canvas,
 )
 
 __all__ = [
@@ -20,6 +23,9 @@ __all__ = [
     "CadAvailability",
     "CadDocumentLoader",
     "canvas_available",
+    "create_cad_canvas",
     "diagnose",
+    "harden_canvas_chrome",
     "is_available",
+    "release_cad_canvas",
 ]

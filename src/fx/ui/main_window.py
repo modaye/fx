@@ -361,10 +361,28 @@ class MainWindow(QMainWindow):
             return summary.name.strip()
         return "工作空间"
 
+    def _workspace_switch_blocked(self) -> bool:
+        """导入、证件任务或备份还在写当前库时，不能切库或删库。"""
+        if self._imports.is_running():
+            QMessageBox.information(self, "请稍候", "本地文件导入尚未结束，请等待完成或取消后再切换工作空间。")
+            return True
+        if self._cert_scan.is_running() or self._cert_info_extract.is_running():
+            QMessageBox.information(self, "请稍候", "证件扫描或信息提取尚未结束，请等待完成后再切换工作空间。")
+            return True
+        if self._workspace_actions.is_archive_busy():
+            QMessageBox.information(self, "请稍候", "工作空间备份尚未结束，请等待完成后再切换。")
+            return True
+        return False
+
     def _open_workspace(self, workspace_id: str) -> None:
+        if self._workspace.workspace_id == workspace_id and self._workspace.catalog is not None:
+            return
+        if self._workspace_switch_blocked():
+            return
+        if not self._docs.reset():
+            return
         catalog = self._workspace.open(workspace_id)
         self._tree_area.bind_workspace(catalog.vfs())
-        self._docs.reset()
         self._bind_task_history(catalog)
         display = self._workspace_display_name()
         self.apply_main_window_title(workspace_display=display)
@@ -416,10 +434,16 @@ class MainWindow(QMainWindow):
 
     def on_tree_import_finished(self, parent_id: str, result: NodeDTO | None) -> None:
         """导入本地文件/目录完成后更新树（单个文件因「跳过」策略未写入时 ``result`` 为 ``None``）。"""
+        catalog = self._workspace.catalog
+        if catalog is not None:
+            catalog.session.expire_all()
         self._tree_area.on_import_finished(parent_id, result)
 
     def apply_batch_created_nodes(self, node_ids: list[str]) -> None:
         """批量生成的新文件按各自父节点增量插入树，避免整树重建。"""
+        catalog = self._workspace.catalog
+        if catalog is not None:
+            catalog.session.expire_all()
         self._tree_area.apply_batch_created_nodes(node_ids)
 
     def resync_tree_folders_for_ids(self, folder_ids: Iterable[str]) -> None:
@@ -667,7 +691,7 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-            if not self._imports.stop_for_shutdown(cooperative_ms=500, terminate_wait_ms=15_000):
+            if not self._imports.stop_for_shutdown(cooperative_ms=8000, terminate_wait_ms=15_000):
                 QMessageBox.warning(
                     self,
                     "无法退出",
@@ -681,13 +705,57 @@ class MainWindow(QMainWindow):
         if not self._confirm_external_copies_closed():
             event.ignore()
             return
+        if not self._confirm_background_tasks_for_close():
+            event.ignore()
+            return
+        if not self._docs.close_all_tabs():
+            event.ignore()
+            return
         s = QSettings()
         s.setValue("main_window/geometry", self.saveGeometry())
         s.setValue("main_window/splitter_state", self._splitter.saveState())
-        self._docs.close_all_tabs()
         self._workspace.close()
         self._external_edits.shutdown()
         super().closeEvent(event)
+
+    def _confirm_background_tasks_for_close(self) -> bool:
+        """关窗前收掉证件扫描、信息提取和转 PDF 线程，避免拆掉仍在跑的 QThread。"""
+        running = []
+        if self._cert_scan.is_running():
+            running.append("检查证件有效期")
+        if self._cert_info_extract.is_running():
+            running.append("提取证件信息")
+        for slot_name, label in (("docx2pdf", "转换为 PDF"), ("layer-pdf", "双层 PDF")):
+            slot = self.background_tasks.slot(slot_name)
+            if slot is not None and slot.is_running():
+                running.append(label)
+        if not running:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "确认退出",
+            "以下任务仍在进行：\n"
+            + "\n".join(f"　· {name}" for name in running)
+            + "\n\n选择「是」将取消这些任务并退出。\n选择「否」返回继续等待。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        stopped = True
+        if self._cert_scan.is_running() and not self._cert_scan.stop_for_shutdown():
+            stopped = False
+        if self._cert_info_extract.is_running() and not self._cert_info_extract.stop_for_shutdown():
+            stopped = False
+        for slot_name in ("docx2pdf", "layer-pdf"):
+            slot = self.background_tasks.slot(slot_name)
+            if slot is not None and slot.is_running():
+                slot.cancel(slot_name)
+                if slot.is_running():
+                    stopped = False
+        if not stopped:
+            QMessageBox.warning(self, "无法退出", "后台任务尚未结束，请稍后再关闭窗口。")
+        return stopped
 
     def _confirm_external_copies_closed(self) -> bool:
         """

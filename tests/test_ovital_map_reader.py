@@ -140,6 +140,65 @@ def test_ovkml_skips_placemarks_hidden_by_ovital() -> None:
     assert document.features[0].parts[0].kind is GeometryKind.LINE
 
 
+_OVKML_WITH_ANNOTATIONS = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+  <name>带标注</name>
+  <Placemark>
+    <name>导线</name>
+    <LineString><coordinates>105.9,31.84,0 105.91,31.85,0</coordinates></LineString>
+  </Placemark>
+  <Folder>
+    <name>施工标注</name>
+    <ExtendedData>
+      <Data name="fx:annotationFolder"><value>1</value></Data>
+    </ExtendedData>
+    <Placemark>
+      <name>项目部</name>
+      <ExtendedData><Data name="fx:kind"><value>pin</value></Data></ExtendedData>
+      <Point><coordinates>105.905,31.845,0</coordinates></Point>
+    </Placemark>
+    <Placemark>
+      <name>围栏</name>
+      <ExtendedData><Data name="fx:kind"><value>line</value></Data></ExtendedData>
+      <LineString><coordinates>105.90,31.84,0 105.91,31.84,0 105.91,31.85,0</coordinates></LineString>
+    </Placemark>
+  </Folder>
+</Document>
+</kml>
+"""
+
+
+def test_ovkml_skips_construction_annotation_folder() -> None:
+    """施工标注由标注层读取，不能再进项目对象，否则同一条线会画两遍。"""
+    document = read_ovital_bytes(_OVKML_WITH_ANNOTATIONS.encode(), filename="标注.ovkml")
+
+    assert [feature.name for feature in document.features] == ["导线"]
+
+
+def test_ovkml_annotation_only_file_is_readable() -> None:
+    """只有施工标注的文件仍能打开，对象列表为空，标注层再读图钉和折线。"""
+    data = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+  <Folder>
+    <name>施工标注</name>
+    <ExtendedData>
+      <Data name="fx:annotationFolder"><value>1</value></Data>
+    </ExtendedData>
+    <Placemark>
+      <name>项目部</name>
+      <ExtendedData><Data name="fx:kind"><value>pin</value></Data></ExtendedData>
+      <Point><coordinates>105.9,31.84,0</coordinates></Point>
+    </Placemark>
+  </Folder>
+</Document>
+</kml>
+"""
+    document = read_ovital_bytes(data.encode(), filename="只有标注.kml")
+    assert document.features == ()
+
+
 def test_ovkml_reads_line_style() -> None:
     """KML 颜色是 aabbggrr：7cff0000 是半透明蓝色（bb=ff），宽 3。"""
     document = read_ovital_bytes(_OVKML_WITH_HIDDEN_POINT.encode(), filename="样式.ovkml")
@@ -194,6 +253,20 @@ def test_real_ovkml_preview_sample() -> None:
     assert len(document.features) == 764
     assert document.point_count == 2639
     assert "CGCS2000" in document.coordinate_note
+    from fx.services.map_export.sheet_edit import feature_style_key
+    from fx.services.ovital.model import GeometryKind
+
+    routes = [
+        feature
+        for feature in document.features
+        if any(part.kind is GeometryKind.LINE for part in feature.parts)
+    ]
+    assert routes
+    assert all(feature_style_key(feature.folder, feature.name) == "route" for feature in routes)
+    assert feature_style_key("广元II500千伏输变电工程-初设 / 标注-塔号", "NR110") == "route"
+    assert feature_style_key("广元II500千伏输变电工程-初设 / 塔基", "塔基_110") == "route"
+    assert feature_style_key("线路", "110kV干线") == "kv"
+    assert all(feature_style_key(feature.folder, feature.name) == "route" for feature in document.features)
 
 
 def test_real_ovobj_preview_sample() -> None:

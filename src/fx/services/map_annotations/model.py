@@ -32,6 +32,8 @@ from enum import Enum
 __all__ = [
     "AnchorCorner",
     "AnnotationDocument",
+    "LineAnnotation",
+    "NorthArrowSpec",
     "PinAnnotation",
     "SymbolDefinition",
     "TextBoxAnnotation",
@@ -167,6 +169,63 @@ class PinAnnotation:
 
 
 @dataclass(frozen=True, slots=True)
+class NorthArrowSpec:
+    """
+    图幅上的指北针。
+
+    位置用相对图宽/图高的归一化坐标（箭头中心），换导出尺寸时仍贴在同一相对位置。
+    朝向由渲染时的地图旋转角决定：箭头始终指向真北，与「走廊放平」等旋转对齐。
+    """
+
+    x: float = 0.92
+    """箭头中心的水平比例：0 左、1 右。"""
+
+    y: float = 0.08
+    """箭头中心的垂直比例：0 上、1 下。"""
+
+    size_px: int = 56
+    """箭头外接圆直径（像素）。"""
+
+    visible: bool = True
+    """是否绘制。关掉后仍保留位置，便于再次打开。"""
+
+    def moved_to(self, x: float, y: float) -> NorthArrowSpec:
+        """拖放到新位置后的副本，坐标夹在 [0, 1]。"""
+        return replace(self, x=max(0.0, min(1.0, x)), y=max(0.0, min(1.0, y)))
+
+
+@dataclass(frozen=True, slots=True)
+class LineAnnotation:
+    """图上画的折线（两点即直线），顶点为 WGS84 经纬度。"""
+
+    id: str
+    """标注唯一 id。"""
+
+    vertices: tuple[tuple[float, float], ...]
+    """``(经度, 纬度)`` 顶点序列，至少两点。"""
+
+    label: str = ""
+    """可选名称；空串时导出可用量距文字。"""
+
+    color: str = "#C62828"
+    """线色。"""
+
+    width_px: float = 2.0
+    """线宽（像素）。"""
+
+    show_length: bool = True
+    """是否在中点旁显示大地线长度。"""
+
+    curve: bool = False
+    """是否按曲线补画。顶点已经是平滑后的点列，绘制仍按折线连。"""
+
+    @property
+    def is_valid(self) -> bool:
+        """至少两个不同顶点才可画。"""
+        return len(self.vertices) >= 2
+
+
+@dataclass(frozen=True, slots=True)
 class TextBoxAnnotation:
     """
     一个钉在图幅上的文本框。
@@ -231,6 +290,12 @@ class AnnotationDocument:
     texts: list[TextBoxAnnotation] = field(default_factory=list)
     """钉在图幅上的文本框。"""
 
+    lines: list[LineAnnotation] = field(default_factory=list)
+    """图上折线 / 直线。"""
+
+    north_arrow: NorthArrowSpec | None = None
+    """指北针。``None`` 表示未放置；导出与预览均不画。"""
+
     legend_corner: AnchorCorner = AnchorCorner.BOTTOM_RIGHT
     """图例表格吸附位置。参考图里在右下角。"""
 
@@ -254,6 +319,13 @@ class AnnotationDocument:
                 return box
         return None
 
+    def find_line(self, annotation_id: str) -> LineAnnotation | None:
+        """按 id 查折线。"""
+        for line in self.lines:
+            if line.id == annotation_id:
+                return line
+        return None
+
     def replace_pin(self, pin: PinAnnotation) -> None:
         """用新值替换同 id 的图钉。id 不存在时追加。"""
         for index, existing in enumerate(self.pins):
@@ -270,17 +342,26 @@ class AnnotationDocument:
                 return
         self.texts.append(box)
 
+    def replace_line(self, line: LineAnnotation) -> None:
+        """用新值替换同 id 的折线。id 不存在时追加。"""
+        for index, existing in enumerate(self.lines):
+            if existing.id == line.id:
+                self.lines[index] = line
+                return
+        self.lines.append(line)
+
     def remove(self, annotation_id: str) -> bool:
-        """删除一个标注（图钉或文本框）。删掉了返回 ``True``。"""
-        before = len(self.pins) + len(self.texts)
+        """删除一个标注（图钉、文本框或折线）。删掉了返回 ``True``。"""
+        before = len(self.pins) + len(self.texts) + len(self.lines)
         self.pins = [pin for pin in self.pins if pin.id != annotation_id]
         self.texts = [box for box in self.texts if box.id != annotation_id]
-        return len(self.pins) + len(self.texts) != before
+        self.lines = [line for line in self.lines if line.id != annotation_id]
+        return len(self.pins) + len(self.texts) + len(self.lines) != before
 
     @property
     def is_empty(self) -> bool:
-        """一个标注都没有。导出时可以据此跳过整个标注层。"""
-        return not self.pins and not self.texts
+        """一个标注都没有（不含指北针）。导出时可以据此跳过要素标注层。"""
+        return not self.pins and not self.texts and not self.lines
 
     @property
     def pin_count(self) -> int:

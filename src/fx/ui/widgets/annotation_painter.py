@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -33,9 +34,12 @@ from PySide6.QtGui import (
     QPixmap,
 )
 
+from fx.services.map_annotations.geodesy import format_distance_m, path_length_m
 from fx.services.map_annotations.model import (
     AnchorCorner,
     AnnotationDocument,
+    LineAnnotation,
+    NorthArrowSpec,
     PinAnnotation,
     SymbolDefinition,
     TextBoxAnnotation,
@@ -43,9 +47,16 @@ from fx.services.map_annotations.model import (
 
 __all__ = [
     "draw_legend_table",
+    "draw_north_arrow",
+    "north_arrow_padding",
+    "legend_north_arrow_layout",
     "draw_pin",
     "draw_text_box",
     "icon_geometry",
+    "north_arrow_center",
+    "length_label_rect",
+    "paint_lines",
+    "paint_north_arrow",
     "paint_pins",
     "paint_text_boxes",
     "symbol_pixmap",
@@ -236,7 +247,7 @@ def _paint_symbol(painter: QPainter, symbol: SymbolDefinition, anchor: QPointF, 
     中心锚定更符合那种摆法，也避免缩放时图标看起来"跳一下"。
     """
     rect = QRectF(anchor.x() - size / 2, anchor.y() - size / 2, size, size)
-    if symbol.is_custom and symbol.image_path:
+    if symbol.image_path:
         pixmap = symbol_pixmap(symbol, int(size))
         if not pixmap.isNull():
             painter.drawPixmap(
@@ -359,6 +370,7 @@ def paint_pins(
     *,
     scale_hint: float = 1.0,
     selected_id: str = "",
+    name_visibility=None,  # noqa: ANN001
 ) -> int:
     """
     画一批图钉。
@@ -372,6 +384,7 @@ def paint_pins(
             导出传图幅映射——这是两处唯一不同的地方。
         scale_hint: 输出尺寸相对基准的比例。
         selected_id: 选中的图钉 id。
+        name_visibility: 共用的名称显隐。没传时只看图钉自己的 ``show_label``。
 
     返回:
         实际画出的数量。
@@ -382,9 +395,14 @@ def paint_pins(
         anchor = project(pin.lon, pin.lat)
         if anchor is None:
             continue
+        shown = pin
+        if name_visibility is not None and not name_visibility.pin_name_visible(
+            pin.id, show_label=pin.show_label
+        ):
+            shown = replace(pin, show_label=False)
         draw_pin(
             painter,
-            pin,
+            shown,
             symbols(pin.symbol_key),
             anchor,
             scale_hint=scale_hint,
@@ -619,3 +637,218 @@ def draw_legend_table(
         cursor_y += row_height
     painter.restore()
     return rect
+
+
+# --------------------------------------------------------------- 指北针 / 折线
+
+
+def north_arrow_center(spec: NorthArrowSpec, frame: QRectF) -> QPointF:
+    """指北针中心在图幅坐标系中的位置。"""
+    return QPointF(
+        frame.left() + spec.x * frame.width(),
+        frame.top() + spec.y * frame.height(),
+    )
+
+
+def north_arrow_padding(size_px: float) -> float:
+    """圆外留给 ``N`` 的边距。旋转后字会转到任意一侧，四周都要留出这一圈。"""
+    font_px = max(9, int(size_px * 0.28))
+    return size_px * 0.08 + font_px
+
+
+def legend_north_arrow_layout(rect: QRectF) -> tuple[QPointF, float]:
+    """
+    图例格子里指北针的圆心和直径。
+
+    圆外还要放下 ``N``。格子装不下时先缩小圆，再把「``N`` + 圆」整组放进格子中央。
+    """
+    side = min(rect.width(), rect.height())
+    size = max(12.0, side * 0.78)
+    for _ in range(16):
+        if size + north_arrow_padding(size) + 1.0 <= side:
+            break
+        size *= 0.9
+    size = max(10.0, min(size, side))
+    reserve = north_arrow_padding(size)
+    group = size + reserve
+    top = rect.top() + max(0.0, (rect.height() - group) / 2)
+    center = QPointF(rect.center().x(), top + reserve + size / 2)
+    return center, size
+
+
+def draw_north_arrow(
+    painter: QPainter,
+    center: QPointF,
+    *,
+    size_px: float,
+    map_rotation_rad: float = 0.0,
+    label_outside: bool = True,
+) -> None:
+    """
+    画一枚经典指北针：白底圆 + 红/白双色箭头，尖端指向图上的真北。
+
+    ``map_rotation_rad`` 是地图绕视口中心的逆时针旋转角（与 ``MapCamera.rotation`` 同号）。
+    箭头本地坐标系「上」为北，因此再旋转 ``-map_rotation``，走廊放平后仍指真北。
+    ``N`` 默认画在圆外、贴着北端，避免压住箭头。``label_outside=False`` 时把字收进圆内，给极小的图标用。
+    """
+    if size_px <= 4:
+        return
+    painter.save()
+    painter.translate(center)
+    painter.rotate(-math.degrees(map_rotation_rad))
+
+    radius = size_px / 2
+    painter.setPen(QPen(QColor(60, 60, 60), max(1.0, size_px * 0.04)))
+    painter.setBrush(QColor(255, 255, 255, 230))
+    painter.drawEllipse(QPointF(0, 0), radius, radius)
+
+    tip_scale = 0.78 if label_outside else 0.34
+    tip = QPointF(0, -radius * tip_scale)
+    mid_left = QPointF(-radius * 0.28, radius * 0.08)
+    mid_right = QPointF(radius * 0.28, radius * 0.08)
+    tail = QPointF(0, radius * (0.72 if label_outside else 0.42))
+
+    north = QPainterPath()
+    north.moveTo(tip)
+    north.lineTo(mid_right)
+    north.lineTo(QPointF(0, 0))
+    north.closeSubpath()
+    painter.setBrush(QColor("#C62828"))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawPath(north)
+
+    south = QPainterPath()
+    south.moveTo(tail)
+    south.lineTo(mid_left)
+    south.lineTo(QPointF(0, 0))
+    south.closeSubpath()
+    painter.setBrush(QColor("#ECEFF1"))
+    painter.drawPath(south)
+
+    font = QFont(painter.font())
+    font.setBold(True)
+    font.setPixelSize(max(8, int(size_px * (0.28 if label_outside else 0.20))))
+    painter.setFont(font)
+    painter.setPen(QColor("#212121"))
+    metrics = QFontMetrics(font)
+    text_w = metrics.horizontalAdvance("N")
+    if label_outside:
+        baseline = -radius - size_px * 0.06 - metrics.descent()
+    else:
+        # 字的下沿停在缩短后的针尖上方，圆内也不再压住箭头。
+        baseline = -radius * tip_scale - metrics.descent() - size_px * 0.02
+    painter.drawText(QPointF(-text_w / 2, baseline), "N")
+    painter.restore()
+
+
+def paint_north_arrow(
+    painter: QPainter,
+    spec: NorthArrowSpec | None,
+    frame: QRectF,
+    *,
+    map_rotation_rad: float = 0.0,
+    scale_hint: float = 1.0,
+) -> QRectF | None:
+    """按规格画指北针；不可见或 ``None`` 时跳过。返回占用矩形。"""
+    if spec is None or not spec.visible:
+        return None
+    size = max(24.0, spec.size_px * scale_hint)
+    center = north_arrow_center(spec, frame)
+    draw_north_arrow(painter, center, size_px=size, map_rotation_rad=map_rotation_rad)
+    return QRectF(center.x() - size / 2, center.y() - size / 2, size, size)
+
+
+def paint_lines(
+    painter: QPainter,
+    lines: list[LineAnnotation] | tuple[LineAnnotation, ...],
+    project: Callable[[float, float], QPointF | None],
+    *,
+    scale_hint: float = 1.0,
+    draft_vertices: list[tuple[float, float]] | None = None,
+    draft_cursor: QPointF | None = None,
+    draft_curve: bool = False,
+    show_lengths: bool = True,
+) -> None:
+    """
+    画已落库的折线，以及正在绘制的草稿段。
+
+    ``project`` 把经纬度映到当前绘制平面（屏幕或图幅像素）。
+    ``draft_curve`` 为真时，草稿先收成曲线再画，控制点仍标出来。
+    ``show_lengths`` 为假时不写里程，线本身还在。
+    """
+    painter.save()
+    for line in lines:
+        if not line.is_valid:
+            continue
+        points = [project(lon, lat) for lon, lat in line.vertices]
+        pts = [p for p in points if p is not None]
+        if len(pts) < 2:
+            continue
+        pen = QPen(QColor(line.color), max(1.0, line.width_px * scale_hint))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        for index in range(1, len(pts)):
+            painter.drawLine(pts[index - 1], pts[index])
+        if show_lengths and line.show_length:
+            meters = path_length_m(line.vertices)
+            mid = pts[len(pts) // 2]
+            _paint_length_label(painter, mid, format_distance_m(meters), scale_hint, painter.font())
+
+    if draft_vertices:
+        control_pts = [project(lon, lat) for lon, lat in draft_vertices]
+        control_pts = [p for p in control_pts if p is not None]
+        draft_lonlat = list(draft_vertices)
+        draft_pts = list(control_pts)
+        if draft_curve and len(draft_lonlat) >= 2:
+            from fx.services.map_annotations.curves import smooth_curve
+
+            smoothed = smooth_curve(draft_lonlat)
+            draft_pts = [project(lon, lat) for lon, lat in smoothed]
+            draft_pts = [p for p in draft_pts if p is not None]
+        if draft_cursor is not None:
+            draft_pts = [*draft_pts, draft_cursor]
+        if len(draft_pts) >= 2:
+            pen = QPen(QColor("#1565C0"), 1.8 * scale_hint, Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            for index in range(1, len(draft_pts)):
+                painter.drawLine(draft_pts[index - 1], draft_pts[index])
+        for point in control_pts:
+            painter.setBrush(QColor("#1565C0"))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(point, 3.5 * scale_hint, 3.5 * scale_hint)
+    painter.restore()
+
+
+def length_label_rect(
+    anchor: QPointF,
+    text: str,
+    scale_hint: float,
+    base_font: QFont | None = None,
+) -> QRectF:
+    """长度文字占用的矩形。点选和关闭都按这块区域判断。"""
+    font = QFont(base_font) if base_font is not None else QFont()
+    font.setPixelSize(max(9, int(11 * scale_hint)))
+    metrics = QFontMetrics(font)
+    width = metrics.horizontalAdvance(text) + 8
+    height = metrics.height() + 4
+    return QRectF(anchor.x() - width / 2, anchor.y() - height - 6, width, height)
+
+
+def _paint_length_label(
+    painter: QPainter,
+    anchor: QPointF,
+    text: str,
+    scale_hint: float,
+    base_font: QFont,
+) -> None:
+    """在折线旁画带白底的距离文字。"""
+    font = QFont(base_font)
+    font.setPixelSize(max(9, int(11 * scale_hint)))
+    painter.setFont(font)
+    rect = length_label_rect(anchor, text, scale_hint, base_font)
+    painter.setPen(QPen(_BORDER, 1.0))
+    painter.setBrush(QColor(255, 255, 255, 230))
+    painter.drawRoundedRect(rect, 3, 3)
+    painter.setPen(_LABEL_TEXT)
+    painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), text)

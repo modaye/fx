@@ -1,71 +1,74 @@
 """奥维地图预览页签。
 
 数据流对齐 DWG 预览：后台解析，主线程装入画布，关闭页签时停掉线程。
-这一步只预览，不改文件。平移、缩放和点选都在画布里完成。
+KML 标注写回原文件；``.ovobj`` 标注写到旁路 KML，原文件保持不动。
+平移、缩放和点选都在画布里完成。
 """
 
 from __future__ import annotations
 
-import warnings
-from dataclasses import replace
 from pathlib import Path
 
 from loguru import logger
-from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QBrush, QIcon
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
-    QFileDialog,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QSplitter,
     QStackedWidget,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from fx.domain.windows_filename import sanitize_windows_filename
+from fx.domain.scene_rules import FEATURE_OVITAL_MAP_TOOLS
 from fx.services.map_annotations import (
     AnnotationDocument,
     merge_annotations_into_kml,
     read_annotations_from_kml,
 )
+from fx.services.map_annotations.sidecar import (
+    load_annotations_for_map,
+    read_sidecar_annotations,
+    write_sidecar_annotations,
+)
 from fx.services.map_annotations.symbols import default_symbol_library
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, SourceCrs
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.ui.dialogs.map_export_settings_dialog import MapExportSettingsDialog
-from fx.ui.dialogs.text_box_editor_dialog import TextBoxEditorDialog
-from fx.ui.document_actions.common import notify_vfs_file_created
+from fx.services.ovital.model import MapDocument, SourceCrs
+from fx.services.scene_rules import has_feature
+from fx.services.virtual_fs import VirtualFsService
+from fx.ui.crossing_net_prefs import read_scene_rules
 from fx.ui.host_shell import HostShell
-from fx.ui.icons import Icons
+from fx.ui.map_legend_sync import sync_library_from_session
+from fx.ui.map_pin_names import set_pin_group_names_visible, set_pin_name_visible
+from fx.ui.map_sheet_session import session_for
 from fx.ui.signals import AppSignals
-from fx.ui.tabs.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
-from fx.ui.theme import tree_branch_expander_stylesheet
-from fx.ui.user_preferences import read_file_conflict_strategy
 from fx.ui.widgets.annotation_controller import AnnotationController, InteractionMode
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
+from fx.ui.widgets.legend_panel import LegendPanel
+from fx.ui.widgets.map_name_tree import MapNameTree
 from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
-from fx.ui.widgets.symbol_palette import SymbolPalette
-from fx.ui.workers.map_export_worker import MapExportWorker
+from fx.ui.widgets.ovital_map_tool_rail import OvitalMapToolRail
+from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.ovital_map_load_worker import OvitalMapLoadWorker
+
+#: 场景规则门控的悬浮工具键（适应范围始终显示）。
+_GATED_RAIL_KEYS = (
+    "select",
+    "measure",
+    "line",
+    "curve",
+    "mark",
+    "style",
+    "save",
+)
 
 __all__ = ["OvitalMapPreviewTab"]
 
-_ROLE_ID = Qt.ItemDataRole.UserRole
-_ROLE_KIND = Qt.ItemDataRole.UserRole + 1
 _STATUS_TIMEOUT_MS = 5000
-_EXPORT_SHUTDOWN_WAIT_MS = 8000
-"""关页签时等导出线程收尾的上限。导出里有同步网络请求，给足时间但不无限等。"""
-
-
 class OvitalMapPreviewTab(QWidget):
     """虚拟文件节点上的 ``.ovkml`` / ``.kml`` / ``.ovobj`` 预览。"""
 
@@ -81,17 +84,28 @@ class OvitalMapPreviewTab(QWidget):
         self._disposed = False
         self._prepare_destroy_done = False
         self._syncing = False
-        self._items_by_id: dict[str, QTreeWidgetItem] = {}
         self._annotations: AnnotationController | None = None
         self._raw_bytes = b""
         self._dirty_annotations = False
-        self._export_worker: MapExportWorker | None = None
+        self._map_tools_enabled = has_feature(
+            vfs,
+            node_id,
+            FEATURE_OVITAL_MAP_TOOLS,
+            read_scene_rules(),
+        )
+        self._symbol_library = default_symbol_library()
+        self._session = session_for(node_id)
 
         node = self._vfs.get(self._node_id)
         self._display_name = node.name if node is not None else node_id
 
         self._setup_ui()
         QTimer.singleShot(0, self._begin_load)
+
+    @property
+    def node_id(self) -> str:
+        """对应的地图节点。"""
+        return self._node_id
 
     @property
     def display_name(self) -> str:
@@ -107,6 +121,30 @@ class OvitalMapPreviewTab(QWidget):
     def feature_count(self) -> int:
         """已显示的地物数量。"""
         return 0 if self._document is None else len(self._document.features)
+
+    @property
+    def annotations(self) -> AnnotationController | None:
+        """当前标注控制器。出图页读写同一份。"""
+        return self._annotations
+
+    @property
+    def canvas(self) -> OvitalMapCanvas:
+        """实时画布。出图页读取走廊旋转。"""
+        return self._canvas
+
+    @property
+    def symbol_library(self):
+        """本页使用的符号库。"""
+        return self._symbol_library
+
+    @property
+    def map_tools_enabled(self) -> bool:
+        """当前文件是否命中总平面图场景。"""
+        return self._map_tools_enabled
+
+    def begin_region_select(self) -> None:
+        """进入框选。出图页点「重新框选」时调用。"""
+        self._begin_region_select()
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -134,16 +172,14 @@ class OvitalMapPreviewTab(QWidget):
 
         toolbar = QHBoxLayout()
         toolbar.setSpacing(6)
-        self._fit_button = self._tool_button("适应范围", self._canvas_fit)
-        self._zoom_in_button = self._tool_button("放大", lambda: self._canvas.zoom_by(1.25))
-        self._zoom_out_button = self._tool_button("缩小", lambda: self._canvas.zoom_by(1 / 1.25))
-        self._labels = QCheckBox("显示标注", parent)
-        self._labels.setChecked(True)
+        self._points = QCheckBox("显示塔位", parent)
+        self._points.setChecked(True)
+        self._points.setToolTip("画出塔位点。关掉后只留线路。")
         self._imagery = QCheckBox("卫星影像", parent)
-        self._imagery.setChecked(True)
+        self._imagery.setChecked(False)
         self._imagery.setToolTip("Esri 全球影像，Web 墨卡托。没有网络时仍显示线路。")
         self._flat = QCheckBox("走廊放平", parent)
-        self._flat.setChecked(True)
+        self._flat.setChecked(False)
         self._flat.setToolTip("把最长线路转到水平方向，起点在左、终点在右。")
         self._crs = QComboBox(parent)
         self._crs.addItem("坐标系：跟随文件", None)
@@ -153,29 +189,41 @@ class OvitalMapPreviewTab(QWidget):
         self._crs.setToolTip("文件标成 CGCS2000 时和 WGS84 几乎重合。只有实际是火星坐标时才选 GCJ-02。")
         self._summary = QLabel("", parent)
         self._summary.setStyleSheet("color: #616161;")
-        self._fit_button = self._tool_button("适应范围", self._canvas_fit)
-        self._zoom_in_button = self._tool_button("放大", lambda: self._canvas.zoom_by(1.25))
-        self._zoom_out_button = self._tool_button("缩小", lambda: self._canvas.zoom_by(1 / 1.25))
-        self._select_button = self._tool_button("框选导出", self._begin_region_select)
-        self._select_button.setToolTip("拖出一个矩形，导出该范围内的渲染图")
-        self._text_button = self._tool_button("添加说明框", self._add_text_box)
-        self._text_button.setToolTip("在图幅上添加一块可编辑说明文字，位置贴角固定")
-        self._save_button = self._tool_button("保存标注", self._save_annotations)
-        self._save_button.setToolTip("把标注写回 KML 文件")
-        self._save_button.setEnabled(False)
-        toolbar.addWidget(self._fit_button)
-        toolbar.addWidget(self._zoom_in_button)
-        toolbar.addWidget(self._zoom_out_button)
-        toolbar.addWidget(self._select_button)
-        toolbar.addWidget(self._text_button)
-        toolbar.addWidget(self._save_button)
-        toolbar.addWidget(self._labels)
+        self._scene_hint = QLabel("", parent)
+        self._scene_hint.setWordWrap(True)
+        self._scene_hint.setStyleSheet(
+            "padding: 4px 8px; background: #f5f0e8; color: #5c4a32; border-radius: 4px;"
+        )
+        # 顶栏只留浏览开关。图层表管画出和写名；名称树只定位项目对象和设施。
+        toolbar.addWidget(self._points)
         toolbar.addWidget(self._imagery)
         toolbar.addWidget(self._flat)
         toolbar.addWidget(self._crs)
+        self._top_fit = QPushButton("适应范围", parent)
+        self._top_fit.setToolTip("把整条线路放进当前窗口")
+        self._top_fit.clicked.connect(self._canvas_fit)
+        self._top_select = QPushButton("框选导出", parent)
+        self._top_select.setToolTip("拖出矩形后打开出图页。底部工具条被挡住时用这里。")
+        self._top_select.clicked.connect(self._begin_region_select)
+        self._lengths = QCheckBox("长度标注", parent)
+        self._lengths.setChecked(self._session.show_annotation_lengths)
+        self._lengths.setToolTip("手绘折线和曲线旁边的里程。关掉后线还在，只是不写长度。")
+        self._lengths.toggled.connect(self._on_lengths_toggled)
+        toolbar.addWidget(self._top_fit)
+        toolbar.addWidget(self._top_select)
+        toolbar.addWidget(self._lengths)
         toolbar.addStretch(1)
         toolbar.addWidget(self._summary)
         layout.addLayout(toolbar)
+        layout.addWidget(self._scene_hint)
+        self._imagery_hint = QLabel(
+            "卫星影像里的道路是照片上的路，图层表关不掉。要去掉这些路，请关掉「卫星影像」。",
+            parent,
+        )
+        self._imagery_hint.setWordWrap(True)
+        self._imagery_hint.setProperty("secondary", True)
+        self._imagery_hint.setVisible(False)
+        layout.addWidget(self._imagery_hint)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, parent)
         side = QWidget(splitter)
@@ -185,63 +233,116 @@ class OvitalMapPreviewTab(QWidget):
         self._filter = QLineEdit(side)
         self._filter.setPlaceholderText("筛选名称")
         self._filter.textChanged.connect(self._apply_filter)
-        self._tree = QTreeWidget(side)
-        self._tree.setHeaderHidden(True)
-        self._tree.setIndentation(16)
-        self._tree.setIconSize(QSize(16, 16))
-        self._tree.setUniformRowHeights(True)
-        # 展开状态由单击自己管，双击不再重复翻转。
-        self._tree.setExpandsOnDoubleClick(False)
-        # 默认样式下分支展开箭头会被主题抹掉，看不出文件夹是开还是合。
-        branch_qss = tree_branch_expander_stylesheet()
-        if branch_qss:
-            self._tree.setStyleSheet(branch_qss)
-        self._tree.currentItemChanged.connect(self._on_tree_current_changed)
-        self._tree.itemClicked.connect(self._on_tree_item_clicked)
-        self._tree.itemDoubleClicked.connect(self._on_tree_double_clicked)
+        self._name_tree = MapNameTree(side, locate=True)
+        self._name_tree.bind(self._session)
+        self._name_tree.feature_activated.connect(self._on_tree_feature_activated)
+        self._name_tree.feature_focused.connect(self._canvas_focus_feature)
+        self._name_tree.pin_label_changed.connect(self._on_pin_label_changed)
+        self._name_tree.pin_group_changed.connect(self._on_pin_group_changed)
+        self._tree = self._name_tree.tree
+        self._session.name_visibility_changed.connect(self._on_name_visibility_changed)
+        self._session.visibility_changed.connect(self._on_visibility_changed)
+        self._session.legend_changed.connect(self._persist_session_sheet)
+        self._session.visibility_changed.connect(self._persist_session_sheet)
+        self._session.name_visibility_changed.connect(self._persist_session_sheet)
+        self._legend = LegendPanel(side)
+        self._legend.bind(self._session, self._symbol_library)
+        self._legend.add_requested.connect(self._on_add_symbol_at_center)
+        self._legend.symbol_chosen.connect(self._on_palette_symbol_chosen)
+        self._legend.add_custom_requested.connect(self._on_upload_symbol)
+        self._legend.delete_custom_requested.connect(self._on_delete_custom_symbol)
+        self._legend.edit_symbol_requested.connect(self._on_legend_edit_symbol)
+        self._legend.edit_line_requested.connect(self._on_legend_edit_line)
+        self._legend.reset_symbol_requested.connect(self._on_legend_reset_symbol)
+        side_split = QSplitter(Qt.Orientation.Vertical, side)
+        name_box = QWidget(side_split)
+        name_layout = QVBoxLayout(name_box)
+        name_layout.setContentsMargins(0, 0, 0, 0)
+        name_layout.setSpacing(6)
+        name_layout.addWidget(self._filter)
+        name_layout.addWidget(self._name_tree, 1)
+        side_split.addWidget(self._legend)
+        side_split.addWidget(name_box)
+        side_split.setStretchFactor(0, 1)
+        side_split.setStretchFactor(1, 1)
+        side_split.setSizes([340, 260])
+        side_layout.addWidget(side_split, 1)
 
-        # 左侧上半是符号面板（可拖到画布），下半是对象列表。
-        # 用竖向 splitter 分隔：做布置的人更关心符号，审图的人更关心对象树。
-        side_splitter = QSplitter(Qt.Orientation.Vertical, side)
-        self._palette = SymbolPalette(side_splitter)
-        self._palette.set_library(default_symbol_library())
-        self._palette.add_custom_requested.connect(self._on_add_custom_symbol)
-        self._palette.delete_custom_requested.connect(self._on_delete_custom_symbol)
-        self._palette.add_requested.connect(self._on_add_symbol_at_center)
-
-        tree_box = QWidget(side_splitter)
-        tree_layout = QVBoxLayout(tree_box)
-        tree_layout.setContentsMargins(0, 0, 0, 0)
-        tree_layout.setSpacing(4)
-        tree_layout.addWidget(self._filter)
-        tree_layout.addWidget(self._tree, 1)
-
-        side_splitter.addWidget(self._palette)
-        side_splitter.addWidget(tree_box)
-        side_splitter.setSizes([300, 400])
-        side_layout.addWidget(side_splitter, 1)
-
-        self._canvas = OvitalMapCanvas(splitter)
+        self._canvas = OvitalMapCanvas(splitter, basemap=False)
+        self._tool_rail = OvitalMapToolRail(parent)
+        self._session.legend_changed.connect(self._sync_library_from_session)
+        self._seed_session_from_library()
+        self._sync_library_from_session()
+        self._fit_button = self._tool_rail.add_action("fit", "适应范围", self._canvas_fit)
+        self._select_button = self._tool_rail.add_action(
+            "select",
+            "框选导出",
+            self._begin_region_select,
+            tooltip="拖出矩形后打开出图页；图例与地图页共用",
+        )
+        self._measure_button = self._tool_rail.add_toggle(
+            "measure",
+            "量距",
+            self._begin_measure,
+            tooltip="连续点击量折线距离，双击/Enter 结束，Esc 取消，Backspace 撤点",
+        )
+        self._line_button = self._tool_rail.add_toggle(
+            "line",
+            "画折线",
+            self._begin_draw_line,
+            tooltip="连续点击画折线，双击/Enter/右键结束，Esc 取消，Backspace 撤点",
+        )
+        self._curve_button = self._tool_rail.add_toggle(
+            "curve",
+            "画曲线",
+            self._begin_draw_curve,
+            tooltip="连续点击控制点，落库时收成平滑曲线。适合补河流和便道",
+        )
+        self._mark_button = self._tool_rail.add_toggle(
+            "mark",
+            "落点标记",
+            self._begin_place_pin,
+            tooltip="先选符号再单击落点；Esc 退出，Delete 删选中，可拖动调整",
+        )
+        self._style_button = self._tool_rail.add_action(
+            "style",
+            "线条样式",
+            self._edit_selected_line_style,
+            tooltip="先点选一条手绘折线或曲线，再改颜色、线宽和长度标注",
+        )
+        self._style_button.setEnabled(False)
+        self._save_anno_button = self._tool_rail.add_action(
+            "save",
+            "保存标注",
+            self._save_annotations,
+            tooltip="把符号与折线写回。KML 写进原文件；.ovobj 写到旁路标注，原文件不动",
+        )
+        self._apply_map_tools_visibility()
+        self._canvas.set_corridor_flat(False)
         self._canvas.feature_selected.connect(self._on_canvas_selected)
         self._canvas.annotation_changed.connect(self._on_annotation_changed)
         self._canvas.region_selected.connect(self._on_region_selected)
-        self._labels.toggled.connect(self._canvas.set_labels_visible)
+        self._points.toggled.connect(self._canvas.set_points_visible)
         self._imagery.toggled.connect(self._canvas.set_basemap_enabled)
+        self._imagery.toggled.connect(self._imagery_hint.setVisible)
+        self._name_tree.set_folder_color(self._canvas.color_for_folder)
+        self._canvas.set_name_visibility(self._session.name_visibility())
+        self._canvas.set_visible_line_keys(self._session.visible_line_keys)
+        self._session.lengths_changed.connect(self._sync_lengths_check)
         self._flat.toggled.connect(self._canvas.set_corridor_flat)
         self._crs.currentIndexChanged.connect(self._on_crs_changed)
         splitter.addWidget(side)
         splitter.addWidget(self._canvas)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([240, 720])
+        splitter.setSizes([320, 680])
         layout.addWidget(splitter, 1)
 
-    def _tool_button(self, text: str, slot) -> QPushButton:
-        button = QPushButton(text, self)
-        button.setStyleSheet(TOOLBAR_BUTTON_STYLE)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.clicked.connect(slot)
-        return button
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        bottom.addWidget(self._tool_rail, 0)
+        bottom.addStretch(1)
+        layout.addLayout(bottom)
 
     def _emit_status(self, message: str, timeout_ms: int = _STATUS_TIMEOUT_MS) -> None:
         self._signals.status_message.emit(message, timeout_ms)
@@ -252,7 +353,18 @@ class OvitalMapPreviewTab(QWidget):
             return
         self._load_seq += 1
         seq = self._load_seq
-        worker = OvitalMapLoadWorker(self._vfs, self._node_id, self._display_name, self)
+        try:
+            payload = self._vfs.read_file_bytes(self._node_id)
+        except Exception as exc:  # noqa: BLE001
+            self._on_failed(f"无法读取地图：{exc}", seq)
+            return
+        worker = OvitalMapLoadWorker(
+            self._vfs,
+            self._node_id,
+            self._display_name,
+            self,
+            data=payload,
+        )
         self._worker = worker
         worker.finished_ok.connect(lambda document, payload, s=seq: self._on_loaded(document, payload, s))
         worker.failed.connect(lambda message, s=seq: self._on_failed(message, s))
@@ -276,195 +388,471 @@ class OvitalMapPreviewTab(QWidget):
 
     # ------------------------------------------------------------- 标注层
 
+    def _apply_map_tools_visibility(self) -> None:
+        """按场景规则显示/隐藏图上工具；适应范围与浏览开关始终可用。"""
+        enabled = self._map_tools_enabled
+        self._tool_rail.set_actions_visible(_GATED_RAIL_KEYS, enabled)
+        self._fit_button.setVisible(True)
+        self._tool_rail.setVisible(True)
+        self._legend.setVisible(enabled)
+        self._top_select.setVisible(enabled)
+        if enabled:
+            self._scene_hint.hide()
+            return
+        folder = next(
+            (
+                r.folder_name
+                for r in read_scene_rules()
+                if FEATURE_OVITAL_MAP_TOOLS in r.feature_ids
+            ),
+            "总平面图",
+        )
+        self._scene_hint.setText(
+            f"未命中「{folder}」场景：框选导出、量距与标注工具已隐藏。"
+            f"把文件放进名为「{folder}」的文件夹后再打开；"
+            "文件夹名可在「设置 → 场景规则设置」中修改。"
+        )
+        self._scene_hint.show()
+
     def _enable_annotation_layer(self) -> None:
         """
         打开标注层并从文件里读回已有标注。
 
-        只有 KML 能写回：``.ovobj`` 是奥维的二进制格式，改动风险高且没有
-        公开规格，因此对它只读预览，工具栏上的标注按钮全部禁用。
+        ``.kml`` / ``.ovkml`` 写回原文件。``.ovobj`` 不能改二进制，标注写到旁路
+        KML，目录树不显示这份旁路。框选导出和量距不改文件，三种格式都能用。
+
+        场景规则未命中时仍加载标注以便显示，但编辑入口保持隐藏。
         """
-        annotations = read_annotations_from_kml(self._raw_bytes) if self._can_edit_annotations else AnnotationDocument()
-        self._annotations = self._canvas.enable_annotations(default_symbol_library(), annotations)
-        writable = self._can_edit_annotations
-        self._save_button.setEnabled(False)
-        self._select_button.setEnabled(writable)
-        self._text_button.setEnabled(writable)
-        if not writable:
-            self._emit_status("这份文件不支持写回标注：只有 .kml / .ovkml 可以，.ovobj 仅预览。", 8000)
-            return
-        if not annotations.is_empty:
-            self._emit_status(f"已读取 {len(annotations.pins)} 个标注、{len(annotations.texts)} 个说明框。")
+        node = self._vfs.get(self._node_id)
+        if node is None:
+            suffix = Path(self._display_name).suffix.lower()
+            annotations = (
+                read_annotations_from_kml(self._raw_bytes)
+                if suffix in {".kml", ".ovkml"}
+                else AnnotationDocument()
+            )
+        else:
+            annotations = load_annotations_for_map(self._vfs, node, self._raw_bytes)
+        self._annotations = self._canvas.enable_annotations(self._symbol_library, annotations)
+        self._annotations.set_show_lengths(self._session.show_annotation_lengths)
+        self._annotations.changed.connect(self._refresh_name_tree_pins)
+        self._name_tree.set_pins(self._annotations.document.pins)
+        self._canvas.set_name_visibility(self._session.name_visibility())
+        self._canvas.set_visible_line_keys(self._session.visible_line_keys)
+        tools_on = self._map_tools_enabled
+        self._annotations.set_tools_enabled(tools_on)
+        self._annotations.status_message.connect(self._emit_status)
+        self._annotations.mode_changed.connect(self._sync_rail_checked)
+        self._annotations.selection_changed.connect(self._on_annotation_selection)
+        self._annotations.rename_requested.connect(self._rename_selected_pin)
+        for button in (
+            self._select_button,
+            self._measure_button,
+            self._line_button,
+            self._curve_button,
+            self._mark_button,
+            self._save_anno_button,
+        ):
+            button.setEnabled(tools_on)
+        self._refresh_line_style_button()
+        self._legend.set_editable(tools_on)
+        if tools_on and self._is_ovobj:
+            self._emit_status("标注存在旁路文件，原 .ovobj 保持不动。目录树不显示这份旁路。", 8000)
+        elif not annotations.is_empty:
+            self._emit_status(
+                f"已读取 {len(annotations.pins)} 个标注、"
+                f"{len(annotations.lines)} 条折线、{len(annotations.texts)} 个说明框。"
+            )
 
     @property
     def _can_edit_annotations(self) -> bool:
-        """当前文件是否支持写回标注。"""
-        return Path(self._display_name).suffix.lower() in {".kml", ".ovkml"}
+        """当前文件是否支持保存标注。``.ovobj`` 走旁路 KML。"""
+        return Path(self._display_name).suffix.lower() in {".kml", ".ovkml", ".ovobj"}
+
+    @property
+    def _is_ovobj(self) -> bool:
+        """当前打开的是奥维二进制对象。"""
+        return Path(self._display_name).suffix.lower() == ".ovobj"
+
+    @property
+    def is_dirty(self) -> bool:
+        """标注改过还没保存。关闭页签时用来提示。"""
+        return self._dirty_annotations
+
+    def save(self) -> bool:
+        """关闭前提示保存时调用，与工具条「保存标注」同一条路径。"""
+        return self._save_annotations()
 
     def _on_annotation_changed(self) -> None:
-        """标注被修改：启用保存按钮，并在提示栏显示数量。"""
-        self._save_button.setEnabled(self._can_edit_annotations)
+        """标注被修改：记下未写回，提示可保存。"""
         self._dirty_annotations = True
+        self._refresh_name_tree_pins()
+        self._refresh_line_style_button()
+        self._emit_status("标注已修改，尚未保存。", 4000)
 
-    def _on_add_symbol_at_center(self, symbol_key: str) -> None:
-        """双击符号面板时把图钉放在视口中心。"""
+    def _refresh_name_tree_pins(self) -> None:
+        """图钉增减或改名后，名称树跟着换设施节点。"""
         if self._annotations is None:
             return
-        if self._annotations.add_pin(symbol_key) is not None:
-            self._on_annotation_changed()
+        self._name_tree.set_pins(self._annotations.document.pins)
 
-    def _on_add_custom_symbol(self) -> None:
-        """选择图片上传为自定义符号。"""
-        path, _selected = QFileDialog.getOpenFileName(
+    def _on_name_visibility_changed(self) -> None:
+        """名称树或出图页改了名称勾选，画布按同一份状态重画。"""
+        self._canvas.set_name_visibility(self._session.name_visibility())
+
+    def _on_lengths_toggled(self, checked: bool) -> None:
+        """总开关手绘线旁边的里程。"""
+        self._session.set_show_annotation_lengths(checked)
+        if self._annotations is not None:
+            self._annotations.set_show_lengths(checked)
+        self._persist_session_sheet()
+
+    def _sync_lengths_check(self) -> None:
+        """出图页改了长度开关时，地图页勾选跟着变。"""
+        checked = self._session.show_annotation_lengths
+        if self._lengths.isChecked() != checked:
+            self._lengths.blockSignals(True)
+            self._lengths.setChecked(checked)
+            self._lengths.blockSignals(False)
+        if self._annotations is not None:
+            self._annotations.set_show_lengths(checked)
+
+    def _on_visibility_changed(self) -> None:
+        """图例改了对象显隐，地图画布按同一份勾选重画。"""
+        self._canvas.set_visible_line_keys(self._session.visible_line_keys)
+
+    def _persist_session_sheet(self) -> None:
+        """地图页改了图例或显隐，也记进同一份预览偏好。出图页没打开时下次仍按这份来。"""
+        from fx.ui.map_sheet_session import persist_session_sheet
+
+        persist_session_sheet(self._session)
+
+    def _on_pin_label_changed(self, pin_id: str, visible: bool) -> None:
+        """勾选一枚设施名称。写回图钉自己的 ``show_label``，保存时进 KML。"""
+        if self._annotations is None:
+            return
+        set_pin_name_visible(self._session, self._annotations, pin_id, visible)
+        self._name_tree.refresh_checks()
+
+    def _on_pin_group_changed(self, visible: bool) -> None:
+        """整组打开或关掉设施名称。"""
+        if self._annotations is None:
+            return
+        set_pin_group_names_visible(self._annotations, visible)
+        self._name_tree.refresh_checks()
+
+    def _save_annotations(self) -> bool:
+        """把标注写回 KML，或写入 ``.ovobj`` 的旁路文件。成功返回 ``True``。"""
+        if self._annotations is None or not self._can_edit_annotations or not self._map_tools_enabled:
+            return False
+        self._annotations.commit_pending_draft()
+        node = self._vfs.get(self._node_id)
+        if node is None:
+            QMessageBox.warning(self, "保存失败", "地图文件已经不在工作区里。")
+            return False
+        try:
+            if self._is_ovobj:
+                write_sidecar_annotations(self._vfs, node, self._annotations.document)
+                restored = read_sidecar_annotations(self._vfs, node)
+            else:
+                merged = merge_annotations_into_kml(self._raw_bytes, self._annotations.document)
+                self._vfs.write_file_bytes(self._node_id, merged)
+                self._raw_bytes = merged
+                restored = load_annotations_for_map(self._vfs, node, merged)
+        except ValueError as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return False
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "保存失败", f"无法写入文件：{exc}")
+            return False
+        self._annotations.set_document(restored, notify=False)
+        self._dirty_annotations = False
+        if self._is_ovobj:
+            self._emit_status("标注已保存到旁路文件，原 .ovobj 未改动。")
+        else:
+            self._emit_status("标注已保存到文件。")
+        return True
+
+    def _begin_region_select(self) -> None:
+        """进入框选模式。拖出矩形后打开出图页。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        self._canvas.set_annotation_mode(InteractionMode.SELECT)
+        self._sync_rail_checked(InteractionMode.SELECT)
+        restored = False
+        if self._annotations is not None:
+            restored = self._annotations.restore_selection(
+                self._session.viewport,
+                self._session.viewport_quad,
+            )
+        if restored:
+            self._emit_status("可拖边调整上次的范围，或重新拖一个框。松开后打开出图页。", 8000)
+        else:
+            self._emit_status("请在地图上拖出要导出的范围，松开后打开出图页。", 8000)
+
+    def _sync_rail_checked(self, mode: InteractionMode) -> None:
+        """工具条开关与当前交互模式对齐。"""
+        mapping = {
+            InteractionMode.MEASURE: "measure",
+            InteractionMode.DRAW_LINE: "line",
+            InteractionMode.DRAW_CURVE: "curve",
+            InteractionMode.PLACE_PIN: "mark",
+            InteractionMode.SELECT: "select",
+        }
+        active = mapping.get(mode)
+        for key in ("measure", "line", "curve", "mark", "select"):
+            button = self._tool_rail.button(key)
+            if button is not None and button.isCheckable():
+                button.setChecked(key == active)
+
+    def _begin_measure(self) -> None:
+        """切换量距模式；再点一次退出。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        if self._annotations.mode is InteractionMode.MEASURE:
+            self._canvas.set_annotation_mode(InteractionMode.VIEW)
+            self._sync_rail_checked(InteractionMode.VIEW)
+            self._emit_status("已退出量距。")
+            return
+        self._canvas.set_annotation_mode(InteractionMode.MEASURE)
+        self._sync_rail_checked(InteractionMode.MEASURE)
+        self._emit_status("量距：连续点击，双击/Enter 结束；Esc 取消，Backspace 撤上一点。", 8000)
+
+    def _begin_draw_line(self) -> None:
+        """切换画线模式；再点一次退出。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        if self._annotations.mode is InteractionMode.DRAW_LINE:
+            self._canvas.set_annotation_mode(InteractionMode.VIEW)
+            self._sync_rail_checked(InteractionMode.VIEW)
+            self._emit_status("已退出画线。")
+            return
+        self._canvas.set_annotation_mode(InteractionMode.DRAW_LINE)
+        self._sync_rail_checked(InteractionMode.DRAW_LINE)
+        self._emit_status("画折线：连续点击，双击/Enter/右键结束；Esc 取消，Backspace 撤点。", 8000)
+
+    def _begin_draw_curve(self) -> None:
+        """切换画曲线模式；再点一次退出。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        if self._annotations.mode is InteractionMode.DRAW_CURVE:
+            self._canvas.set_annotation_mode(InteractionMode.VIEW)
+            self._sync_rail_checked(InteractionMode.VIEW)
+            self._emit_status("已退出画曲线。")
+            return
+        self._canvas.set_annotation_mode(InteractionMode.DRAW_CURVE)
+        self._sync_rail_checked(InteractionMode.DRAW_CURVE)
+        self._emit_status("画曲线：连续点击控制点，双击/Enter/右键结束；Esc 取消，Backspace 撤点。", 8000)
+
+    def _begin_place_pin(self) -> None:
+        """按符号库当前选项进入落点；再点已勾选的按钮则退出。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        if self._annotations.mode is InteractionMode.PLACE_PIN:
+            self._canvas.set_annotation_mode(InteractionMode.VIEW)
+            self._sync_rail_checked(InteractionMode.VIEW)
+            self._emit_status("已退出落点标记。")
+            return
+        key = self._legend.selected_key() or "office"
+        self._annotations.set_place_symbol(key)
+        self._canvas.set_annotation_mode(InteractionMode.PLACE_PIN)
+        self._sync_rail_checked(InteractionMode.PLACE_PIN)
+        label = self._symbol_library.fallback(key).label
+        self._emit_status(f"落点：{label} — 单击放置，Esc 退出，Delete 删除选中，可拖动。", 8000)
+
+    def _on_palette_symbol_chosen(self, key: str) -> None:
+        """单击符号：记下下次落点要用的符号；已选中图钉时改成这个符号。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        self._annotations.set_place_symbol(key)
+        if self._annotations.restyle_selected_pin(key):
+            self._emit_status(f"已把选中图钉改成 {self._symbol_library.fallback(key).label}。")
+
+    def _rename_selected_pin(self, _annotation_id: str) -> None:
+        """双击图钉后改名称。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        pin = self._annotations.document.find_pin(self._annotations.selected_id)
+        if pin is None:
+            return
+        from PySide6.QtWidgets import QInputDialog
+
+        text, ok = QInputDialog.getText(self, "标注名称", "显示在图钉下方的名称：", text=pin.label)
+        if not ok:
+            return
+        self._annotations.rename_selected(text.strip() or pin.label)
+
+    def _on_add_symbol_at_center(self, key: str) -> None:
+        """符号库双击：落到视口中心。改已有图钉走单击，避免双击又改又加。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        self._annotations.add_pin(key)
+
+    def _on_annotation_selection(self, annotation_id: str) -> None:
+        """选中图钉时，符号库跟着显示它当前的符号，方便改。选中手绘线时打开线条样式按钮。"""
+        self._refresh_line_style_button()
+        if self._annotations is None or not annotation_id:
+            return
+        pin = self._annotations.document.find_pin(annotation_id)
+        if pin is not None:
+            self._legend.select_key(pin.symbol_key)
+
+    def _refresh_line_style_button(self) -> None:
+        """有手绘线被选中时，工具条上的「线条样式」才可点。"""
+        enabled = (
+            self._map_tools_enabled
+            and self._annotations is not None
+            and bool(self._canvas.selected_annotation_line_id())
+        )
+        self._style_button.setEnabled(enabled)
+
+    def _edit_selected_line_style(self) -> None:
+        """工具条改当前选中手绘线的样式。"""
+        if not self._map_tools_enabled:
+            return
+        self._canvas.edit_selected_annotation_line()
+
+    def _on_upload_symbol(self) -> None:
+        """上传自定义图标到符号库。"""
+        from PySide6.QtWidgets import QFileDialog, QInputDialog
+
+        path, _filter = QFileDialog.getOpenFileName(
             self,
-            "选择图标图片",
+            "选择符号图片",
             "",
-            "图片文件 (*.png *.jpg *.jpeg *.bmp *.webp)",
+            "图片 (*.png *.jpg *.jpeg *.bmp *.webp)",
         )
         if not path:
             return
-        label, accepted = QInputDialog.getText(self, "图标名称", "给它起个名字（会显示在图例里）：")
-        if not accepted:
+        label, ok = QInputDialog.getText(self, "符号名称", "显示在符号库里的名称：")
+        if not ok or not label.strip():
             return
         try:
-            default_symbol_library().add_custom(Path(path), label=label.strip() or Path(path).stem)
+            symbol = self._symbol_library.add_custom(Path(path), label=label.strip())
         except ValueError as exc:
-            QMessageBox.warning(self, "无法添加图标", str(exc))
+            QMessageBox.warning(self, "无法上传", str(exc))
             return
-        self._palette.refresh()
-        self._canvas.update()
-        self._emit_status("已添加自定义图标。")
+        from fx.services.map_export.sheet_edit import LegendCell
+
+        cells = list(self._session.legend_cells)
+        if all(cell.kind != symbol.key for cell in cells):
+            cells.append(LegendCell(symbol.key, symbol.label, "marker", color=symbol.color))
+            self._session.replace_cells(cells)
+        self._session.set_icon(symbol.key, symbol.image_path or "")
+        self._legend.refresh()
 
     def _on_delete_custom_symbol(self, key: str) -> None:
-        """删除自定义符号。图上已有的该符号会降级成占位图标。"""
-        answer = QMessageBox.question(
-            self,
-            "删除图标",
-            "删除这个自定义图标？\n\n已经放在图上的该图标会变成灰色占位标记，不会被移除。",
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+        """删除符号库里的自定义符号。已经落在图上的点仍保留原来的 key。"""
+        try:
+            self._symbol_library.remove_custom(key)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "无法删除", str(exc))
             return
-        if default_symbol_library().remove_custom(key):
-            self._palette.refresh()
+        self._legend.refresh()
+
+    def _seed_session_from_library(self) -> None:
+        """打开地图时，把符号库里已有的自定义名称和图标写进会话，两页看到同一套。"""
+        from fx.services.map_export.sheet_edit import canonical_marker_kind
+
+        for cell in self._session.legend_cells:
+            if cell.role != "marker":
+                continue
+            kind = canonical_marker_kind(cell.kind)
+            symbol = self._symbol_library.fallback(kind)
+            if kind not in self._session.labels and symbol.label and symbol.label != cell.label:
+                self._session.set_label(kind, symbol.label)
+            if kind not in self._session.icons and symbol.image_path:
+                self._session.set_icon(kind, symbol.image_path)
+
+    def _sync_library_from_session(self) -> None:
+        """图例改过的设施名称和图标写进符号库，地图上的图钉跟着变。"""
+        changed = sync_library_from_session(self._session, self._symbol_library)
+        self._canvas.set_line_style_overrides(self._session.line_styles)
+        if changed:
+            self._legend.refresh()
             self._canvas.update()
-            self._emit_status("已删除自定义图标。")
 
-    def _add_text_box(self) -> None:
-        """
-        添加一块说明文字。
+    def _on_legend_edit_line(self, style_key: str) -> None:
+        """双击图例线条，改颜色和线宽。地图页和出图页用同一只对话框。"""
+        from PySide6.QtWidgets import QDialog
 
-        位置贴图幅左下角（与参考图的「工程简要说明」一致），内容在这里编辑，
-        想调整贴角位置可在保存后重新打开编辑。
-        """
-        if self._annotations is None:
-            return
-        dialog = TextBoxEditorDialog(self)
+        from fx.services.map_export.sheet_edit import LineStyle, default_line_styles
+        from fx.ui.widgets.line_style_dialog import LineStyleDialog
+
+        defaults = default_line_styles(self._session.legend_cells)
+        fallback = defaults.get(style_key, LineStyle(style_key, style_key, "#333333", 1.0))
+        current = self._session.line_styles.get(style_key)
+        style = LineStyle(
+            style_key,
+            fallback.label,
+            current[0] if current is not None else fallback.color,
+            current[1] if current is not None else fallback.width,
+        )
+        dialog = LineStyleDialog(self, style)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        box = dialog.text_box()
-        self._annotations.document.texts.append(box)
-        self._canvas.update()
-        self._on_annotation_changed()
-        self._emit_status("已添加说明框。")
+        color, width = dialog.values()
+        self._session.set_line_style(style_key, color, width)
 
-    def _save_annotations(self) -> None:
-        """把标注写回 KML。"""
-        if self._annotations is None or not self._can_edit_annotations:
-            return
-        try:
-            merged = merge_annotations_into_kml(self._raw_bytes, self._annotations.document)
-        except ValueError as exc:
-            QMessageBox.warning(self, "保存失败", str(exc))
-            return
-        try:
-            self._vfs.write_file_bytes(self._node_id, merged)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "保存失败", f"无法写入文件：{exc}")
-            return
-        self._raw_bytes = merged
-        self._dirty_annotations = False
-        self._save_button.setEnabled(False)
-        self._emit_status("标注已保存到文件。")
+    def _legend_cell_for(self, kind: str):
+        """按符号 key 取出图例格；自定义符号没有格子时临时拼一格给对话框用。"""
+        from fx.services.map_export.sheet_edit import LegendCell, default_legend_label
 
-    def _begin_region_select(self) -> None:
-        """进入框选模式。拖出矩形后自动弹出导出设置。"""
-        if self._annotations is None:
+        for cell in self._session.legend_cells:
+            if cell.kind == kind:
+                return cell
+        label = default_legend_label(kind, self._session.legend_cells) or self._symbol_library.fallback(kind).label
+        return LegendCell(kind, label, "marker")
+
+    def _on_legend_edit_symbol(self, kind: str) -> None:
+        """改设施或地名的显示名称和图标。图标可选，取消选图仍保存名称。"""
+        from PySide6.QtWidgets import QDialog
+
+        from fx.ui.widgets.legend_edit_dialogs import LegendSymbolDialog
+
+        cell = self._legend_cell_for(kind)
+        current = self._session.display_label(cell)
+        icon = self._session.icons.get(kind) or (self._symbol_library.fallback(kind).image_path or "")
+        size_px = self._session.sizes.get(kind) or self._symbol_library.fallback(kind).size_px
+        dialog = LegendSymbolDialog(self, cell, current, icon, size_px)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self._canvas.set_annotation_mode(InteractionMode.SELECT)
-        self._emit_status("请在地图上拖出要导出的范围。", 8000)
+        label, path = dialog.values()
+        self._session.set_label(kind, label)
+        self._session.set_icon(kind, path)
+        self._session.set_size(kind, dialog.size_px())
 
-    def _on_region_selected(self, bounds: object) -> None:
-        """框选完成，带着这块范围去导出。"""
-        if not isinstance(bounds, tuple) or len(bounds) != 4:
+    def _on_legend_reset_symbol(self, kind: str) -> None:
+        """恢复内置名称和图标，并清掉符号库里的覆盖。"""
+        from fx.services.map_export.sheet_edit import default_legend_label
+
+        default = default_legend_label(kind, self._session.legend_cells) or self._symbol_library.fallback(kind).label
+        self._session.set_label(kind, default)
+        self._session.set_icon(kind, "")
+
+    def _on_region_selected(self, selection: object) -> None:
+        """框选完成，带着这块范围去预览。"""
+        from fx.ui.widgets.annotation_controller import SelectionRect
+
+        if isinstance(selection, SelectionRect):
+            self._export_with_viewport(selection.bounds, selection.corners)
             return
-        self._export_with_viewport(bounds)
+        if isinstance(selection, tuple) and len(selection) == 4:
+            self._export_with_viewport(selection)
 
-    def _export_with_viewport(self, viewport: tuple[float, float, float, float]) -> None:
-        """
-        按框选范围导出渲染图。
-
-        导出在后台线程里做：取底图瓦片、拉周边要素都要联网，主线程做会假死。
-        标注直接从画布控制器取，不用重新读文件——用户刚摆的位置就是最新的。
-        """
+    def _export_with_viewport(
+        self,
+        viewport: tuple[float, float, float, float],
+        corners: tuple[tuple[float, float], ...] | None = None,
+    ) -> None:
+        """框选完成后打开出图页。地图页保持打开，方便改标注后再切回去。"""
         if self._document is None or self._annotations is None:
             return
-        dialog = MapExportSettingsDialog(self, default_title=Path(self._display_name).stem)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        docs = getattr(self._host, "document_area", None)
+        if docs is None:
+            self._emit_status("当前窗口无法打开出图页。", 6000)
             return
-        settings = dialog.settings()
-        options = replace(
-            settings.to_options(),
-            viewport=viewport,
-            annotations=self._annotations.document,
-            symbols=default_symbol_library(),
-        )
-
-        name = self._default_export_name(dialog.format_suffix())
-        worker = MapExportWorker(
-            self._vfs,
-            self._node_id,
-            self._display_name,
-            options,
-            fetch_surroundings=settings.fetch_surroundings,
-            offline_data=settings.offline_data,
-            allow_network=settings.allow_network,
-            parent=self,
-        )
-        self._export_worker = worker
-        worker.progress.connect(lambda text: self._emit_status(text))
-        worker.finished_ok.connect(lambda result, payload: self._on_export_done(name, result, payload))
-        worker.failed.connect(lambda message: QMessageBox.warning(self, "导出失败", message))
-        worker.finished.connect(worker.deleteLater)
-        self._emit_status("正在按框选范围导出…")
-        worker.start()
-
-    def _default_export_name(self, suffix: str) -> str:
-        """导出图的默认文件名：``原名-环境图.png``。"""
-        stem = sanitize_windows_filename(Path(self._display_name).stem, fallback="未命名")
-        return f"{stem}-环境图{suffix}"
-
-    def _on_export_done(self, name: str, result: object, payload: object) -> None:
-        """把导出的图落成工作区里的一个文件，并提示结果。"""
-        if not isinstance(payload, bytes):
-            return
-        node = self._vfs.get(self._node_id)
-        parent_id = node.parent_id if node is not None and node.parent_id is not None else ROOT_NODE_ID
-        try:
-            dto = self._vfs.write_file_resolving_name_conflict(
-                parent_id,
-                name,
-                payload,
-                conflict=read_file_conflict_strategy(),
-            )
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "保存失败", str(exc))
-            return
-        if dto is None:
-            QMessageBox.information(self, "提示", "未写入：同名文件已存在，且当前设置为「跳过」。")
-            return
-        notify_vfs_file_created(self._host, parent_id, dto.id)
-        summary = result.summary() if hasattr(result, "summary") else ""
-        self._emit_status(f"已导出：{name}", 8000)
-        QMessageBox.information(self, "导出完成", f"已生成：{name}\n\n{summary}")
+        docs.open_map_export_tab(self._node_id, viewport, corners)
 
     def _on_failed(self, message: str, seq: int) -> None:
         if self._disposed or seq != self._load_seq:
@@ -479,67 +867,22 @@ class OvitalMapPreviewTab(QWidget):
         if worker is not None:
             worker.deleteLater()
 
-    def _fill_tree(self, document: MapDocument) -> None:
-        self._tree.clear()
-        self._items_by_id.clear()
-        folders: dict[str, QTreeWidgetItem] = {}
-        for feature in document.features:
-            parent = self._folder_item(folders, feature.folder)
-            item = QTreeWidgetItem(parent, [feature.name])
-            item.setData(0, _ROLE_ID, feature.id)
-            item.setData(0, _ROLE_KIND, "feature")
-            item.setIcon(0, _feature_icon(feature))
-            item.setToolTip(0, _feature_tip(feature))
-            item.setForeground(0, QBrush(self._canvas.color_for_folder(feature.folder or feature.id)))
-            self._items_by_id[feature.id] = item
-        # 文件夹是「工程 / 工程 / 分组」多层嵌套，地物常在第 3 层。
-        # 只展开一层等于只露出几个空文件夹，因此这里全部展开，用户再按需收起。
-        self._tree.expandAll()
+    @property
+    def _items_by_id(self):
+        """项目对象 id → 树节点。测试沿用这个入口。"""
+        return self._name_tree.items_by_id
 
-    def _folder_item(self, folders: dict[str, QTreeWidgetItem], folder: str) -> QTreeWidgetItem:
-        """按 ``父级 / 子级`` 建出文件夹节点。没有文件夹时挂在树根上。"""
-        parent = self._tree.invisibleRootItem()
-        if not folder:
-            return parent
-        built = ""
-        for part in folder.split(" / "):
-            built = part if not built else f"{built} / {part}"
-            found = folders.get(built)
-            if found is None:
-                found = QTreeWidgetItem(parent, [part])
-                found.setData(0, _ROLE_KIND, "folder")
-                found.setIcon(0, Icons.map_folder())
-                if built == folder:
-                    found.setForeground(0, QBrush(self._canvas.color_for_folder(folder)))
-                folders[built] = found
-            parent = found
-        return parent
+    def _fill_tree(self, document: MapDocument) -> None:
+        """把地图对象填进共用名称树。"""
+        self._name_tree.set_folder_color(self._canvas.color_for_folder)
+        self._name_tree.set_document(document)
 
     def _apply_filter(self, text: str) -> None:
-        """按名称留下地物。文件夹在还有可见子项时才显示。"""
-        key = text.strip().casefold()
-        if key:
-            self._tree.expandAll()
+        """按名称留下对象。"""
+        self._name_tree.apply_filter(text)
 
-        def walk(item: QTreeWidgetItem) -> bool:
-            if item.data(0, _ROLE_KIND) == "folder":
-                visible = any(walk(item.child(index)) for index in range(item.childCount()))
-                item.setHidden(bool(key) and not visible)
-                return not item.isHidden()
-            matched = not key or key in item.text(0).casefold()
-            item.setHidden(not matched)
-            return matched
-
-        root = self._tree.invisibleRootItem()
-        for index in range(root.childCount()):
-            walk(root.child(index))
-
-    def _on_tree_current_changed(self, current: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None) -> None:
-        if self._syncing or current is None:
-            return
-        # 只有地物才在画布上选中。文件夹没有 id，点它不应清掉当前选中。
-        feature_id = current.data(0, _ROLE_ID)
-        if not isinstance(feature_id, str) or not feature_id:
+    def _on_tree_feature_activated(self, feature_id: str) -> None:
+        if self._syncing:
             return
         self._syncing = True
         try:
@@ -547,35 +890,23 @@ class OvitalMapPreviewTab(QWidget):
         finally:
             self._syncing = False
 
-    def _on_tree_item_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
-        """
-        单击文件夹展开或收起。
+    def _on_tree_item_clicked(self, item, _column: int) -> None:  # noqa: ANN001
+        """测试仍走这一处。真正的单击展开在名称树里。"""
+        self._name_tree._on_item_clicked(item, _column)
 
-        默认 ``QTreeWidget`` 只双击才展开，而这里的文件夹藏了三层，
-        用户点上去没反应会以为坏了。双击时 Qt 还会再切一次，所以这里
-        关掉 ``expandsOnDoubleClick``，只保留单击切换，避免两次翻转抵消。
-        """
-        if item.data(0, _ROLE_KIND) == "folder":
-            item.setExpanded(not item.isExpanded())
-
-    def _on_tree_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
-        """双击只对地物聚焦；文件夹的双击交给展开逻辑，不移动视野。"""
-        feature_id = item.data(0, _ROLE_ID)
-        if isinstance(feature_id, str) and feature_id:
-            self._canvas.focus_feature(feature_id)
+    def _canvas_focus_feature(self, feature_id: str) -> None:
+        """双击名称树上的对象，把视野移过去。"""
+        self._canvas.focus_feature(feature_id)
 
     def _on_canvas_selected(self, feature_id: str) -> None:
         if self._syncing:
             return
         self._syncing = True
         try:
-            item = self._items_by_id.get(feature_id)
-            if item is None:
-                self._tree.clearSelection()
-                self._tree.setCurrentItem(None)
+            if not feature_id:
+                self._name_tree.clear_selection()
                 return
-            self._tree.setCurrentItem(item)
-            self._tree.scrollToItem(item)
+            self._name_tree.select_feature(feature_id)
         finally:
             self._syncing = False
 
@@ -596,12 +927,8 @@ class OvitalMapPreviewTab(QWidget):
         """
         页签从标签栏移除前停掉后台线程。
 
-        可重复调用。两条线程都要停：
-
-        * **解析线程**：还在扫大文件时请求中断，并给它几秒把当前字节扫完。
-        * **导出线程**：可能正卡在 Overpass 请求或瓦片下载上，最长要等几十秒。
-          不停它，线程会随父对象一起被销毁，Qt 报
-          ``QThread: Destroyed while thread is still running`` 并可能直接崩溃。
+        可重复调用。解析线程还在扫大文件时请求中断，并给它几秒把当前字节扫完。
+        出图线程由出图页自己停。
         """
         if self._prepare_destroy_done:
             return
@@ -612,79 +939,12 @@ class OvitalMapPreviewTab(QWidget):
         worker = self._worker
         self._worker = None
         if worker is not None:
-            worker.requestInterruption()
-            if worker.isRunning() and not worker.wait(5000):
-                logger.warning("奥维地图解析线程未在 5 秒内结束: node_id={}", self._node_id)
-            worker.deleteLater()
-
-        export_worker = self._export_worker
-        self._export_worker = None
-        if export_worker is not None:
-            self._shutdown_export_worker(export_worker)
+            if worker.isRunning() and not worker.wait(0):
+                logger.debug("奥维地图解析仍在进行，关闭时请求中断: node_id={}", self._node_id)
+            release_qthread(
+                worker,
+                wait_ms=5000,
+                disconnect=(worker.finished_ok, worker.failed),
+            )
 
         QCoreApplication.removePostedEvents(self)
-
-    def _shutdown_export_worker(self, worker: MapExportWorker) -> None:
-        """
-        停掉导出线程。
-
-        导出线程里有同步网络请求（Overpass 最长 30 秒 × 端点个数、单张瓦片 20 秒）。
-        请求中断只在关键步骤之间检查，因此给足等待时间；真等不到就只能
-        断开信号后放弃引用——**不能再让它随父对象销毁**，那会崩。
-        """
-        worker.requestInterruption()
-        # 断开信号：线程可能在等待结束后才返回，此时页签已经没了，
-        # 回调打到已释放的控件上会二次崩。
-        for signal in (worker.finished_ok, worker.failed, worker.progress, worker.finished):
-            self._disconnect_quietly(signal)
-        if worker.isRunning() and not worker.wait(_EXPORT_SHUTDOWN_WAIT_MS):
-            logger.warning(
-                "导出线程未在 {} 秒内结束，放弃等待: node_id={}",
-                _EXPORT_SHUTDOWN_WAIT_MS / 1000,
-                self._node_id,
-            )
-            return
-        worker.deleteLater()
-
-    @staticmethod
-    def _disconnect_quietly(signal) -> None:
-        """
-        断开信号，未连接时静默跳过。
-
-        不能只写 ``try: signal.disconnect() except``：PySide6 在信号没有连接时
-        是打印 ``RuntimeWarning`` 而**不抛异常**，``except`` 抓不到它，
-        测试与日志里会多出一串「Failed to disconnect (None) from signal」噪音。
-        ``SignalInstance`` 也没有 ``receivers()`` 可查，只能用 warnings 过滤。
-
-        参数:
-            signal: 任意 ``SignalInstance``。断开失败不影响后续流程。
-        """
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            try:
-                signal.disconnect()
-            except (RuntimeError, TypeError):
-                # 对象已销毁时 disconnect 会抛 RuntimeError，此时也没什么可断的。
-                pass
-
-
-def _feature_icon(feature: MapFeature) -> QIcon:
-    """按几何类型选图标：点是塔位、面是范围、其余是线。"""
-    kinds = {part.kind for part in feature.parts}
-    if kinds == {GeometryKind.POINT}:
-        return Icons.map_point()
-    if GeometryKind.RING in kinds and GeometryKind.LINE not in kinds:
-        return Icons.map_area()
-    return Icons.map_line()
-
-
-def _feature_tip(feature: MapFeature) -> str:
-    """对象列表里的提示：点、线或面，以及坐标个数。"""
-    kinds = {part.kind for part in feature.parts}
-    if kinds == {GeometryKind.POINT}:
-        label = "点"
-    elif GeometryKind.RING in kinds and GeometryKind.LINE not in kinds:
-        label = "面"
-    else:
-        label = "线"
-    return f"{label} · {feature.point_count} 个坐标"

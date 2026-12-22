@@ -61,6 +61,18 @@ class _Host:
         self.take(parent_id, name)
         return _dto(node_id, name, folder=True)
 
+    def create_folder_resolving_name_conflict(
+        self,
+        parent_id: str,
+        name: str,
+        conflict: str = "auto_rename",
+    ) -> NodeDTO | None:
+        if conflict == "skip" and self.child_name_exists(parent_id, name):
+            return None
+        if self.child_name_exists(parent_id, name):
+            name = f"{name}_2"
+        return self.create_folder(parent_id, name)
+
     def write_file_resolving_name_conflict(
         self,
         parent_id: str,

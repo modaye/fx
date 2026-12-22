@@ -26,7 +26,12 @@ from fx.services.map_export import (
 from fx.services.ovital import OvitalMapError, read_ovital_bytes
 from fx.services.virtual_fs import VirtualFsService
 
-__all__ = ["MapExportWorker", "default_export_output_name"]
+__all__ = [
+    "MapExportWorker",
+    "default_export_output_name",
+    "query_bounds_cover",
+    "surrounding_query_bounds",
+]
 
 #: 导出图文件名后缀。与 :class:`ImageFormat` 一一对应。
 _SUFFIX_BY_FORMAT = {
@@ -57,6 +62,9 @@ class MapExportWorker(QThread):
     progress = Signal(str)
     """阶段性进度，直接显示在状态栏。"""
 
+    context_loaded = Signal(object)
+    """周边要素已经确定。预览改标题、图例时可以复用，不必再查一遍。"""
+
     def __init__(
         self,
         vfs: VirtualFsService,
@@ -67,7 +75,10 @@ class MapExportWorker(QThread):
         fetch_surroundings: bool = True,
         offline_data: Path | None = None,
         allow_network: bool = True,
+        prepared_context: ContextBundle | None = None,
+        reuse_context: bool = False,
         parent: QObject | None = None,
+        data: bytes | None = None,
     ) -> None:
         """
         参数:
@@ -79,6 +90,9 @@ class MapExportWorker(QThread):
             offline_data: 本地 OSM 数据文件。给了它就优先用本地数据，不联网。
             allow_network: 是否允许联网查 Overpass。工地现场设 ``False``，
                 只用缓存与本地数据。
+            prepared_context: 已经取到的周边要素。只在 ``reuse_context`` 时使用。
+            reuse_context: 为真时不再查 Overpass，直接用 ``prepared_context``。
+                预览里只改标题或图例时走这条，避免每改一项都等一次网络。
             parent: Qt 父对象。
         """
         super().__init__(parent)
@@ -89,6 +103,9 @@ class MapExportWorker(QThread):
         self._fetch_surroundings = fetch_surroundings
         self._offline_data = offline_data
         self._allow_network = allow_network
+        self._prepared_context = prepared_context
+        self._reuse_context = reuse_context
+        self._data = data
 
     def run(self) -> None:  # type: ignore[override]
         try:
@@ -102,25 +119,40 @@ class MapExportWorker(QThread):
     def _run_export(self) -> None:
         """实际流程。抽出独立方法，让 ``run`` 只管异常兜底。"""
         self.progress.emit("正在读取地图…")
-        data = self._vfs.read_file_bytes(self._node_id)
+        data = self._data if self._data is not None else self._vfs.read_file_bytes(self._node_id)
         if self.isInterruptionRequested():
             return
         document = read_ovital_bytes(data, filename=self._filename, should_stop=self.isInterruptionRequested)
         if self.isInterruptionRequested():
             return
+        options = self._options
+        if options.annotations is None and self._data is None:
+            node = self._vfs.get(self._node_id)
+            if node is not None:
+                from dataclasses import replace
+
+                from fx.services.map_annotations.sidecar import load_annotations_for_map
+
+                options = replace(options, annotations=load_annotations_for_map(self._vfs, node, data))
 
         context: ContextBundle | None = None
-        if self._fetch_surroundings:
-            bounds = document.bounds()
+        if self._reuse_context:
+            context = self._prepared_context
+            count = 0 if context is None else len(context.features)
+            self.progress.emit(f"沿用已取到的周边要素，共 {count} 个。")
+        elif not self._fetch_surroundings:
+            self.progress.emit("未勾选周边图层，跳过河流、道路和村庄。")
+        elif self._fetch_surroundings:
+            bounds = surrounding_query_bounds(document, options)
             if bounds is None:
                 self.progress.emit("地图没有坐标，跳过周边要素。")
             else:
-                self.progress.emit("正在获取周边河流、道路、村庄…")
                 context = fetch_context(
                     bounds,
                     should_stop=self.isInterruptionRequested,
                     offline_data=self._offline_data,
                     allow_network=self._allow_network,
+                    on_progress=self.progress.emit,
                 )
                 if self.isInterruptionRequested():
                     return
@@ -133,13 +165,89 @@ class MapExportWorker(QThread):
                     else:
                         self.progress.emit("没有取到周边要素，导出的图只包含项目自身内容。")
 
-        self.progress.emit("正在绘制导出图…")
-        result = render_map_image(document, context, self._options)
+        if self.isInterruptionRequested():
+            return
+        self.context_loaded.emit(context)
+        kind = "成品图" if options.sheet_chrome else "预览图"
+        self.progress.emit(f"正在绘制{kind}（{options.width}×{options.height}）…")
+        result = render_map_image(
+            document,
+            context,
+            options,
+            should_stop=self.isInterruptionRequested,
+            on_progress=self.progress.emit,
+        )
         if self.isInterruptionRequested():
             return
 
+        self.progress.emit("正在编码图片…")
         payload = _encode(result, self._options.image_format, self._options.jpeg_quality)
         self.finished_ok.emit(result, payload)
+
+
+def surrounding_query_bounds(document, options: ExportOptions) -> tuple[float, float, float, float] | None:
+    """
+    周边要素的查询范围，单位是 WGS84 经纬度。
+
+    框选导出时只查框选这一块。有斜框四角时按四角取经纬度外包，
+    不再用走廊放平后放大的外接盒。
+    """
+    from fx.services.ovital.projection import mercator_to_lonlat
+
+    if options.viewport_quad and len(options.viewport_quad) >= 4:
+        xs = [float(point[0]) for point in options.viewport_quad[:4]]
+        ys = [float(point[1]) for point in options.viewport_quad[:4]]
+        lons, lats = mercator_to_lonlat(xs, ys)
+        return _pad_lonlat_bounds(
+            float(min(lons)),
+            float(min(lats)),
+            float(max(lons)),
+            float(max(lats)),
+        )
+    if options.viewport is not None:
+        west, south, east, north = options.viewport
+        pad_x = max((east - west) * 0.02, 20.0)
+        pad_y = max((north - south) * 0.02, 20.0)
+        lons, lats = mercator_to_lonlat(
+            [west - pad_x, east + pad_x],
+            [south - pad_y, north + pad_y],
+        )
+        return float(min(lons)), float(min(lats)), float(max(lons)), float(max(lats))
+    bounds = document.bounds()
+    if bounds is None:
+        return None
+    from fx.services.ovital.projection import lonlat_bounds_to_wgs84
+
+    crs = options.source_crs or document.source_crs
+    return lonlat_bounds_to_wgs84(bounds, crs)
+
+
+def query_bounds_cover(
+    cached: tuple[float, float, float, float] | None,
+    needed: tuple[float, float, float, float] | None,
+) -> bool:
+    """上次取过的经纬度范围是否已经包住这一次要查的范围。"""
+    if cached is None or needed is None:
+        return False
+    west, south, east, north = _pad_lonlat_bounds(*cached)
+    return west <= needed[0] and south <= needed[1] and east >= needed[2] and north >= needed[3]
+
+
+def _pad_lonlat_bounds(
+    west: float,
+    south: float,
+    east: float,
+    north: float,
+) -> tuple[float, float, float, float]:
+    """给查询范围留一点边，避免贴边的路和村庄被裁掉。"""
+    pad_lon = max((east - west) * 0.02, 1e-4)
+    pad_lat = max((north - south) * 0.02, 1e-4)
+    return west - pad_lon, south - pad_lat, east + pad_lon, north + pad_lat
+
+
+def _surrounding_bounds(document, options: ExportOptions) -> tuple[float, float, float, float] | None:
+    """旧名，转给 :func:`surrounding_query_bounds`。"""
+    return surrounding_query_bounds(document, options)
 
 
 def _encode(result: ExportResult, image_format: ImageFormat, jpeg_quality: int) -> bytes:

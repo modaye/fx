@@ -43,6 +43,7 @@ from fx.services.map_context.model import (
 from fx.services.map_context.overpass import (
     _category_of,
     _element_geometry,
+    _tag_is_tunnel,
 )
 from fx.services.ovital.model import GeometryKind, MapPart
 
@@ -275,12 +276,15 @@ def _read_geojson(payload: dict[str, Any]) -> list[ContextFeature]:
         parts = _geometry_parts(geometry)
         if not parts:
             continue
+        place = properties.get("place")
         features.append(
             ContextFeature(
                 id=str(item.get("id") or f"local/{index}"),
                 category=category,
                 parts=parts,
                 name=_feature_name(properties),
+                place=place if isinstance(place, str) else "",
+                tunnel=_tag_is_tunnel(properties),
             )
         )
     return features
@@ -307,6 +311,8 @@ def _read_osm_json(payload: dict[str, Any]) -> list[ContextFeature]:
         feature_id = f"local/{element_type}/{element.get('id')}"
         tags = element.get("tags") or {}
         name = tags.get("name:zh") or tags.get("name") or tags.get("ref") or ""
+        place = str(tags.get("place") or "")
+        tunnel = _tag_is_tunnel(tags)
         existing = features.get(feature_id)
         if existing is None:
             features[feature_id] = ContextFeature(
@@ -314,6 +320,8 @@ def _read_osm_json(payload: dict[str, Any]) -> list[ContextFeature]:
                 category=category,
                 parts=(geometry,),
                 name=str(name),
+                place=place,
+                tunnel=tunnel,
             )
         else:
             features[feature_id] = ContextFeature(
@@ -321,6 +329,8 @@ def _read_osm_json(payload: dict[str, Any]) -> list[ContextFeature]:
                 category=existing.category,
                 parts=(*existing.parts, geometry),
                 name=existing.name or str(name),
+                place=existing.place or place,
+                tunnel=existing.tunnel or tunnel,
             )
     return list(features.values())
 
@@ -579,10 +589,14 @@ def load_offline_context(
         if min_lon is not None and min_lat is not None and max_lon is not None and max_lat is not None
         else None
     )
-    return ContextBundle(
-        features=tuple(sorted(selected, key=lambda item: item.id)),
-        bounds=computed,
-        attribution=LOCAL_ATTRIBUTION,
+    from fx.services.map_context.overpass import refine_context_bundle
+
+    return refine_context_bundle(
+        ContextBundle(
+            features=tuple(sorted(selected, key=lambda item: item.id)),
+            bounds=computed,
+            attribution=LOCAL_ATTRIBUTION,
+        )
     )
 
 

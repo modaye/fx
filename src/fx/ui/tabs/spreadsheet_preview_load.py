@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Protocol
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
 
+from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.spreadsheet_preview_load_worker import SpreadsheetPreviewLoadWorker
 
 if TYPE_CHECKING:
@@ -62,6 +63,7 @@ class SpreadsheetPreviewLoader:
         self._sink = sink
         self._seq = 0
         self._worker: SpreadsheetPreviewLoadWorker | None = None
+        self._retired: list[SpreadsheetPreviewLoadWorker] = []
 
     def start(
         self,
@@ -92,10 +94,15 @@ class SpreadsheetPreviewLoader:
     def shutdown(self) -> None:
         """作废全部在途结果并等线程退出，供 Tab 销毁前调用。"""
         self._seq += 1
-        worker = self._worker
-        if worker is not None and worker.isRunning():
-            worker.wait(120_000)
+        workers = [item for item in (self._worker, *self._retired) if item is not None]
         self._worker = None
+        self._retired = []
+        for worker in workers:
+            release_qthread(
+                worker,
+                wait_ms=5000,
+                disconnect=(worker.preview_ready, worker.finished_ok, worker.failed),
+            )
 
     def _spawn(
         self,
@@ -105,6 +112,8 @@ class SpreadsheetPreviewLoader:
         external_generation: int | None,
     ) -> None:
         if seq != self._seq:
+            return
+        if getattr(self._sink, "destroyed_for_reload", False):
             return
         self._interrupt_running()
         sink = self._sink
@@ -186,8 +195,19 @@ class SpreadsheetPreviewLoader:
 
     def _interrupt_running(self) -> None:
         running = self._worker
-        if running is not None and running.isRunning():
+        self._worker = None
+        if running is None:
+            return
+        if running.isRunning():
             running.requestInterruption()
+            self._retired.append(running)
+            running.finished.connect(lambda w=running: self._forget_retired(w))
+        else:
+            running.deleteLater()
+
+    def _forget_retired(self, worker: SpreadsheetPreviewLoadWorker) -> None:
+        if worker in self._retired:
+            self._retired.remove(worker)
 
 
 __all__ = ["PreviewLoadSink", "SpreadsheetPreviewLoader"]

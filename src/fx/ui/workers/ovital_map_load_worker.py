@@ -34,15 +34,17 @@ class OvitalMapLoadWorker(QThread):
         node_id: str,
         filename: str,
         parent: QObject | None = None,
+        data: bytes | None = None,
     ) -> None:
         super().__init__(parent)
         self._vfs = vfs
         self._node_id = node_id
         self._filename = filename
+        self._data = data
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            data = self._vfs.read_file_bytes(self._node_id)
+            data = self._data if self._data is not None else self._vfs.read_file_bytes(self._node_id)
             if self.isInterruptionRequested():
                 return
             document = read_ovital_bytes(

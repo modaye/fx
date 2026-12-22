@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+import math
+import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,7 @@ __all__ = [
     "build_overpass_query",
     "fetch_context",
     "parse_overpass_payload",
+    "refine_context_bundle",
 ]
 
 OSM_ATTRIBUTION = "河流/道路/村庄数据 © OpenStreetMap 贡献者（ODbL）"
@@ -99,21 +102,19 @@ def _load_offline(offline_data: Path, bounds: tuple[float, float, float, float])
 #:
 #: 公共实例负载波动很大。可自建实例后替换这里，或改用本地矢量底图（见文档）。
 DEFAULT_ENDPOINTS: tuple[str, ...] = (
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.osm.ch/api/interpreter",
+    "https://overpass.openstreetmap.fr/api/interpreter",
+    "https://overpass.osm.jp/api/interpreter",
+    "https://overpass-api.de/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
 )
 
-#: 单个请求的超时。走廊级别的范围实测十几秒，20 秒够用。
-#: 原先设 120 秒，端点挂掉时用户要干等两分钟——这个代价比"偶尔超时重试"高得多。
-_REQUEST_TIMEOUT_S = 20.0
+#: 单个请求的超时。端点挂掉时要尽快换下一个，不能在一个超时上耗满 20 秒。
+_REQUEST_TIMEOUT_S = 10.0
 
-#: 一次取数的**总**时间预算（秒）。超了就停止尝试剩余端点。
-#:
-#: 没有这个上限时，4 个端点各等 30 秒 = 2 分钟，导出过程看起来像卡死。
-#: 实测：主端点 502 立刻失败，但两个超时端点会各耗满 20 秒。
-_BUDGET_S = 45.0
+#: 一次查询的总时间预算（秒）。村庄和线路分开查，各自有一份预算。
+_BUDGET_S = 18.0
 
 #: 连续失败这么多次的端点，本次会话内排到最后再试。
 #: 公共 Overpass 端点被限流是常态，但让它每次都排在第一个去撞墙毫无意义。
@@ -121,6 +122,9 @@ _DEMOTE_AFTER_FAILURES = 1
 
 #: 本会话内各端点的失败计数。键是端点 URL，值是连续失败次数。
 _endpoint_failures: dict[str, int] = {}
+
+#: 最近一次真正返回过数据的端点。下一次查询先问它，少撞那些正在 502 的。
+_preferred_endpoint: str | None = None
 
 _MIN_BBOX_SPAN_DEG = 0.002
 """包围盒的最小边长（约 200 米）。退化成一个点时扩大到这个范围再查。"""
@@ -142,7 +146,11 @@ _CATEGORY_FILTERS: tuple[tuple[ContextCategory, str], ...] = (
     ),
     (
         ContextCategory.ARTERIAL,
-        'way["highway"~"^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$"]',
+        'way["highway"~"^(primary|primary_link|secondary|secondary_link)$"]',
+    ),
+    (
+        ContextCategory.COUNTY,
+        'way["highway"~"^(tertiary|tertiary_link)$"]',
     ),
     (
         ContextCategory.ROAD,
@@ -154,11 +162,11 @@ _CATEGORY_FILTERS: tuple[tuple[ContextCategory, str], ...] = (
     ),
     (
         ContextCategory.TOWN,
-        'node["place"~"^(town|city|suburb|county)$"]',
+        'node["place"~"^(town|city|county)$"]',
     ),
     (
         ContextCategory.VILLAGE,
-        'node["place"~"^(village|hamlet|isolated_dwellings)$"]',
+        'node["place"~"^(village|hamlet|isolated_dwellings|suburb)$"]',
     ),
 )
 
@@ -220,9 +228,58 @@ def build_overpass_query(bounds: tuple[float, float, float, float], *, timeout_s
     return "\n".join(lines)
 
 
+def _build_group_query(
+    bounds: tuple[float, float, float, float],
+    categories: tuple[ContextCategory, ...],
+    *,
+    timeout_s: int = 25,
+) -> str:
+    """只查给定类别。村庄和线路拆开，线路超时也不至于把地名一起丢掉。"""
+    min_lon, min_lat, max_lon, max_lat = _expand_bbox(bounds)
+    bbox = f"{min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f}"
+    wanted = set(categories)
+    lines = [f"[out:json][timeout:{timeout_s}];", "("]
+    for selection in _selections():
+        if selection.category not in wanted:
+            continue
+        lines.append(f"  {selection.statement}({bbox});")
+    lines.append(");")
+    lines.append("out geom;")
+    return "\n".join(lines)
+
+
 def _selections() -> tuple[_Selection, ...]:
     """把类别过滤表展开成选择语句列表。"""
     return tuple(_Selection(category, statement) for category, statement in _CATEGORY_FILTERS)
+
+
+def _tag_is_tunnel(tags: dict[str, Any]) -> bool:
+    """OSM ``tunnel`` 标签是否表示隧道路段。``no`` / 空不算。"""
+    value = str(tags.get("tunnel", "")).strip().lower()
+    return bool(value) and value not in {"no", "false", "0"}
+
+
+_NATIONAL_REF = re.compile(r"(?:^|[;/,|\s])G\d", re.IGNORECASE)
+_PROVINCIAL_REF = re.compile(r"(?:^|[;/,|\s])S\d", re.IGNORECASE)
+
+
+def _national_or_provincial(tags: dict[str, Any], highway: str) -> ContextCategory:
+    """
+    把干线收成国道或省道。
+
+    优先看编号：``G`` 开头是国道，``S`` 开头是省道，``X`` 开头是县道。
+    没有这些编号时，主次干路收到县道，避免城区道路被画成省道。
+    """
+    ref = str(tags.get("ref", "") or "")
+    name = str(tags.get("name", "") or "")
+    if _PROVINCIAL_REF.search(ref) or "省道" in name:
+        return ContextCategory.PROVINCIAL
+    if _NATIONAL_REF.search(ref) or "国道" in name:
+        return ContextCategory.NATIONAL
+    if re.search(r"(?:^|[;/,|\s])X\d", ref, re.IGNORECASE) or "县道" in name:
+        return ContextCategory.COUNTY
+    # 没有 G/S 编号的主次干路多半是城区道路，不能直接算进国道或省道。
+    return ContextCategory.COUNTY
 
 
 def _category_of(element: dict[str, Any]) -> ContextCategory | None:
@@ -236,9 +293,9 @@ def _category_of(element: dict[str, Any]) -> ContextCategory | None:
     tags = element.get("tags") or {}
     if element.get("type") == "node":
         place = tags.get("place", "")
-        if place in {"town", "city", "suburb", "county"}:
+        if place in {"town", "city", "county"}:
             return ContextCategory.TOWN
-        if place in {"village", "hamlet", "isolated_dwellings"}:
+        if place in {"village", "hamlet", "isolated_dwellings", "suburb"}:
             return ContextCategory.VILLAGE
         return None
     waterway = tags.get("waterway", "")
@@ -257,10 +314,10 @@ def _category_of(element: dict[str, Any]) -> ContextCategory | None:
         "primary_link",
         "secondary",
         "secondary_link",
-        "tertiary",
-        "tertiary_link",
     }:
-        return ContextCategory.ARTERIAL
+        return _national_or_provincial(tags, highway)
+    if highway in {"tertiary", "tertiary_link"}:
+        return ContextCategory.COUNTY
     if highway in {"unclassified", "residential", "service", "track", "road"}:
         return ContextCategory.ROAD
     return None
@@ -329,6 +386,8 @@ def parse_overpass_payload(payload: dict[str, Any]) -> ContextBundle:
         feature_id = f"{element_type}/{element_id}"
         tags = element.get("tags") or {}
         name = tags.get("name:zh") or tags.get("name") or tags.get("ref") or ""
+        place = str(tags.get("place") or "")
+        tunnel = _tag_is_tunnel(tags)
         existing = features.get(feature_id)
         if existing is None:
             features[feature_id] = ContextFeature(
@@ -336,6 +395,8 @@ def parse_overpass_payload(payload: dict[str, Any]) -> ContextBundle:
                 category=category,
                 parts=(geometry,),
                 name=str(name),
+                place=place,
+                tunnel=tunnel,
             )
         else:
             merged = ContextFeature(
@@ -343,6 +404,8 @@ def parse_overpass_payload(payload: dict[str, Any]) -> ContextBundle:
                 category=existing.category,
                 parts=_merge_parts((*existing.parts, geometry)),
                 name=existing.name or str(name),
+                place=existing.place or place,
+                tunnel=existing.tunnel or tunnel,
             )
             features[feature_id] = merged
         for lon, lat in geometry.vertices:
@@ -355,7 +418,219 @@ def parse_overpass_payload(payload: dict[str, Any]) -> ContextBundle:
     if min_lon is not None and min_lat is not None and max_lon is not None and max_lat is not None:
         bounds = (min_lon, min_lat, max_lon, max_lat)
     ordered = tuple(sorted(features.values(), key=lambda item: item.id))
-    return ContextBundle(features=ordered, bounds=bounds, attribution=OSM_ATTRIBUTION)
+    return refine_context_bundle(
+        ContextBundle(features=ordered, bounds=bounds, attribution=OSM_ATTRIBUTION)
+    )
+
+
+_SHORT_RIVER_M = 400.0
+"""无名或短于这个长度的河道降到溪流，避免碎河道铺满施工图。"""
+
+_JOIN_EPS_DEG = 1.5e-5
+"""端点相接的判定，大约 1.5 米。"""
+
+
+def refine_context_bundle(bundle: ContextBundle) -> ContextBundle:
+    """
+    把解析结果收成适合施工图的分级。
+
+    河流先按等级收一遍：有主干河时，短支流降到溪流层，图上只留主干。
+    无名或过短的河道同样降级。最后把同名同类别、端点相接的公路和铁路拼成一条，
+    避免省道在图上一段一段断开。
+    """
+    refined = tuple(_demote_minor_river(feature) for feature in bundle.features)
+    ranked = _rank_rivers(refined)
+    joined = _join_connected_lines(ranked)
+    return ContextBundle(features=joined, bounds=bundle.bounds, attribution=bundle.attribution)
+
+
+#: 主干河至少要这么长。短于它的一律按支流处理。
+_MAJOR_RIVER_M = 3000.0
+
+
+def _rank_rivers(features: tuple[ContextFeature, ...]) -> tuple[ContextFeature, ...]:
+    """
+    河流按等级只留主干。
+
+    有名称且足够长的河视为主干：它们全部留下，其余无名短支流降到溪流。
+    一条主干都没有时，至少留下最长的那条，避免整层空白。
+
+    没有主干河、也没有任何河留在河流层时，把最长的那条从溪流提回来。
+    """
+    rivers = [f for f in features if f.category is ContextCategory.RIVER]
+    streams = [f for f in features if f.category is ContextCategory.STREAM]
+    if not rivers:
+        if not streams:
+            return features
+        longest = max(streams, key=_feature_length_m)
+        return tuple(
+            ContextFeature(
+                id=feature.id,
+                category=ContextCategory.RIVER,
+                parts=feature.parts,
+                name=feature.name,
+                place=feature.place,
+                tunnel=feature.tunnel,
+            )
+            if feature.id == longest.id
+            else feature
+            for feature in features
+        )
+    if len(rivers) == 1:
+        return features
+    lengths = {id(f): _feature_length_m(f) for f in rivers}
+    majors = [
+        f for f in rivers if f.name.strip() and lengths[id(f)] >= _MAJOR_RIVER_M
+    ]
+    if majors:
+        keep = {id(f) for f in majors}
+    else:
+        longest = max(rivers, key=lambda f: lengths[id(f)])
+        keep = {id(longest)}
+    demoted = {id(f) for f in rivers if id(f) not in keep}
+    if not demoted:
+        return features
+    result: list[ContextFeature] = []
+    for feature in features:
+        if id(feature) in demoted:
+            result.append(
+                ContextFeature(
+                    id=feature.id,
+                    category=ContextCategory.STREAM,
+                    parts=feature.parts,
+                    name=feature.name,
+                    place=feature.place,
+                    tunnel=feature.tunnel,
+                )
+            )
+            continue
+        result.append(feature)
+    return tuple(result)
+
+
+def _demote_minor_river(feature: ContextFeature) -> ContextFeature:
+    """主干河流留下；无名或过短的河道改到溪流层。"""
+    if feature.category is not ContextCategory.RIVER:
+        return feature
+    if feature.name.strip() and _feature_length_m(feature) >= _SHORT_RIVER_M:
+        return feature
+    return ContextFeature(
+        id=feature.id,
+        category=ContextCategory.STREAM,
+        parts=feature.parts,
+        name=feature.name,
+        place=feature.place,
+        tunnel=feature.tunnel,
+    )
+
+
+def _feature_length_m(feature: ContextFeature) -> float:
+    """折线长度，单位米。点要素长度为 0。"""
+    total = 0.0
+    for part in feature.parts:
+        vertices = part.vertices
+        for start, end in zip(vertices, vertices[1:]):
+            total += _haversine_m(start, end)
+    return total
+
+
+def _haversine_m(start: tuple[float, float], end: tuple[float, float]) -> float:
+    """两经纬度点之间的球面距离。"""
+    lon1, lat1 = math.radians(start[0]), math.radians(start[1])
+    lon2, lat2 = math.radians(end[0]), math.radians(end[1])
+    dlon = lon2 - lon1
+    dlat = lat2 - lat1
+    hav = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 6371000.0 * 2 * math.asin(min(1.0, math.sqrt(hav)))
+
+
+def _join_connected_lines(features: tuple[ContextFeature, ...]) -> tuple[ContextFeature, ...]:
+    """同名、同类、端点相接的线拼成一条。无名线保持原样，避免把无关碎段粘在一起。"""
+    joinable = {
+        ContextCategory.HIGHWAY,
+        ContextCategory.NATIONAL,
+        ContextCategory.PROVINCIAL,
+        ContextCategory.COUNTY,
+        ContextCategory.RAILWAY,
+        ContextCategory.RIVER,
+    }
+    kept: list[ContextFeature] = []
+    groups: dict[tuple[ContextCategory, str], list[ContextFeature]] = {}
+    for feature in features:
+        name = feature.name.strip()
+        if feature.category not in joinable or not name:
+            kept.append(feature)
+            continue
+        groups.setdefault((feature.category, name), []).append(feature)
+    for group in groups.values():
+        kept.extend(_join_group(group))
+    return tuple(sorted(kept, key=lambda item: item.id))
+
+
+def _join_group(group: list[ContextFeature]) -> list[ContextFeature]:
+    """把一组同名线按端点拼接。拼不上的仍各自保留。"""
+    chains: list[list[tuple[float, float]]] = []
+    tunnels: list[bool] = []
+    ids: list[str] = []
+    for feature in group:
+        for part in feature.parts:
+            if part.kind is GeometryKind.POINT or len(part.vertices) < 2:
+                continue
+            chains.append(list(part.vertices))
+            tunnels.append(feature.tunnel)
+            ids.append(feature.id)
+    merged = True
+    while merged and len(chains) > 1:
+        merged = False
+        for i in range(len(chains)):
+            for j in range(i + 1, len(chains)):
+                joined = _join_vertices(chains[i], chains[j])
+                if joined is None:
+                    continue
+                chains[i] = joined
+                tunnels[i] = tunnels[i] or tunnels[j]
+                del chains[j]
+                del tunnels[j]
+                del ids[j]
+                merged = True
+                break
+            if merged:
+                break
+    sample = group[0]
+    result: list[ContextFeature] = []
+    for index, vertices in enumerate(chains):
+        result.append(
+            ContextFeature(
+                id=ids[index],
+                category=sample.category,
+                parts=(MapPart(GeometryKind.LINE, tuple(vertices)),),
+                name=sample.name,
+                place=sample.place,
+                tunnel=tunnels[index],
+            )
+        )
+    return result or group
+
+
+def _join_vertices(
+    left: list[tuple[float, float]],
+    right: list[tuple[float, float]],
+) -> list[tuple[float, float]] | None:
+    """两段线端点靠近时接成一串。接不上返回 ``None``。"""
+    if _near(left[-1], right[0]):
+        return left + right[1:]
+    if _near(left[-1], right[-1]):
+        return left + list(reversed(right[:-1]))
+    if _near(left[0], right[-1]):
+        return right + left[1:]
+    if _near(left[0], right[0]):
+        return list(reversed(right)) + left[1:]
+    return None
+
+
+def _near(left: tuple[float, float], right: tuple[float, float]) -> bool:
+    """两个端点是否可以视为相接。"""
+    return abs(left[0] - right[0]) <= _JOIN_EPS_DEG and abs(left[1] - right[1]) <= _JOIN_EPS_DEG
 
 
 # ------------------------------------------------------------------ 网络与缓存
@@ -377,6 +652,9 @@ def _ordered_endpoints(endpoints: Iterable[str]) -> list[str]:
     candidates = list(dict.fromkeys(endpoints))
     healthy = [url for url in candidates if _endpoint_failures.get(url, 0) < _DEMOTE_AFTER_FAILURES]
     degraded = [url for url in candidates if _endpoint_failures.get(url, 0) >= _DEMOTE_AFTER_FAILURES]
+    if _preferred_endpoint in healthy:
+        healthy.remove(_preferred_endpoint)
+        healthy.insert(0, _preferred_endpoint)
     # 降级组里失败次数少的排前面
     degraded.sort(key=lambda url: _endpoint_failures.get(url, 0))
     return healthy + degraded
@@ -388,7 +666,9 @@ def reset_endpoint_health() -> None:
 
     测试用。生产流程里不需要调——失败的端点会随着成功一次自动恢复。
     """
+    global _preferred_endpoint
     _endpoint_failures.clear()
+    _preferred_endpoint = None
 
 
 def _request_overpass(
@@ -396,6 +676,8 @@ def _request_overpass(
     *,
     endpoints: Iterable[str],
     require_data: bool = True,
+    budget_s: float | None = None,
+    should_stop=None,
 ) -> dict[str, Any] | None:
     """
     依次尝试各端点，返回第一个**真正拿到数据**的结果。
@@ -433,13 +715,16 @@ def _request_overpass(
     import urllib.parse
     import urllib.request
 
+    global _preferred_endpoint
     body = urllib.parse.urlencode({"data": query}).encode("utf-8")
     headers = {"User-Agent": "fx-map-context/1.0"}
     failures: list[str] = []
     empty_endpoints: list[str] = []
-    deadline = time.monotonic() + _BUDGET_S
+    deadline = time.monotonic() + (_BUDGET_S if budget_s is None else budget_s)
 
     for endpoint in _ordered_endpoints(endpoints):
+        if should_stop is not None and should_stop():
+            return None
         remaining = deadline - time.monotonic()
         if remaining <= 1.0:
             failures.append(f"{endpoint} (放弃：总耗时已超过 {_BUDGET_S:.0f}s 预算)")
@@ -448,6 +733,8 @@ def _request_overpass(
             request = urllib.request.Request(endpoint, data=body, headers=headers)
             with urllib.request.urlopen(request, timeout=min(_REQUEST_TIMEOUT_S, remaining)) as response:
                 raw = response.read()
+            if should_stop is not None and should_stop():
+                return None
             payload = _decode_payload(raw, endpoint)
         except Exception as exc:  # noqa: BLE001 - 端点故障形态很多，统一降级到下一个
             _endpoint_failures[endpoint] = _endpoint_failures.get(endpoint, 0) + 1
@@ -464,6 +751,7 @@ def _request_overpass(
             continue
 
         _endpoint_failures.pop(endpoint, None)
+        _preferred_endpoint = endpoint
         if failures:
             logger.debug(f"Overpass 第 {len(failures) + 1} 个端点成功（前 {len(failures)} 个失败）")
         return payload
@@ -570,6 +858,7 @@ def fetch_context(
     should_stop=None,
     offline_data: Path | None = None,
     allow_network: bool = True,
+    on_progress: Callable[[str], None] | None = None,
 ) -> ContextBundle:
     """
     获取一块区域的上下文要素。
@@ -601,6 +890,7 @@ def fetch_context(
             ``None`` 表示不用本地数据。
         allow_network: 是否允许联网。``False`` 时完全离线，
             没有本地数据就返回空（不尝试 Overpass）。
+        on_progress: 可选进度回调。缓存命中、本地读取和在线查询都会报一步。
 
     返回:
         :class:`ContextBundle`。``is_empty`` 为真时，看 ``attribution``
@@ -609,35 +899,77 @@ def fetch_context(
     if should_stop is not None and should_stop():
         return ContextBundle.empty(OSM_ATTRIBUTION)
 
+    def report(message: str) -> None:
+        if on_progress is not None:
+            on_progress(message)
+
     cache_path = _cache_path(bounds)
     if use_cache:
         cached = _read_cache(cache_path)
         if cached is not None:
             logger.debug("地图上下文命中缓存: {} 要素 {} 个", cache_path.name, len(cached.features))
+            report(f"周边要素已用本地缓存，共 {len(cached.features)} 个。")
             return cached
 
     # 本地离线数据优先于在线查询。工地没网，本地数据才是可靠来源。
     if offline_data is not None:
+        report("正在从本地数据读取周边河流、道路和村庄…")
         local = _load_offline(offline_data, bounds)
         if local is not None:
+            report(f"已从本地数据读到周边要素 {len(local.features)} 个。")
             return local
 
     if not allow_network:
         logger.info("已禁用联网，且没有可用的本地周边数据，跳过周边要素。")
+        report("未联网，也没有本地周边数据，跳过河流、道路和村庄。")
         return ContextBundle.empty(_OFFLINE_NO_DATA_NOTE)
 
-    query = build_overpass_query(bounds)
-    payload = _request_overpass(query, endpoints=endpoints)
-    if payload is None:
-        # 网络全失败。不写缓存，下次还要重试。
-        return ContextBundle.empty(_NETWORK_FAILED_NOTE)
-
+    # 村庄地名和河流道路分开查。整包查询经常因为线路太长超时，
+    # 超时后地名也一起没了。分开以后，至少能把已经返回的那一半留下。
+    place_query = _build_group_query(bounds, (ContextCategory.TOWN, ContextCategory.VILLAGE))
+    line_categories = tuple(
+        category for category in ContextCategory if category not in {ContextCategory.TOWN, ContextCategory.VILLAGE}
+    )
+    line_query = _build_group_query(bounds, line_categories)
+    report("正在联网获取村庄地名…")
+    place_payload = _request_overpass(
+        place_query, endpoints=endpoints, budget_s=12.0, should_stop=should_stop
+    )
     if should_stop is not None and should_stop():
         return ContextBundle.empty(OSM_ATTRIBUTION)
+    report("正在联网获取河流和道路…")
+    line_payload = _request_overpass(
+        line_query, endpoints=endpoints, budget_s=18.0, should_stop=should_stop
+    )
+    if place_payload is None and line_payload is None:
+        report(_NETWORK_FAILED_NOTE)
+        return ContextBundle.empty(_NETWORK_FAILED_NOTE)
 
-    bundle = parse_overpass_payload(payload)
+    elements: list[object] = []
+    if place_payload is not None:
+        elements.extend(place_payload.get("elements") or [])
+    if line_payload is not None:
+        elements.extend(line_payload.get("elements") or [])
+    merged = {"elements": elements}
+    bundle = parse_overpass_payload(merged)
+    if place_payload is None or line_payload is None:
+        missing = "村庄地名" if place_payload is None else "河流或道路"
+        bundle = ContextBundle(
+            features=bundle.features,
+            bounds=bundle.bounds,
+            attribution=f"{missing}这次没有取全（在线服务超时或过载），已保留取到的部分。",
+        )
+        logger.info(
+            "地图上下文不完整: {} 个要素（{} 类），缺 {}",
+            len(bundle.features),
+            len(bundle.present_categories()),
+            missing,
+        )
+        report(bundle.attribution)
+        return bundle
+
     if use_cache:
-        # 空结果也缓存：所有端点都查过了才走到这里，说明这块区域大概率真的没有。
-        _write_cache(cache_path, payload)
+        _write_cache(cache_path, merged)
     logger.info("地图上下文: 解析出 {} 个要素（{} 类）", len(bundle.features), len(bundle.present_categories()))
+    report(f"已取到周边要素 {len(bundle.features)} 个。")
     return bundle

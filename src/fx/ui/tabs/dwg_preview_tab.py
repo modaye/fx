@@ -23,14 +23,27 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QMessageBox, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 from loguru import logger
 
-from fx.services.cad.service import CadDocumentLoader
+from fx.domain.scene_rules import FEATURE_GENERAL_PLAN_HINT
+from fx.services.cad.service import CadDocumentLoader, create_cad_canvas, release_cad_canvas
+from fx.services.crossing_net import inspect_crossing_scene, resolve_crossing_scene
+from fx.services.scene_rules import has_feature
 from fx.services.virtual_fs import VirtualFsService
+from fx.ui.crossing_net_prefs import read_crossing_net_prefs, read_scene_rules
 from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
+from fx.ui.widgets.crossing_net_panel import CrossingNetPanel
+from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.cad_document_load_worker import CadDocumentLoadWorker
 
 #: 状态栏提示的默认显示时长（毫秒）。
@@ -62,6 +75,8 @@ class DwgPreviewTab(QWidget):
         self._loader = CadDocumentLoader(vfs)
         self._worker: CadDocumentLoadWorker | None = None
         self._canvas: QWidget | None = None
+        self._crossing_panel: CrossingNetPanel | None = None
+        self._scene_hint: QLabel | None = None
         self._dirty = False
         self._load_seq = 0
         self._disposed = False
@@ -87,7 +102,11 @@ class DwgPreviewTab(QWidget):
         return self._dirty
 
     def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
@@ -101,12 +120,135 @@ class DwgPreviewTab(QWidget):
         self._stack.addWidget(self._busy)
         self._placeholder = QWidget(self._stack)
         self._stack.addWidget(self._placeholder)
-        layout.addWidget(self._stack)
+        layout.addWidget(self._stack, 1)
         self._stack.setCurrentWidget(self._busy)
+        self._maybe_attach_crossing_panel(layout)
+        self._maybe_attach_scene_hint(outer)
+        outer.addLayout(layout, 1)
 
     def _emit_status(self, message: str, timeout_ms: int = _STATUS_TIMEOUT_MS) -> None:
         """往状态栏发一条短消息。"""
         self._signals.status_message.emit(message, timeout_ms)
+
+    def _maybe_attach_crossing_panel(self, layout: QHBoxLayout) -> None:
+        """路径命中「跨越封网」规则时挂上右侧工具面板。"""
+        prefs = read_crossing_net_prefs()
+        context = resolve_crossing_scene(self._vfs, self._node_id, prefs)
+        if context is None:
+            return
+        panel = CrossingNetPanel(
+            self._vfs,
+            context,
+            get_canvas=lambda: self._canvas,
+            get_document=self._current_document,
+            parent=self,
+        )
+        # 两列按钮要放下「855.790, 256.350」这类坐标，窄面板会裁掉首位数字。
+        panel.setFixedWidth(448)
+        panel.status.connect(self._emit_status)
+        panel.result_saved.connect(self._on_crossing_result_saved)
+        panel.working_document_ready.connect(self._on_crossing_working_document)
+        panel.document_restored.connect(self._on_crossing_document_restored)
+        panel.structure_changed.connect(self._on_crossing_structure_changed)
+        panel.workbook_changed.connect(self._on_crossing_workbook_changed)
+        self._crossing_panel = panel
+        layout.addWidget(panel)
+        # 外部（Excel）改了点位工作簿：面板要丢掉缓存字节并按新内容刷新，
+        # 否则下次拾取会把用户在 Excel 里的删除写回去。
+        signal = getattr(self._signals, "external_content_changed", None)
+        workbook = getattr(context, "data_workbook", None)
+        if signal is not None and workbook is not None:
+            signal.connect(
+                lambda node_id, wb_id=workbook.id: self._on_external_workbook_touched(node_id, wb_id)
+            )
+
+    def _on_external_workbook_touched(self, node_id: str, workbook_id: str) -> None:
+        """点位工作簿被外部改动时刷新面板。其它节点的改动不处理。"""
+        if node_id != workbook_id:
+            return
+        panel = self._crossing_panel
+        if panel is None:
+            return
+        with contextlib.suppress(Exception):
+            panel.on_workbook_changed_externally()
+
+    def _maybe_attach_scene_hint(self, layout: QVBoxLayout) -> None:
+        """未挂专用面板时给出场景提示：跨越封网未命中原因，或总平面轻量提示。"""
+        if self._crossing_panel is not None:
+            return
+        prefs = read_crossing_net_prefs()
+        inspected = inspect_crossing_scene(self._vfs, self._node_id, prefs)
+        if inspected is not None:
+            match, names = inspected
+            if prefs.scene_folder_name in names and not match.matched:
+                hint = QLabel(
+                    "当前图纸在「{scene}」目录下，但未挂跨越封网工具：{reason}。"
+                    "DXF 与 DWG 使用同一规则，路径需为「{scene} / 档号 / {source}|{result} / 图纸」。".format(
+                        scene=prefs.scene_folder_name,
+                        reason=match.reason,
+                        source=prefs.source_folder_name,
+                        result=prefs.result_folder_name,
+                    )
+                )
+                hint.setWordWrap(True)
+                hint.setStyleSheet(
+                    "padding: 6px 10px; background: #f5f0e8; color: #5c4a32; border-bottom: 1px solid #e0d6c8;"
+                )
+                self._scene_hint = hint
+                layout.addWidget(hint)
+                return
+        rules = read_scene_rules()
+        if not has_feature(
+            self._vfs,
+            self._node_id,
+            FEATURE_GENERAL_PLAN_HINT,
+            rules,
+        ):
+            return
+        hint = QLabel("总平面图场景已识别（通用规则）。平面布置专用工具可在后续版本启用。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(
+            "padding: 6px 10px; background: #f5f0e8; color: #5c4a32; border-bottom: 1px solid #e0d6c8;"
+        )
+        self._scene_hint = hint
+        layout.addWidget(hint)
+
+    def _current_document(self) -> Any | None:
+        """当前画布上的 CAD 文档句柄。"""
+        canvas = self._canvas
+        if canvas is None:
+            return None
+        return getattr(canvas, "document", None)
+
+    def _on_crossing_result_saved(self, node_id: str) -> None:
+        """结果 DWG/Word 写入后刷新树装饰，并清除本页脏标记。"""
+        self._dirty = False
+        with contextlib.suppress(Exception):
+            self._host.notify_file_decoration_refresh(node_id)
+            self._host.notify_file_decoration_refresh(self._node_id)
+
+    def _on_crossing_working_document(self, _document: Any) -> None:
+        """已切换到初始图工作副本：置脏，但禁止误写回初始节点。"""
+        self._dirty = True
+        self._emit_status("已进入初始图工作副本，请「保存到结果」落盘")
+
+    def _on_crossing_document_restored(self) -> None:
+        """画布已切回打开时的图纸。没有写回，页签不再算未保存。"""
+        self._dirty = False
+        self._emit_status("已恢复原始图纸")
+
+    def _on_crossing_structure_changed(self) -> None:
+        """按表建档 / 档号重命名后刷新左侧目录树。"""
+        with contextlib.suppress(Exception):
+            self._host.refresh_tree()
+
+    def _on_crossing_workbook_changed(self, node_id: str) -> None:
+        """点位写入后让已打开的表格预览重新读取工作区字节。"""
+        signal = getattr(self._signals, "external_content_changed", None)
+        if signal is None:
+            return
+        with contextlib.suppress(Exception):
+            signal.emit(node_id)
 
     # ------------------------------------------------------------ 加载流程
 
@@ -116,12 +258,18 @@ class DwgPreviewTab(QWidget):
             return
         self._load_seq += 1
         seq = self._load_seq
+        try:
+            payload = self._vfs.read_file_bytes(self._node_id)
+        except Exception as exc:  # noqa: BLE001
+            self._show_error(f"无法读取图纸：{exc}")
+            return
         worker = CadDocumentLoadWorker(
             self._vfs,
             self._node_id,
             self._display_name,
             self._loader,
             self,
+            data=payload,
         )
         self._worker = worker
         worker.finished_ok.connect(lambda doc, path, s=seq: self._on_loaded(doc, path, s))
@@ -140,6 +288,15 @@ class DwgPreviewTab(QWidget):
             self._show_error("缺少 cad_editor 画布组件，无法显示图纸。")
             return
 
+        # 必须先挂到 stack 并显示，再 set_document。
+        # CadCanvas.set_document 会立刻按当前控件宽高做 zoom_to_extents；
+        # 未布局时宽高为 0，会按 1×1 像素适配，图就缩成画面中心的小点。
+        # FX 并不持久化缩放；这是打开时序问题，不是「记住了上次缩放」。
+        self._canvas = canvas
+        self._stack.insertWidget(1, canvas)
+        self._stack.setCurrentWidget(canvas)
+        canvas.document_modified.connect(self._on_document_modified)  # type: ignore[attr-defined]
+
         try:
             canvas.set_document(document)  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001
@@ -147,20 +304,26 @@ class DwgPreviewTab(QWidget):
             self._show_error(f"无法显示图纸：{type(exc).__name__}")
             return
 
-        self._canvas = canvas
-        self._stack.insertWidget(1, canvas)
-        self._stack.setCurrentWidget(canvas)
-        canvas.document_modified.connect(self._on_document_modified)  # type: ignore[attr-defined]
+        # 本帧布局可能尚未算出真实尺寸，下一事件循环再按主簇适配一次。
+        QTimer.singleShot(0, lambda c=canvas, s=seq: self._refit_canvas_after_layout(c, s))
         self._emit_status(f"已打开图纸 {self._display_name}")
+
+    def _refit_canvas_after_layout(self, canvas: QWidget, seq: int) -> None:
+        """布局完成后按主体簇重新适配视口，避免打开时缩成小图。"""
+        if seq != self._load_seq or self._disposed or self._canvas is not canvas:
+            return
+        zoom = getattr(canvas, "zoom_to_extents", None)
+        if not callable(zoom):
+            return
+        with contextlib.suppress(Exception):
+            zoom("cluster")
 
     def _create_canvas(self) -> QWidget | None:
         """构造 CAD 画布（带浮动命令面板，支持编辑）。"""
-        try:
-            from cad_editor import CadCanvas  # noqa: PLC0415 - 延迟导入，缺依赖不影响启动
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("cad_editor 不可用: {}: {}", type(exc).__name__, exc)
-            return None
-        return CadCanvas(self._stack, with_palette=True)
+        canvas = create_cad_canvas(self._stack, with_palette=True)
+        if canvas is None:
+            logger.warning("cad_editor 不可用，无法构造图纸画布")
+        return canvas
 
     def _on_failed(self, message: str, seq: int) -> None:
         if seq != self._load_seq:
@@ -189,7 +352,19 @@ class DwgPreviewTab(QWidget):
         把当前图纸写回虚拟文件系统节点。
 
         返回是否写回成功；未加载完成或文档为空时返回 ``False``。
+        若当前是跨越封网「初始图工作副本」，拒绝覆盖初始文件，引导保存到结果。
         """
+        panel = self._crossing_panel
+        if panel is not None and getattr(panel, "working_from_clone", False):
+            QMessageBox.warning(
+                self,
+                "请勿覆盖初始图",
+                "当前图纸是初始图的工作副本。\n"
+                "请使用右侧「保存到结果」或「保存到 Word」写入结果目录，"
+                "不要把封网实体写回初始文件。",
+            )
+            return False
+
         canvas = self._canvas
         document = getattr(canvas, "document", None) if canvas is not None else None
         if document is None:
@@ -239,34 +414,45 @@ class DwgPreviewTab(QWidget):
         if choice == QMessageBox.StandardButton.Cancel:
             return False
         if choice == QMessageBox.StandardButton.Save:
+            panel = self._crossing_panel
+            if panel is not None and getattr(panel, "working_from_clone", False):
+                return panel.save_working_copy()
             return self.save_to_vfs()
         return True
+
+    def prepare_destroy(self) -> None:
+        """内容区用 ``deleteLater`` 关页时不会走 ``closeEvent``，这里停掉加载线程。"""
+        self.cleanup()
 
     def cleanup(self) -> None:
         """释放资源：停后台线程、卸载文档、删临时文件。可重复调用。"""
         self._disposed = True
+        panel = self._crossing_panel
+        if panel is not None:
+            panel.shutdown()
         worker = self._worker
         self._worker = None
         if worker is not None:
-            if worker.isRunning():
-                worker.requestInterruption()
-                # 真实图纸读盘约 0.7s；给足时间让线程自然结束，避免悬挂线程随进程存活。
-                if not worker.wait(5000):
-                    logger.warning("CAD 加载线程未在 5 秒内结束: node_id={}", self._node_id)
-            worker.deleteLater()
+            still_running = worker.isRunning()
+            release_qthread(
+                worker,
+                wait_ms=5000,
+                disconnect=(worker.finished_ok, worker.failed),
+            )
+            if still_running and worker.isRunning():
+                logger.warning("CAD 加载线程未在 5 秒内结束: node_id={}", self._node_id)
+                # 解析还握着临时文件，等线程结束后再删。
+                worker.finished.connect(self._loader.release_all)
+            else:
+                self._loader.release_all()
+        else:
+            self._loader.release_all()
 
         canvas = self._canvas
         self._canvas = None
-        if canvas is not None:
-            with contextlib.suppress(Exception):
-                canvas.close_document()  # type: ignore[attr-defined]
-            # 画布内部持有渲染缓存与命令状态机；显式断开父子关系并排入删除队列，
-            # 否则页签关掉后对象仍挂在本页签上，测试里会越积越多。
-            with contextlib.suppress(Exception):
-                canvas.setParent(None)
-            canvas.deleteLater()
-
-        self._loader.release_all()
+        # 画布内部持有渲染缓存、命令状态机和视口事件过滤器；必须先卸过滤器再删除，
+        # 否则关页后浮动条仍会收到 Resize/Show，事件循环里会 AttributeError。
+        release_cad_canvas(canvas)
 
 
 __all__ = ["DwgPreviewTab"]

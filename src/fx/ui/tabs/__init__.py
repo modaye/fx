@@ -6,10 +6,12 @@ from loguru import logger
 
 from fx.services.cad import CAD_MIME_TYPES, CAD_SUFFIX_SET
 from fx.services.cad import is_available as cad_available
+from fx.services.image_codec import DEFAULT_IMAGE_CATALOG
 from fx.services.ovital import OVITAL_MIME_TYPES, OVITAL_SUFFIX_SET
 from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
 from fx.ui.tabs.dwg_preview_tab import DwgPreviewTab
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
+from fx.ui.tabs.image_preview_tab import ImagePreviewTab
 from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
 from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
 from fx.ui.tabs.pdf_preview_tab import PdfPreviewTab
@@ -142,9 +144,34 @@ class OvitalMapPreviewTabProvider(SpecialTabProvider):
         return OvitalMapPreviewTab(ctx.node_id, ctx.vfs, ctx.host)
 
 
+class ImagePreviewTabProvider(SpecialTabProvider):
+    """
+    内置图片预览（PNG / JPEG / WebP / BMP / GIF / TIFF / ICO）。
+
+    优先级低于表格和地图：这些类型的后缀互不重叠，双击图片打开预览页，
+    而不是交给系统看图程序。
+    """
+
+    @property
+    def priority(self) -> int:
+        return 80
+
+    def __init__(self) -> None:
+        self._match = build_mime_extension_predicate(
+            DEFAULT_IMAGE_CATALOG.suffixes,
+            DEFAULT_IMAGE_CATALOG.mime_types,
+        )
+
+    def applies_to(self, ctx: TabOpenContext) -> bool:
+        return self._match(ctx)
+
+    def create_tab(self, ctx: TabOpenContext) -> ImagePreviewTab:
+        return ImagePreviewTab(ctx.node_id, ctx.vfs, ctx.host)
+
+
 def build_default_special_tab_registry() -> SpecialTabRegistry:
     """
-    默认注册 PDF、Word、CAD、奥维地图、表格编辑预览；可继续 ``register`` 覆盖或扩展。
+    默认注册 PDF、Word、CAD、奥维地图、表格与图片预览；可继续 ``register`` 覆盖或扩展。
 
     CAD 预览仅在 ``cadcore`` 可用时注册——缺少 Rust 扩展时双击图纸应走系统程序，
     而不是打开空白页签。
@@ -158,6 +185,7 @@ def build_default_special_tab_registry() -> SpecialTabRegistry:
         logger.debug("cadcore 不可用，跳过 DWG/DXF 预览页签注册")
     reg.register(OvitalMapPreviewTabProvider())
     reg.register(SpreadsheetTabProvider())
+    reg.register(ImagePreviewTabProvider())
     return reg
 
 
@@ -168,6 +196,8 @@ __all__ = [
     "DwgPreviewTabProvider",
     "FolderBrowseTab",
     "GenerationTaskCenterTab",
+    "ImagePreviewTab",
+    "ImagePreviewTabProvider",
     "OvitalMapPreviewTab",
     "OvitalMapPreviewTabProvider",
     "PdfPreviewTab",

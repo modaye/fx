@@ -23,12 +23,24 @@ import math
 from array import array
 
 from PySide6.QtCore import QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTransform
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import (
+    QColor,
+    QContextMenuEvent,
+    QFont,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QTransform,
+)
+from PySide6.QtWidgets import QDialog, QMenu, QWidget
 
+from fx.services.map_export.name_visibility import KEY_MASTER, NameVisibility
+from fx.services.map_export.sheet_edit import LineStyle, feature_style_key, normalize_visible_line_keys
 from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, SourceCrs
-from fx.services.map_annotations.model import AnnotationDocument
+from fx.services.map_annotations.model import AnnotationDocument, LineAnnotation
 from fx.services.map_annotations.symbols import SymbolLibrary
+from fx.ui.widgets.line_style_dialog import LineStyleDialog
 from fx.services.ovital.projection import (
     MapCamera,
     WebMercatorProjector,
@@ -114,11 +126,14 @@ class _Item:
         "color",
         "feature_id",
         "folder",
+        "base_color",
+        "base_width",
         "label_anchor",
         "line_width",
         "name",
         "parts",
         "points",
+        "style_key",
     )
 
     def __init__(
@@ -131,6 +146,9 @@ class _Item:
         self.feature_id = feature.id
         self.name = feature.name
         self.folder = feature.folder
+        self.style_key = feature_style_key(feature.folder, feature.name)
+        self.base_color = QColor(color)
+        self.base_width = line_width
         self.color = color
         self.line_width = line_width
         self.parts: list[_Part] = []
@@ -179,12 +197,13 @@ class OvitalMapCanvas(QWidget):
     """选中的标注 id。取消选中时发出空串。"""
 
     region_selected = Signal(object)
-    """框选完成，携带世界坐标范围 ``(west, south, east, north)``。"""
+    """框选完成，携带 :class:`~fx.ui.widgets.annotation_controller.SelectionRect`。"""
 
     def __init__(self, parent: QWidget | None = None, *, basemap: bool = True) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
+        self.setMouseTracking(True)
         self._document: MapDocument | None = None
         self._items: list[_Item] = []
         self._by_id: dict[str, _Item] = {}
@@ -202,6 +221,10 @@ class OvitalMapCanvas(QWidget):
         self._tiles: XyzTileLayer | None = None
         self._selected_id = ""
         self._show_labels = True
+        self._name_visibility = NameVisibility()
+        self._show_points = True
+        self._visible_line_keys: tuple[str, ...] | None = None
+        self._line_style_overrides: dict[str, tuple[str, float]] = {}
         self._panning = False
         self._moved = False
         self._press = QPointF()
@@ -216,6 +239,9 @@ class OvitalMapCanvas(QWidget):
         self._cache_size = (0, 0)
         self._cache_selection = ""
         self._cache_labels = True
+        self._cache_name_keys: tuple[str, ...] = ()
+        self._cache_points = True
+        self._cache_line_keys: tuple[str, ...] = ()
         self._annotations: AnnotationController | None = None
         self.setAcceptDrops(True)
         if basemap:
@@ -254,6 +280,11 @@ class OvitalMapCanvas(QWidget):
     def has_corridor(self) -> bool:
         """文档里有折线时才有“放平”的方向。只有点或面时开关不起作用。"""
         return self._has_corridor
+
+    @property
+    def map_rotation(self) -> float:
+        """当前地图绕视口中心的逆时针旋转角（弧度）。指北针据此保持真北。"""
+        return float(self._camera.rotation)
 
     def set_corridor_flat(self, enabled: bool) -> None:
         """
@@ -324,6 +355,12 @@ class OvitalMapCanvas(QWidget):
         self._rebuild(document)
         self._invalidate_cache()
 
+    def effective_crs(self) -> SourceCrs | None:
+        """出图使用的坐标系：用户覆盖优先，否则用文件声明。"""
+        if self._document is None:
+            return self._crs_override
+        return self._effective_crs(self._document)
+
     def _effective_crs(self, document: MapDocument) -> SourceCrs:
         if self._crs_override is not None:
             return self._crs_override
@@ -360,15 +397,83 @@ class OvitalMapCanvas(QWidget):
         width = _DEFAULT_LINE_WIDTH
         if style.width is not None:
             width = min(max(style.width, _MIN_LINE_WIDTH), _MAX_LINE_WIDTH)
+        # 奥维路径线常见宽 1。卫星底图上 1 像素几乎看不见，路径至少画到 2.4。
+        if any(part.kind is not GeometryKind.POINT for part in feature.parts):
+            width = max(width, 2.4)
         return color, width
 
     def set_labels_visible(self, visible: bool) -> None:
-        """是否绘制名称。缩小到全图时文字会互相压住，可按需关掉。"""
-        if self._show_labels == visible:
+        """总开关：是否绘制名称。关掉后点位仍可单独保留。细项走 ``set_name_visibility``。"""
+        visibility = self._name_visibility.reveal((KEY_MASTER,)) if visible else self._name_visibility.conceal(KEY_MASTER)
+        self.set_name_visibility(visibility)
+
+    def set_name_visibility(self, visibility: NameVisibility) -> None:
+        """按名称树的隐藏键决定画哪些名字。"""
+        show_labels = KEY_MASTER not in visibility.hidden
+        if visibility.hidden == self._name_visibility.hidden and show_labels == self._show_labels:
             return
-        self._show_labels = visible
+        self._name_visibility = visibility
+        self._show_labels = show_labels
+        if self._annotations is not None:
+            self._annotations.set_name_visibility(visibility)
         self._invalidate_cache()
         self.update()
+
+    def set_points_visible(self, visible: bool) -> None:
+        """是否绘制塔位圆点。"""
+        if self._show_points == visible:
+            return
+        self._show_points = visible
+        self._invalidate_cache()
+        self.update()
+
+    def set_visible_line_keys(self, keys: tuple[str, ...] | list[str]) -> None:
+        """按图例勾选决定画哪些项目线路。空列表表示一项都不画。"""
+        normalized = tuple(keys)
+        if normalized == self._visible_line_keys:
+            return
+        self._visible_line_keys = normalized
+        self._invalidate_cache()
+        self.update()
+
+    def set_line_style_overrides(self, styles: dict[str, tuple[str, float]]) -> None:
+        """
+        套用图例里改过的线条颜色和线宽。
+
+        没改过的种类仍用文件样式或文件夹配色，和出图页读同一份会话。
+        """
+        normalized = {
+            str(key): (str(color), float(width))
+            for key, (color, width) in styles.items()
+            if key and width > 0
+        }
+        if normalized == self._line_style_overrides:
+            return
+        self._line_style_overrides = normalized
+        self._apply_line_style_overrides()
+        self._invalidate_cache()
+        self.update()
+
+    def _apply_line_style_overrides(self) -> None:
+        """先回到文件样式，再盖上会话里改过的种类。"""
+        self._pens = {}
+        for item in self._items:
+            item.color = QColor(item.base_color)
+            item.line_width = item.base_width
+            override = self._line_style_overrides.get(item.style_key)
+            if override is None or not item.parts:
+                continue
+            item.color = QColor(override[0])
+            item.line_width = override[1]
+
+    def _object_visible(self, item: _Item) -> bool:
+        """这一条项目线或范围现在要不要画。塔位点不受线路勾选影响。"""
+        if not item.parts:
+            return True
+        if self._visible_line_keys is None:
+            return True
+        allowed = normalize_visible_line_keys(self._visible_line_keys)
+        return item.style_key in allowed
 
     # ------------------------------------------------------------- 标注层
 
@@ -403,8 +508,13 @@ class OvitalMapCanvas(QWidget):
         controller.changed.connect(self.annotation_changed.emit)
         controller.selection_changed.connect(self.annotation_selected.emit)
         controller.region_selected.connect(self._on_region_selected)
+        controller.mode_changed.connect(self._on_annotation_mode_changed)
         self._annotations = controller
+        controller.set_name_visibility(self._name_visibility)
+        controller.line_edit_requested.connect(self._edit_annotation_line)
         self._invalidate_cache()
+        if self._needs_fit or self._scale <= 0:
+            self.fit_view()
         self.update()
         return controller
 
@@ -414,22 +524,33 @@ class OvitalMapCanvas(QWidget):
         return self._annotations
 
     def set_annotation_mode(self, mode: InteractionMode) -> None:
-        """切换查看/框选模式。"""
+        """切换查看 / 框选 / 量距 / 画线 / 落点模式。"""
         if self._annotations is None:
             return
         self._annotations.set_mode(mode)
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _on_annotation_mode_changed(self, mode: object) -> None:
+        """控制器切模式时同步光标（含内部提交画线后回到 VIEW）。"""
+        cross_modes = {
+            InteractionMode.SELECT,
+            InteractionMode.MEASURE,
+            InteractionMode.DRAW_LINE,
+            InteractionMode.DRAW_CURVE,
+            InteractionMode.PLACE_PIN,
+        }
+        active = mode if isinstance(mode, InteractionMode) else InteractionMode.VIEW
         self.setCursor(
-            Qt.CursorShape.CrossCursor if mode is InteractionMode.SELECT else Qt.CursorShape.ArrowCursor
+            Qt.CursorShape.CrossCursor if active in cross_modes else Qt.CursorShape.ArrowCursor
         )
 
     def _on_region_selected(self, selection) -> None:  # noqa: ANN001
         """框选完成：把范围发给页签，并自动切回查看模式。"""
         if not selection.is_valid:
             return
-        self.region_selected.emit(selection.bounds)
+        self.region_selected.emit(selection)
         if self._annotations is not None:
             self._annotations.set_mode(InteractionMode.VIEW)
-        self.setCursor(Qt.CursorShape.ArrowCursor)
 
     # 拖放：从符号面板拖进来时落一个图钉。
 
@@ -450,8 +571,7 @@ class OvitalMapCanvas(QWidget):
             super().dropEvent(event)
             return
         key = bytes(event.mimeData().data(SYMBOL_MIME_TYPE)).decode("utf-8")
-        if key:
-            self._annotations.add_pin(key, screen=event.position())
+        if key and self._annotations.add_pin(key, screen=event.position()) is not None:
             event.acceptProposedAction()
             return
         super().dropEvent(event)
@@ -502,11 +622,14 @@ class OvitalMapCanvas(QWidget):
         painter = QPainter(self)
         try:
             painter.fillRect(self.rect(), _BACKGROUND)
-            if not self._items or self._scale <= 0:
+            if self._scale <= 0:
+                return
+            if not self._items and (self._annotations is None or self._annotations.document.is_empty):
                 return
             if self._interacting:
-                # 拖动和连续缩放期间只求跟手：不抗锯齿、粗抽稀、不画标注。
-                self._paint_scene(painter, fast=True, with_labels=False)
+                # 拖动和连续缩放期间只求跟手：不抗锯齿、粗抽稀、不画文字。
+                # 圆点跟随「显示塔位」，关掉开关时拖动也不能把点画回来。
+                self._paint_scene(painter, fast=True, with_labels=False, with_points=self._show_points)
                 return
             pixmap = self._still_pixmap()
             if pixmap is not None:
@@ -515,7 +638,12 @@ class OvitalMapCanvas(QWidget):
                 if self._annotations is not None:
                     self._annotations.paint_selection_overlay(painter)
                 return
-            self._paint_scene(painter, fast=False, with_labels=self._show_labels)
+            self._paint_scene(
+                painter,
+                fast=False,
+                with_labels=self._show_labels,
+                with_points=self._show_points,
+            )
             if self._annotations is not None:
                 self._annotations.paint_selection_overlay(painter)
         finally:
@@ -523,8 +651,19 @@ class OvitalMapCanvas(QWidget):
             # 报「active painter」并连带销毁绘图设备，症状比原始错误更难查。
             painter.end()
 
-    def _paint_scene(self, painter: QPainter, *, fast: bool, with_labels: bool) -> None:
-        """画一幅完整画面。``fast`` 为真时降低画质换帧率。"""
+    def _paint_scene(
+        self,
+        painter: QPainter,
+        *,
+        fast: bool,
+        with_labels: bool,
+        with_points: bool | None = None,
+    ) -> None:
+        """
+        画一幅完整画面。``fast`` 为真时降低画质换帧率。
+
+        ``with_points`` 默认和文字开关一致。拖动时文字先关掉，圆点单独决定。
+        """
         keys: list[tuple[int, int, int]] = []
         if self._basemap and self._tiles is not None and self._scale > 0:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not fast)
@@ -537,7 +676,9 @@ class OvitalMapCanvas(QWidget):
         visible = self._visible_world_rect()
         selected = self._by_id.get(self._selected_id)
         self._paint_segments(painter, bucket, bucket_scale, visible, skip=selected, fast=fast)
-        self._paint_points(painter, visible)
+        show_points = with_labels if with_points is None else with_points
+        if show_points:
+            self._paint_points(painter, visible)
         if selected is not None:
             self._paint_selected(painter, selected, bucket, bucket_scale, visible, fast=fast)
         if with_labels:
@@ -556,9 +697,11 @@ class OvitalMapCanvas(QWidget):
         视野不变时重绘（窗口露出、鼠标移过、被其它窗口遮挡后恢复）直接贴图，
         不再重算描边。视野、尺寸或标注开关变化时缓存自动失效。
 
-        框选进行中不使用缓存：选框本身每帧都在变，贴旧图会让虚线卡住不动。
+        框选 / 量距 / 画线草稿进行中不使用缓存：叠层每帧都在变，贴旧图会卡住。
         """
-        if self._annotations is not None and self._annotations.is_selecting:
+        if self._annotations is not None and (
+            self._annotations.is_selecting or self._annotations.is_transient_drawing
+        ):
             return None
         if self._cache is not None and self._cache_valid():
             return self._cache
@@ -568,13 +711,21 @@ class OvitalMapCanvas(QWidget):
         pixmap = QPixmap(size)
         pixmap.fill(_BACKGROUND)
         painter = QPainter(pixmap)
-        self._paint_scene(painter, fast=False, with_labels=self._show_labels)
+        self._paint_scene(
+            painter,
+            fast=False,
+            with_labels=self._show_labels,
+            with_points=self._show_points,
+        )
         painter.end()
         self._cache = pixmap
         self._cache_view = self._view_key()
         self._cache_size = (size.width(), size.height())
         self._cache_selection = self._selected_id
         self._cache_labels = self._show_labels
+        self._cache_name_keys = self._name_visibility.keys()
+        self._cache_points = self._show_points
+        self._cache_line_keys = self._visible_line_keys
         return self._cache
 
     def _cache_valid(self) -> bool:
@@ -585,39 +736,14 @@ class OvitalMapCanvas(QWidget):
             and self._cache_size == (self.width(), self.height())
             and self._cache_selection == self._selected_id
             and self._cache_labels == self._show_labels
+            and self._cache_name_keys == self._name_visibility.keys()
+            and self._cache_points == self._show_points
+            and self._cache_line_keys == self._visible_line_keys
         )
 
     def _view_key(self) -> tuple[float, float, float, float, bool]:
         """视野缓存键：中心、比例、旋转和底图开关。瓦片到达时另外丢掉缓存。"""
         return (self._center_x, self._center_y, self._scale, self._camera.rotation, self._basemap)
-
-    def _still_pixmap(self) -> QPixmap | None:
-        """
-        静止画面的位图缓存。
-
-        视野不变时重绘（窗口露出、鼠标移过、被其它窗口遮挡后恢复）直接贴图，
-        不再重算描边。视野、尺寸或标注开关变化时缓存自动失效。
-
-        框选进行中不使用缓存：选框本身每帧都在变，贴旧图会让虚线卡住不动。
-        """
-        if self._annotations is not None and self._annotations.is_selecting:
-            return None
-        if self._cache is not None and self._cache_valid():
-            return self._cache
-        size = self.size()
-        if size.width() <= 0 or size.height() <= 0:
-            return None
-        pixmap = QPixmap(size)
-        pixmap.fill(_BACKGROUND)
-        painter = QPainter(pixmap)
-        self._paint_scene(painter, fast=False, with_labels=self._show_labels)
-        painter.end()
-        self._cache = pixmap
-        self._cache_view = self._view_key()
-        self._cache_size = (size.width(), size.height())
-        self._cache_selection = self._selected_id
-        self._cache_labels = self._show_labels
-        return self._cache
 
     def _invalidate_cache(self) -> None:
         """视野或画质相关状态变了，丢掉位图缓存。"""
@@ -646,7 +772,90 @@ class OvitalMapCanvas(QWidget):
             self._zoom_at(pos.x(), pos.y(), 1.15**steps)
         event.accept()
 
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802
+        """右键手绘线：改颜色线宽、关闭长度、删除。画线过程中的右键仍交给标注层结束。"""
+        if self._annotations is None or not self._annotations.tools_enabled:
+            super().contextMenuEvent(event)
+            return
+        if self._annotations.mode is not InteractionMode.VIEW:
+            super().contextMenuEvent(event)
+            return
+        hit = self._annotations.hit_test(QPointF(event.pos()))
+        line = self._annotations.document.find_line(hit) if hit else None
+        if line is None:
+            super().contextMenuEvent(event)
+            return
+        self._annotations.select(line.id)
+        menu = QMenu(self)
+        menu.addAction("编辑线条样式…", lambda: self._edit_annotation_line(line.id))
+        if line.show_length:
+            menu.addAction("关闭长度标注", lambda: self._set_annotation_line_length(line.id, False))
+        else:
+            menu.addAction("显示长度标注", lambda: self._set_annotation_line_length(line.id, True))
+        menu.addAction("删除折线", lambda: self._annotations.remove_annotation(line.id) if self._annotations else None)
+        menu.exec(event.globalPos())
+
+    def selected_annotation_line_id(self) -> str:
+        """当前选中的手绘折线 id。选中的是图钉或没有选中时返回空串。"""
+        if self._annotations is None:
+            return ""
+        line = self._annotations.document.find_line(self._annotations.selected_id)
+        return "" if line is None else line.id
+
+    def edit_selected_annotation_line(self) -> None:
+        """工具条入口：改当前选中手绘线的颜色、线宽和长度标注。"""
+        line_id = self.selected_annotation_line_id()
+        if line_id:
+            self._edit_annotation_line(line_id)
+
+    def _edit_annotation_line(self, line_id: str) -> None:
+        """弹出对话框，改手绘线的颜色、线宽和长度开关。"""
+        if self._annotations is None or not self._annotations.tools_enabled:
+            return
+        line = self._annotations.document.find_line(line_id)
+        if line is None:
+            return
+        style = LineStyle(line.id, "手绘线", line.color, line.width_px)
+        dialog = LineStyleDialog(self, style, show_length=line.show_length)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        color, width = dialog.values()
+        show_length = dialog.show_length()
+        updated = LineAnnotation(
+            id=line.id,
+            vertices=line.vertices,
+            label=line.label,
+            color=color,
+            width_px=width,
+            show_length=line.show_length if show_length is None else show_length,
+            curve=line.curve,
+        )
+        self._annotations.replace_line(updated)
+
+    def _set_annotation_line_length(self, line_id: str, visible: bool) -> None:
+        """打开或关掉一条手绘线的长度文字。"""
+        if self._annotations is None:
+            return
+        line = self._annotations.document.find_line(line_id)
+        if line is None or line.show_length == visible:
+            return
+        self._annotations.replace_line(
+            LineAnnotation(
+                id=line.id,
+                vertices=line.vertices,
+                label=line.label,
+                color=line.color,
+                width_px=line.width_px,
+                show_length=visible,
+                curve=line.curve,
+            )
+        )
+
     def mousePressEvent(self, event) -> None:  # noqa: ANN001, N802
+        if event.button() == Qt.MouseButton.RightButton:
+            if self._annotations is not None and self._annotations.handle_right_click(event.position()):
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.LeftButton:
             if self._annotations is not None and self._annotations.handle_press(event.position()):
                 # 标注层接手了这次按下（点中图钉或处于框选模式），不平移地图。
@@ -670,6 +879,8 @@ class OvitalMapCanvas(QWidget):
                 self._begin_interaction()
             self._press = pos
             self._camera.pan_pixels(delta.x(), delta.y())
+            if self._flatten:
+                self._camera.set_rotation(self._corridor_rotation)
             self._needs_fit = False
             self._invalidate_cache()
             self.update()
@@ -695,12 +906,21 @@ class OvitalMapCanvas(QWidget):
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: ANN001, N802
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._annotations is not None and self._annotations.handle_double_click(event.position()):
+                event.accept()
+                return
             pos = event.position()
             feature_id = self._pick(pos.x(), pos.y())
             if feature_id:
                 self.focus_feature(feature_id)
                 self.feature_selected.emit(feature_id)
         super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: ANN001, N802
+        if self._annotations is not None and self._annotations.handle_key(int(event.key())):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     # --------------------------------------------------------------- 绘制
 
@@ -722,7 +942,7 @@ class OvitalMapCanvas(QWidget):
         paint_segment = painter.drawPolyline
         current_pen_key = None
         for item in self._items:
-            if item is skip or not item.parts:
+            if item is skip or not item.parts or not self._object_visible(item):
                 continue
             pen_key = (item.color.rgba(), item.line_width)
             if pen_key != current_pen_key:
@@ -745,7 +965,7 @@ class OvitalMapCanvas(QWidget):
         fast: bool = False,
     ) -> None:
         """选中地物单独再描一遍，避免为了高亮重排其它地物。"""
-        if not item.parts:
+        if not item.parts or not self._object_visible(item):
             return
         painter.save()
         painter.setTransform(self._view_transform())
@@ -777,16 +997,35 @@ class OvitalMapCanvas(QWidget):
         painter.setFont(self._font)
         occupied: set[tuple[int, int]] = set()
         drawn = 0
-        for item in self._items:
+        # 塔号先占格子。地名和线路名后画，避免勾上塔号后仍被别的名字挤掉。
+        ordered = sorted(
+            self._items,
+            key=lambda item: 0 if item.points and not item.parts else 1,
+        )
+        for item in ordered:
             if drawn >= _LABEL_LIMIT:
                 break
             anchor = item.label_anchor
             if anchor is None or not item.name or not _bounds_visible(item.bounds, visible):
                 continue
+            # 塔基是小闭合环，名字写成「塔基_12」。逐个标出来会铺满走廊。
+            if item.name.startswith("塔基"):
+                continue
+            if not self._object_visible(item):
+                continue
+            point_only = bool(item.points) and not item.parts
+            if not self._name_visibility.item_name_visible(
+                feature_id=item.feature_id,
+                folder=item.folder,
+                point_only=point_only,
+            ):
+                continue
             screen = self._world_to_screen(anchor.x(), anchor.y())
             if not _on_screen(screen, self.rect()):
                 continue
-            cell = (_grid_index(screen.x(), _LABEL_CELL_W), _grid_index(screen.y(), _LABEL_CELL_H))
+            cell_w = 48 if point_only else _LABEL_CELL_W
+            cell_h = 14 if point_only else _LABEL_CELL_H
+            cell = (_grid_index(screen.x(), cell_w), _grid_index(screen.y(), cell_h))
             if cell in occupied and item.feature_id != self._selected_id:
                 continue
             occupied.add(cell)
@@ -814,6 +1053,7 @@ class OvitalMapCanvas(QWidget):
                 continue
             self._items.append(item)
             self._by_id[feature.id] = item
+        self._apply_line_style_overrides()
 
     def _document_bounds(self) -> tuple[float, float, float, float] | None:
         """整图在投影平面上的范围。"""
@@ -824,6 +1064,22 @@ class OvitalMapCanvas(QWidget):
             left, bottom, right, top = item.bounds
             min_x, min_y, max_x, max_y = _merge_point(min_x, min_y, max_x, max_y, left, bottom)
             min_x, min_y, max_x, max_y = _merge_point(min_x, min_y, max_x, max_y, right, top)
+        if min_x is None or min_y is None or max_x is None or max_y is None:
+            return self._annotation_bounds()
+        return min_x, min_y, max_x, max_y
+
+    def _annotation_bounds(self) -> tuple[float, float, float, float] | None:
+        """项目对象为空时，用标注的经纬度撑开视野。"""
+        if self._annotations is None:
+            return None
+        min_x = min_y = max_x = max_y = None
+        document = self._annotations.document
+        points: list[tuple[float, float]] = [(pin.lon, pin.lat) for pin in document.pins]
+        for line in document.lines:
+            points.extend(line.vertices)
+        for lon, lat in points:
+            x, y = self._projector.project_one(lon, lat)
+            min_x, min_y, max_x, max_y = _merge_point(min_x, min_y, max_x, max_y, x, y)
         if min_x is None or min_y is None or max_x is None or max_y is None:
             return None
         return min_x, min_y, max_x, max_y
@@ -867,7 +1123,14 @@ class OvitalMapCanvas(QWidget):
 
     def _visible_tiles(self) -> list[tuple[int, int, int]]:
         """当前视口需要的瓦片。拖动时也用它贴缓存，但只有停下来才去下载。"""
-        return covering_tiles(self._visible_world_rect(), zoom_for_scale(self._scale))
+        gcj_grid = False
+        if self._tiles is not None:
+            gcj_grid = self._tiles.source.grid.needs_correction
+        return covering_tiles(
+            self._visible_world_rect(),
+            zoom_for_scale(self._scale),
+            gcj_grid=gcj_grid,
+        )
 
     def _view_transform(self) -> QTransform:
         """世界坐标 → 屏幕。最后一次调用最先作用到点上，所以先平移到中心，再旋转、翻转 y。"""
@@ -949,7 +1212,7 @@ class OvitalMapCanvas(QWidget):
         best_id = ""
         best_distance = minimum
         for item in self._items:
-            if item.bounds is None or not _bounds_visible(item.bounds, visible):
+            if item.bounds is None or not self._object_visible(item) or not _bounds_visible(item.bounds, visible):
                 continue
             screen_bounds = self._screen_bounds(item.bounds)
             if (

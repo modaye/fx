@@ -139,6 +139,9 @@ class DocumentTabOpener:
                     base = self._node_label(workbook_id)
                     self._status_bar.show_info(f"已切换工作表: {base} — {sheet_name}", 2000)
                     return
+                # 同工作簿页签已经在，表名还没就绪时也不再开第二页。
+                self._tabs.setCurrentIndex(i)
+                return
         tab = SpreadsheetTab(
             workbook_id,
             vfs,
@@ -147,6 +150,7 @@ class DocumentTabOpener:
             initial_sheet_name=sheet_name,
         )
         tab.setProperty(TAB_KEY_PROPERTY, key)
+        watch_spreadsheet_tab(tab, self._host, self._tabs)
         base = self._node_label(workbook_id)
         self._tabs.addTab(tab, base)
         self._tabs.setCurrentWidget(tab)

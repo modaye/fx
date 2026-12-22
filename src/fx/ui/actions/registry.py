@@ -18,6 +18,7 @@ from fx.ui.document_actions.pdf_export import (
     ExportDocxDoubleLayerPdfProvider,
     ExportDocxPdfProvider,
 )
+from fx.ui.document_actions.word_compare import CompareDocxProvider
 
 __all__ = ["build_default_action_registry"]
 
@@ -35,6 +36,7 @@ def build_default_action_registry() -> ActionRegistry:
     reg.register(ExportDocxPdfProvider())
     reg.register(ExportOvitalDxfProvider())
     reg.register(ExportMapImageProvider())
+    reg.register(CompareDocxProvider())
     reg.register(MergeDocxProvider())
     reg.register(MergePdfProvider())
     reg.register(MultiFileLocalActionsProvider())

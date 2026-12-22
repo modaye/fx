@@ -29,6 +29,7 @@ __all__ = [
     "WebMercatorProjector",
     "corridor_rotation",
     "covering_tiles",
+    "lonlat_bounds_to_wgs84",
     "describe_crs",
     "gcj02_mercator_to_wgs84_mercator",
     "mercator_to_lonlat",
@@ -236,20 +237,58 @@ def gcj02_mercator_to_wgs84_mercator(xs, ys) -> tuple[np.ndarray, np.ndarray]:  
     return np.asarray(out_x, dtype=np.float64), np.asarray(out_y, dtype=np.float64)
 
 
+def lonlat_bounds_to_wgs84(
+    bounds: tuple[float, float, float, float],
+    source: SourceCrs,
+) -> tuple[float, float, float, float]:
+    """把文档坐标系下的经纬度包围盒四角纠偏到 WGS84，供 Overpass 查询。"""
+    west, south, east, north = bounds
+    projector = WebMercatorProjector(source)
+    corners = ((west, south), (west, north), (east, south), (east, north))
+    wgs: list[tuple[float, float]] = []
+    for lon, lat in corners:
+        converted_lon, converted_lat = projector._to_wgs84(
+            np.asarray([lon], dtype=np.float64),
+            np.asarray([lat], dtype=np.float64),
+        )
+        wgs.append((float(converted_lon[0]), float(converted_lat[0])))
+    lons = [item[0] for item in wgs]
+    lats = [item[1] for item in wgs]
+    return min(lons), min(lats), max(lons), max(lats)
+
+
+def _tile_lonlat_range(
+    bounds: tuple[float, float, float, float],
+    *,
+    gcj_grid: bool,
+) -> tuple[float, float, float, float] | None:
+    """WGS84 墨卡托范围 → 瓦片编号所用的经纬度范围。GCJ 网格要先转回火星坐标。"""
+    west, south, east, north = bounds
+    if east < west or north < south:
+        return None
+    transformer = WebMercatorProjector._inverse_mercator()
+    lons, lats = transformer.transform((west, east, west, east), (south, south, north, north))
+    lon_values = [float(value) for value in np.atleast_1d(lons)]
+    lat_values = [float(value) for value in np.atleast_1d(lats)]
+    if gcj_grid:
+        converted = xyconvert.wgs2gcj(np.column_stack((lon_values, lat_values)))
+        lon_values = [float(value) for value in converted[:, 0]]
+        lat_values = [float(value) for value in converted[:, 1]]
+    return min(lon_values), min(lat_values), max(lon_values), max(lat_values)
+
+
 def covering_tiles(
     bounds: tuple[float, float, float, float],
     zoom: int,
     *,
     limit: int = _TILE_LIMIT,
+    gcj_grid: bool = False,
 ) -> list[tuple[int, int, int]]:
     """覆盖一块墨卡托范围的瓦片 ``(z, x, y)``。太多时只留视口中心附近。"""
-    west, south, east, north = bounds
-    if east < west or north < south:
+    ranged = _tile_lonlat_range(bounds, gcj_grid=gcj_grid)
+    if ranged is None:
         return []
-    transformer = WebMercatorProjector._inverse_mercator()
-    lons, lats = transformer.transform((west, east), (south, north))
-    lon0, lon1 = sorted((float(lons[0]), float(lons[1])))
-    lat0, lat1 = sorted((float(lats[0]), float(lats[1])))
+    lon0, lat0, lon1, lat1 = ranged
     upper = mercantile.tile(lon0, lat1, zoom)
     lower = mercantile.tile(lon1, lat0, zoom)
     max_index = (1 << zoom) - 1

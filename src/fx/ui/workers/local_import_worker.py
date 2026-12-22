@@ -8,16 +8,34 @@ from threading import Event
 from PySide6.QtCore import QThread, Signal
 
 from fx.domain.file_conflict import normalize_file_conflict_strategy
-from fx.services.excel_metadata import excel_import_file_extra
+from fx.services.excel_metadata import excel_import_file_extra, list_sheet_names_from_path
 from fx.services.local_import_filters import should_skip_local_import_filename
+from fx.services.vfs.local_import import is_link_like, iter_import_files
 from fx.services.virtual_fs import ImportCancelled
 from fx.services.workspace_catalog import open_workspace_vfs
 
 
+def _all_sheet_names(path: Path, picked: list[str] | None) -> list[str] | None:
+    """
+    导入当时工作簿里的全部工作表名。
+
+    记下这份基准，以后才能分清"用户主动排除的表"和"工作簿后来新增的表"。
+    只有确实做过工作表选择的导入才需要，读不出来时返回 ``None``。
+    """
+    if picked is None:
+        return None
+    try:
+        return list_sheet_names_from_path(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def count_import_files(sources: list[Path]) -> int:
-    """统计待导入项中的文件总数（目录递归计入所有文件）。"""
+    """统计待导入项中的文件总数（目录递归计入所有文件，不跟随联接和符号链接）。"""
     n = 0
     for p in sources:
+        if is_link_like(p):
+            continue
         p = p.resolve()
         if not p.exists():
             continue
@@ -25,9 +43,7 @@ def count_import_files(sources: list[Path]) -> int:
             if not should_skip_local_import_filename(p.name):
                 n += 1
         else:
-            for c in p.rglob("*"):
-                if c.is_file() and not should_skip_local_import_filename(c.name):
-                    n += 1
+            n += sum(1 for _ in iter_import_files(p))
     return n
 
 
@@ -132,6 +148,8 @@ class LocalImportWorker(QThread):
             self.progress.emit(0, total, "开始导入…")
 
             for src_path, excel_sheets in self._jobs:
+                if is_link_like(src_path):
+                    continue
                 src_path = src_path.resolve()
                 if not src_path.exists():
                     continue
@@ -142,7 +160,11 @@ class LocalImportWorker(QThread):
                     dto = vfs.import_local_path(
                         src_path,
                         self._target_parent_id,
-                        file_extra=excel_import_file_extra(src_path.name, excel_sheets),
+                        file_extra=excel_import_file_extra(
+                            src_path.name,
+                            excel_sheets,
+                            all_sheet_names=_all_sheet_names(src_path, excel_sheets),
+                        ),
                         on_file_imported=tick,
                         on_file_read_error=handle_read_error,
                         conflict=self._conflict,

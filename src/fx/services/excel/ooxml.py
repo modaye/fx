@@ -171,6 +171,44 @@ def chunk_has_dimension_before_sheet_data(chunk: bytes) -> bool:
     return sheet_at < 0 or dimension_at < sheet_at
 
 
+_DIMENSION_REF_RE = re.compile(
+    rb"<[A-Za-z0-9:]*dimension\b[^>]*ref=\"\$?[A-Za-z]+\$?(\d+)(?::\$?[A-Za-z]+\$?(\d+))?\""
+)
+
+
+def worksheet_declared_row_count(data: bytes, sheet_name: str | int) -> int | None:
+    """
+    从工作表 ``dimension`` 声明里读出已用行数。
+
+    只读工作表开头一段。没有声明或解析不出时返回 ``None``，调用方按"行数未知"处理。
+    预览据此判断截行读取能不能真的省掉大部分解析：宽而短的表截不出东西，
+    该交给一次扫描更快的引擎。
+    """
+    try:
+        archive = zipfile.ZipFile(BytesIO(data))
+    except zipfile.BadZipFile:
+        return None
+    try:
+        member = resolve_worksheet_zip_member(archive, sheet_name)
+        if member is None:
+            return None
+        try:
+            with archive.open(member) as handle:
+                chunk = handle.read(_WORKSHEET_HEAD_PEEK_BYTES)
+        except KeyError:
+            return None
+    finally:
+        archive.close()
+    matched = _DIMENSION_REF_RE.search(chunk)
+    if matched is None:
+        return None
+    end = matched.group(2) or matched.group(1)
+    try:
+        return int(end)
+    except (TypeError, ValueError):
+        return None
+
+
 def worksheet_declares_dimension_before_sheet_data(data: bytes, sheet_name: str | int) -> bool:
     """
     工作表 XML 是否在单元格数据之前声明了 ``dimension``。

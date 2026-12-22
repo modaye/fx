@@ -2,6 +2,9 @@
 
 奥维的 ``.ovkml`` 是带 ``OvCoordType`` 的 KML 2.2。这里只记下坐标系，
 经纬度原样放进模型；画布再用 pyproj / xyconvert 纠偏并投到 Web 墨卡托。
+
+``施工标注`` 文件夹不进项目对象。图钉、折线和说明框由标注层读取，
+避免地图页把同一份几何既当线路又当标注画两遍。
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.etree.ElementTree import Element
 
+from fx.services.map_annotations.kml_store import is_owned_annotation_folder
 from fx.services.ovital.errors import OvitalDecodeError, OvitalFormatError
 from fx.services.ovital.model import (
     FeatureStyle,
@@ -40,8 +44,9 @@ def read_ovkml_bytes(data: bytes, *, name: str = "") -> MapDocument:
     title = _document_name(root) or Path(name).stem or "未命名地图"
     features: list[MapFeature] = []
     coord_types: set[str] = set()
-    _walk(root, [], features, coord_types)
-    if not features:
+    skipped_annotations = [False]
+    _walk(root, [], features, coord_types, skipped_annotations)
+    if not features and not skipped_annotations[0]:
         raise OvitalDecodeError("文件里没有可显示的点或线。")
     source_crs = parse_source_crs(coord_types)
     return MapDocument(
@@ -73,17 +78,25 @@ def _walk(
     folders: list[str],
     features: list[MapFeature],
     coord_types: set[str],
+    skipped_annotations: list[bool],
 ) -> None:
-    """按文件夹层级收集地物。只向下进入文件夹和文档，不把样式当成几何。"""
+    """
+    按文件夹层级收集地物。只向下进入文件夹和文档，不把样式当成几何。
+
+    「施工标注」由标注层单独读写。这里跳过，避免同一条线和同一枚图钉再当成项目对象画一遍。
+    """
     for child in element:
         tag = _local(child.tag)
         if tag == "Folder":
             title = _direct_text(child, "name") or "未命名文件夹"
+            if is_owned_annotation_folder(child):
+                skipped_annotations[0] = True
+                continue
             folders.append(title)
-            _walk(child, folders, features, coord_types)
+            _walk(child, folders, features, coord_types, skipped_annotations)
             folders.pop()
         elif tag in {"Document", "kml"}:
-            _walk(child, folders, features, coord_types)
+            _walk(child, folders, features, coord_types, skipped_annotations)
         elif tag == "Placemark":
             feature = _read_placemark(child, folders, len(features))
             if feature is None:
@@ -92,6 +105,7 @@ def _walk(
             note = _direct_text(child, "OvCoordType")
             if note:
                 coord_types.add(note)
+
 
 def _read_placemark(element: Element, folders: list[str], index: int) -> MapFeature | None:
     """

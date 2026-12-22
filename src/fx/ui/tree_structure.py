@@ -53,6 +53,9 @@ class TreeModelHost(Protocol):
     def emit_data_changed(self, top_left: QModelIndex, bottom_right: QModelIndex, roles: list[int]) -> None:
         """发出 ``dataChanged``。"""
 
+    def rowCount(self, parent: QModelIndex) -> int:
+        """Qt：父索引下的行数。工作簿 sheet 增减时用来算插入或删除。"""
+
 
 class TreeStructureNotifier:
     """按 VFS 事件维护树视图结构，尽量保留展开状态。"""
@@ -73,6 +76,15 @@ class TreeStructureNotifier:
         """切换工作空间后换用新的数据源。"""
         self._vfs = vfs
 
+    def _visible_children(self, nodes: list) -> list:
+        """目录树可见子节点。缓存有过滤时走缓存，否则至少去掉旁路标注文件。"""
+        filt = getattr(self._nodes, "filter_nodes", None)
+        if callable(filt):
+            return list(filt(nodes))
+        from fx.services.map_annotations.sidecar import visible_nodes
+
+        return visible_nodes(list(nodes))
+
     def resync_children(self, parent_id: str) -> None:
         """
         将 ``parent_id`` 下**直接子节点**行与 VFS 当前列表对齐（整块 remove+insert），不 ``beginResetModel``。
@@ -86,7 +98,7 @@ class TreeStructureNotifier:
             host.invalidate_and_reset()
             return
 
-        new_kids = [n.id for n in self._vfs.list_children_ordered(parent_id)]
+        new_kids = [n.id for n in self._visible_children(self._vfs.list_children_ordered(parent_id))]
 
         old_kids = self._nodes.peek_children(parent_id)
         if old_kids == new_kids:
@@ -129,7 +141,7 @@ class TreeStructureNotifier:
     def node_inserted(self, parent_id: str, child_id: str) -> None:
         """在 VFS 已插入子节点后调用；若父级子列表尚未缓存则仅更新缓存（不 emit）。"""
         host = self._host
-        kids_after = [n.id for n in self._vfs.list_children(parent_id)]
+        kids_after = [n.id for n in self._visible_children(self._vfs.list_children_ordered(parent_id))]
         if child_id not in kids_after:
             return
         row = kids_after.index(child_id)
@@ -160,7 +172,7 @@ class TreeStructureNotifier:
             node = self._vfs.get(c_nid)
             if node is None or not node.is_folder:
                 continue
-            for ch in self._vfs.list_children(c_nid):
+            for ch in self._visible_children(self._vfs.list_children_ordered(c_nid)):
                 dq.append((c_nid, ch.id))
 
     def node_removed(self, parent_id: str, child_id: str, row: int, subtree_ids: frozenset[str]) -> None:
@@ -215,7 +227,7 @@ class TreeStructureNotifier:
             return
 
         expected_after = kids_before[:row] + kids_before[row + 1 :]
-        vfs_after = [n.id for n in self._vfs.list_children_ordered(parent_id)]
+        vfs_after = [n.id for n in self._visible_children(self._vfs.list_children_ordered(parent_id))]
         if expected_after != vfs_after:
             logger.warning(
                 "notify_node_removed: 切片子列表与 VFS 不一致 parent_id={} expected={} vfs={}，执行 invalidate_and_reset",
@@ -256,15 +268,25 @@ class TreeStructureNotifier:
     def workbook_bytes_changed(self, workbook_id: str) -> None:
         """工作簿文件字节更新后清除 sheet 缓存（如外部同步后刷新子行列表）。"""
         host = self._host
-        self._nodes.drop_workbook_sheets(workbook_id)
         pq = host.index_for_node_id(workbook_id)
+        old_count = 0
         if pq.isValid():
-            n = len(self._nodes.sheets_of(workbook_id))
-            host.emit_data_changed(pq, pq, [Qt.ItemDataRole.DisplayRole])
-            if n > 0:
-                tl = host.index(0, 0, pq)
-                br = host.index(n - 1, 0, pq)
-                host.emit_data_changed(tl, br, [Qt.ItemDataRole.DisplayRole])
+            old_count = host.rowCount(pq)
+        self._nodes.drop_workbook_sheets(workbook_id)
+        if not pq.isValid():
+            return
+        new_count = len(self._nodes.sheets_of(workbook_id))
+        if new_count > old_count:
+            host.beginInsertRows(pq, old_count, new_count - 1)
+            host.endInsertRows()
+        elif new_count < old_count:
+            host.beginRemoveRows(pq, new_count, old_count - 1)
+            host.endRemoveRows()
+        host.emit_data_changed(pq, pq, [Qt.ItemDataRole.DisplayRole])
+        if new_count > 0:
+            tl = host.index(0, 0, pq)
+            br = host.index(new_count - 1, 0, pq)
+            host.emit_data_changed(tl, br, [Qt.ItemDataRole.DisplayRole])
 
     def file_content_synced(self, node_id: str) -> None:
         """

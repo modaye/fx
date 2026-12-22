@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -78,6 +79,10 @@ class SpreadsheetTab(QWidget):
         self._prepare_spreadsheet_destroy_done: bool = False
         # 最近一次成功加载的工作表名；批量生成进行中阻止切换表时用于恢复下拉框。
         self._fx_last_committed_sheet: str | None = None
+        self._reload_timer = QTimer(self)
+        self._reload_timer.setSingleShot(True)
+        self._reload_timer.setInterval(180)
+        self._reload_timer.timeout.connect(self._reload_from_vfs_now)
 
         self._setup_ui()
         self._chrome = SpreadsheetTableChrome(self._table, self._model, self._proxy, self)
@@ -97,7 +102,7 @@ class SpreadsheetTab(QWidget):
         self._loader = SpreadsheetPreviewLoader(self)
         self._model.modelReset.connect(self._generation.refresh_actions)
         self._signals.cancel_generation_task.connect(
-            self._generation.cancel,
+            self._on_cancel_generation_task,
             Qt.ConnectionType.UniqueConnection,
         )
         self._external_edit_client = ExternalEditClient(
@@ -109,6 +114,15 @@ class SpreadsheetTab(QWidget):
             reload_from_vfs=self.reload_from_vfs,
         )
         QTimer.singleShot(0, self._load_file)
+
+    @property
+    def destroyed_for_reload(self) -> bool:
+        """页签已进入销毁流程，排队的加载不得再拉起线程。"""
+        return self._prepare_spreadsheet_destroy_done
+
+    def _on_cancel_generation_task(self, task_id: str) -> None:
+        """任务中心取消批量生成时转到本页控制器。"""
+        self._generation.cancel(task_id)
 
     def _setup_ui(self) -> None:
         ui = build_spreadsheet_tab_ui(
@@ -221,6 +235,10 @@ class SpreadsheetTab(QWidget):
         """批量生成还在跑时，主窗口不允许换工作表。"""
         return self._generation.is_batch_running()
 
+    def is_goal_seek_running(self) -> bool:
+        """变量求解还在写回时，不能换工作表或关掉页签后继续回调旧表。"""
+        return self._goal_seek.is_running()
+
     @property
     def is_dirty(self) -> bool:
         """只读预览不产生保存脏状态。"""
@@ -258,6 +276,8 @@ class SpreadsheetTab(QWidget):
         self._generation.refresh_actions()
 
     def _load_file(self) -> None:
+        if self._prepare_spreadsheet_destroy_done:
+            return
         try:
             self._raw = self._vfs.read_file_bytes(self._node_id)
         except Exception as e:  # noqa: BLE001
@@ -432,12 +452,20 @@ class SpreadsheetTab(QWidget):
         self._emit_status("已从外部更新数据预览", 3500)
 
     def reload_from_vfs(self) -> None:
+        """工作区字节变了。连续拾取会合并成一次刷新，避免每点一个坐标都重解析大表。"""
+        self._reload_timer.start()
+
+    def _reload_from_vfs_now(self) -> None:
         try:
             self._raw = self._vfs.read_file_bytes(self._node_id)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "刷新失败", f"无法读取工作区文件:\n{e}")
             return
         sheet = self._sheet_combo.currentText()
+        # 点位写在「跨越封网」表。当前若在看别的计算表，只更新缓存字节，不重画整张大表。
+        if sheet and "跨越封网" not in sheet:
+            self._emit_status("点位表已更新。切到「跨越封网」表即可看到新坐标。", 3500)
+            return
         if sheet:
             # 外部保存到来时表格已经在显示，不要切回等待页把当前内容盖住。
             self._loader.start(sheet, keep_visible=True)
@@ -511,6 +539,8 @@ class SpreadsheetTab(QWidget):
         if self._prepare_spreadsheet_destroy_done:
             return
         self._prepare_spreadsheet_destroy_done = True
+        with contextlib.suppress(Exception):
+            self._signals.cancel_generation_task.disconnect(self._on_cancel_generation_task)
         self._loader.shutdown()
         self._generation.shutdown()
         self._goal_seek.shutdown()

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
 from fx.services.excel_metadata import is_workbook_filename
 from fx.services.local_import_filters import should_skip_local_import_filename
+from fx.services.vfs.local_import import is_link_like
 from fx.services.virtual_fs import ROOT_NODE_ID
 from fx.services.workspace_catalog import WorkspaceCatalog
 from fx.ui.background_tasks import BackgroundTaskBoard
@@ -207,7 +208,10 @@ class LocalImportController:
         """Excel 会弹出可见工作表选择。用户取消选择时跳过该文件。"""
         jobs: list[tuple[Path, list[str] | None]] = []
         for raw in paths:
-            path = Path(raw).resolve()
+            path = Path(raw)
+            if is_link_like(path):
+                continue
+            path = path.resolve()
             if not path.exists():
                 continue
             if path.is_file():
@@ -245,11 +249,11 @@ class LocalImportController:
         return stopped
 
     def _cancel(self, _task_id: str) -> None:
-        """协作中断导入。约 300ms 后仍在跑则强制结束。线程还停不下来时保留登记，允许再点一次。"""
+        """协作中断导入。给足写库时间后再强制结束。线程还停不下来时保留登记，允许再点一次。"""
         worker = self._worker
         if worker is None or not worker.isRunning():
             return
-        stop_qthread(worker, cooperative_ms=300, terminate_wait_ms=8000)
+        stop_qthread(worker, cooperative_ms=8000, terminate_wait_ms=8000)
         if worker.isRunning():
             return
         task_id = self._task_id

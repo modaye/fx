@@ -21,6 +21,20 @@ MIME_NODE_ID = "application/x-fx-node-id"
 MIME_NODE_IDS = "application/x-fx-node-ids"
 
 
+def _visible_child_ids(vfs: VirtualFsService, parent_id: str) -> list[str]:
+    """目录树上看得到的子节点。旁路标注文件不参与行号计算。"""
+    from fx.services.map_annotations.sidecar import visible_nodes
+
+    return [node.id for node in visible_nodes(list(vfs.list_children_ordered(parent_id)))]
+
+
+def _order_keeping_hidden(vfs: VirtualFsService, parent_id: str, visible_order: list[str]) -> list[str]:
+    """把隐藏的旁路文件接在可见顺序后面，满足排序接口要完整子节点集合。"""
+    visible = set(visible_order)
+    hidden = [node.id for node in vfs.list_children_ordered(parent_id) if node.id not in visible]
+    return [*visible_order, *hidden]
+
+
 def has_node_drag_formats(data: QMimeData | None) -> bool:
     """MIME 中是否带本树内部的节点拖放标记（区别于系统文件拖入）。"""
     if data is None:
@@ -243,7 +257,7 @@ class TreeDragDropController:
         if node is None or node.parent_id is None:
             return False
         old_parent_id = node.parent_id
-        old_kids = [n.id for n in self._host.vfs().list_children(old_parent_id)]
+        old_kids = _visible_child_ids(self._host.vfs(), old_parent_id)
         try:
             old_row = old_kids.index(src_id)
         except ValueError:
@@ -254,7 +268,7 @@ class TreeDragDropController:
         if self._is_target_under_any_moved_node({src_id}, target_parent_id):
             return False
 
-        pre_target = [n.id for n in self._host.vfs().list_children(target_parent_id)]
+        pre_target = _visible_child_ids(self._host.vfs(), target_parent_id)
         snap_old = list(old_kids)
         snap_target_before = list(pre_target)
 
@@ -264,18 +278,24 @@ class TreeDragDropController:
                 dest_wo = [x for x in old_kids if x != src_id]
                 insert_at = self.qt_drop_insert_pos_same_parent(row, old_row, dest_wo)
                 reordered = dest_wo[:insert_at] + [src_id] + dest_wo[insert_at:]
-                self._host.vfs().reorder_within_parent(target_parent_id, reordered)
+                self._host.vfs().reorder_within_parent(
+                    target_parent_id,
+                    _order_keeping_hidden(self._host.vfs(), target_parent_id, reordered),
+                )
             else:
                 self._host.vfs().move(src_id, target_parent_id)
                 insert_at = self.qt_drop_insert_pos_cross_parent(row, list(pre_target))
                 kids_no = list(pre_target)
                 insert_at = max(0, min(insert_at, len(kids_no)))
                 reordered = kids_no[:insert_at] + [src_id] + kids_no[insert_at:]
-                self._host.vfs().reorder_within_parent(target_parent_id, reordered)
+                self._host.vfs().reorder_within_parent(
+                    target_parent_id,
+                    _order_keeping_hidden(self._host.vfs(), target_parent_id, reordered),
+                )
         except Exception:  # noqa: BLE001
             return False
 
-        final_new = [n.id for n in self._host.vfs().list_children(target_parent_id)]
+        final_new = _visible_child_ids(self._host.vfs(), target_parent_id)
         try:
             new_row = final_new.index(src_id)
         except ValueError:
@@ -304,18 +324,21 @@ class TreeDragDropController:
             return False
         old_parent_id = n0.parent_id
         same_parent = old_parent_id == target_parent_id
-        old_kids = [n.id for n in self._host.vfs().list_children(old_parent_id)]
+        old_kids = _visible_child_ids(self._host.vfs(), old_parent_id)
         blk = set(norm_ids)
         block_ordered = [x for x in old_kids if x in blk]
         if len(block_ordered) != len(norm_ids):
             return False
 
-        pre_target = [n.id for n in self._host.vfs().list_children(target_parent_id)]
+        pre_target = _visible_child_ids(self._host.vfs(), target_parent_id)
         try:
             if same_parent:
                 insert_at, dest_wo = self.qt_drop_insert_pos_same_parent_multi(row, old_kids, block_ordered)
                 reordered = dest_wo[:insert_at] + block_ordered + dest_wo[insert_at:]
-                self._host.vfs().reorder_within_parent(target_parent_id, reordered)
+                self._host.vfs().reorder_within_parent(
+                    target_parent_id,
+                    _order_keeping_hidden(self._host.vfs(), target_parent_id, reordered),
+                )
             else:
                 insert_at = self.qt_drop_insert_pos_cross_parent(row, list(pre_target))
                 kids_no = list(pre_target)
@@ -323,7 +346,10 @@ class TreeDragDropController:
                 desired = kids_no[:insert_at] + block_ordered + kids_no[insert_at:]
                 for sid in block_ordered:
                     self._host.vfs().move(sid, target_parent_id)
-                self._host.vfs().reorder_within_parent(target_parent_id, desired)
+                self._host.vfs().reorder_within_parent(
+                    target_parent_id,
+                    _order_keeping_hidden(self._host.vfs(), target_parent_id, desired),
+                )
         except Exception:  # noqa: BLE001
             return False
 

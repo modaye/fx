@@ -34,16 +34,21 @@ class CadDocumentLoadWorker(QThread):
         filename: str,
         loader: CadDocumentLoader,
         parent: QThread | None = None,
+        data: bytes | None = None,
     ) -> None:
         super().__init__(parent)
         self._vfs = vfs
         self._node_id = node_id
         self._filename = filename
         self._loader = loader
+        self._data = data
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            path = self._loader.materialize(self._node_id, self._filename)
+            if self._data is not None:
+                path = self._loader.materialize_bytes(self._node_id, self._filename, self._data)
+            else:
+                path = self._loader.materialize(self._node_id, self._filename)
             document = self._open_document(path)
             if self.isInterruptionRequested():
                 # 用户已关闭页签：不交付结果，让 Tab 自行清理临时文件。

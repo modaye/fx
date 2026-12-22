@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
 import tempfile
@@ -80,6 +81,43 @@ def _import_cadcore() -> Any | None:
         return None
 
 
+def harden_canvas_chrome() -> None:
+    """
+    挡住 ``cad_editor`` 浮动条在半销毁后的事件过滤崩溃。
+
+    视口删除时 ``CanvasChrome.viewport`` 可能已被清掉，但事件过滤器仍会收到
+    Resize/Show。缺属性时必须直接放过，否则 Qt 事件循环会把异常抛给宿主。
+    """
+    try:
+        module = importlib.import_module("cad_editor.canvas_chrome")
+    except Exception:  # noqa: BLE001
+        return
+    chrome_cls = getattr(module, "CanvasChrome", None)
+    if chrome_cls is None or getattr(chrome_cls, "_fx_chrome_event_filter_hardened", False):
+        return
+
+    def _wrap(method_name: str, *, missing_result: object) -> None:
+        original = getattr(chrome_cls, method_name)
+
+        def wrapped(self, *args, **kwargs):  # noqa: ANN001
+            if getattr(self, "viewport", None) is None:
+                return missing_result
+            try:
+                return original(self, *args, **kwargs)
+            except (AttributeError, RuntimeError):
+                return missing_result
+
+        wrapped.__name__ = method_name
+        wrapped.__doc__ = getattr(original, "__doc__", None)
+        setattr(chrome_cls, method_name, wrapped)
+
+    _wrap("eventFilter", missing_result=False)
+    _wrap("layout", missing_result=None)
+    _wrap("apply", missing_result=None)
+    _wrap("_sync_active_command", missing_result=None)
+    chrome_cls._fx_chrome_event_filter_hardened = True
+
+
 def _import_canvas_class() -> Any | None:
     """尝试导入 ``cad_editor.CadCanvas``；失败返回 ``None``。"""
     try:
@@ -87,7 +125,42 @@ def _import_canvas_class() -> Any | None:
     except Exception as exc:  # noqa: BLE001
         logger.debug("cad_editor 不可用，CAD 预览将不启用: {}: {}", type(exc).__name__, exc)
         return None
+    harden_canvas_chrome()
     return getattr(module, "CadCanvas", None)
+
+
+def create_cad_canvas(parent: Any | None = None, *, with_palette: bool = True) -> Any | None:
+    """构造 CAD 画布；依赖缺失时返回 ``None``。"""
+    canvas_class = _import_canvas_class()
+    if canvas_class is None:
+        return None
+    return canvas_class(parent, with_palette=with_palette)
+
+
+def release_cad_canvas(canvas: Any | None) -> None:
+    """
+    卸下文档、拆掉浮动条过滤器，再把画布排入删除队列。
+
+    关页走 ``deleteLater`` 时不会自动停掉视口上的事件过滤器。
+    """
+    if canvas is None:
+        return
+    chrome = getattr(canvas, "_chrome", None)
+    viewport = None
+    with contextlib.suppress(Exception):
+        viewport = canvas.viewport
+    if viewport is None:
+        viewport = getattr(canvas, "_viewport", None)
+    if chrome is not None and viewport is not None:
+        with contextlib.suppress(Exception):
+            viewport.removeEventFilter(chrome)
+    with contextlib.suppress(Exception):
+        canvas.close_document()
+    with contextlib.suppress(Exception):
+        canvas.hide()
+        canvas.setParent(None)
+    with contextlib.suppress(Exception):
+        canvas.deleteLater()
 
 
 def _count_bundled_shx_fonts(cadcore: Any) -> int:
@@ -110,6 +183,7 @@ def diagnose() -> CadAvailability:
     canvas_class = _import_canvas_class()
     if canvas_class is None:
         return CadAvailability(False, "缺少 cad_editor 包（画布与命令系统）")
+    harden_canvas_chrome()
 
     if not hasattr(cadcore, "CadDocument"):
         return CadAvailability(False, "cadcore 版本不匹配：缺少 CadDocument（可能装成了源码存根）")
@@ -159,6 +233,13 @@ class CadDocumentLoader:
             return cached
 
         data = self._vfs.read_file_bytes(node_id)
+        return self.materialize_bytes(node_id, filename, data)
+
+    def materialize_bytes(self, node_id: str, filename: str, data: bytes) -> Path:
+        """把已经读出的字节写成临时文件。工作线程用这条，不再碰目录库会话。"""
+        cached = self._temp_paths.get(node_id)
+        if cached is not None and cached.is_file():
+            return cached
         suffix = Path(filename).suffix.lower()
         if suffix not in CAD_SUFFIX_SET:
             suffix = CAD_SUFFIXES[0]
@@ -205,6 +286,9 @@ __all__ = [
     "CadAvailability",
     "CadDocumentLoader",
     "canvas_available",
+    "create_cad_canvas",
     "diagnose",
+    "harden_canvas_chrome",
     "is_available",
+    "release_cad_canvas",
 ]

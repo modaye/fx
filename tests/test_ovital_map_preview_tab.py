@@ -220,10 +220,100 @@ def test_clicking_folder_keeps_canvas_selection(qapp, vfs: VirtualFsService) -> 
         _close_tab(qapp, tab)
 
 
+def test_name_tree_unchecks_tower_names(qapp, vfs: VirtualFsService) -> None:
+    """名称树关掉塔号后，会话记下隐藏键，画布不再画这些名字。"""
+    from PySide6.QtCore import Qt
+
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    tab = OvitalMapPreviewTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]
+    tab.resize(900, 600)
+    tab.show()
+    try:
+        _wait_until_loaded(qapp, tab)
+        tree = tab._tree  # noqa: SLF001
+        tower_item = None
+
+        def walk(item) -> None:  # noqa: ANN001
+            nonlocal tower_item
+            if item.text(0) == "塔号":
+                tower_item = item
+            for index in range(item.childCount()):
+                walk(item.child(index))
+
+        for index in range(tree.topLevelItemCount()):
+            walk(tree.topLevelItem(index))
+        assert tower_item is not None
+        tower_item.setCheckState(0, Qt.CheckState.Unchecked)
+        qapp.processEvents()
+        assert "towers" in tab._session.hidden_name_keys  # noqa: SLF001
+        feature = tab.document.features[0]  # type: ignore[union-attr]
+        assert tab._session.name_visibility().feature_name_visible(feature) is False  # noqa: SLF001
+    finally:
+        _close_tab(qapp, tab)
+
+
+def test_name_tree_pin_group_uncheck_does_not_crash(qapp, vfs: VirtualFsService) -> None:
+    """关掉设施名称这一组时，树节点可能被重填，不能再去读已经删掉的节点。"""
+    from PySide6.QtCore import Qt
+
+    folder = vfs.create_folder(ROOT_NODE_ID, "总平面图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    tab = OvitalMapPreviewTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]
+    tab.resize(900, 600)
+    tab.show()
+    try:
+        _wait_until_loaded(qapp, tab)
+        assert tab.annotations is not None
+        pin = tab.annotations.add_pin_at("office", 105.9, 31.84)
+        assert pin is not None
+        tab._refresh_name_tree_pins()  # noqa: SLF001
+        qapp.processEvents()
+        tree = tab._tree  # noqa: SLF001
+        group = None
+
+        def walk(item) -> None:  # noqa: ANN001
+            nonlocal group
+            if item.text(0) == "设施名称":
+                group = item
+            for index in range(item.childCount()):
+                walk(item.child(index))
+
+        for index in range(tree.topLevelItemCount()):
+            walk(tree.topLevelItem(index))
+        assert group is not None
+        group.setCheckState(0, Qt.CheckState.Unchecked)
+        qapp.processEvents()
+        assert tab.annotations.document.pins[0].show_label is False
+    finally:
+        _close_tab(qapp, tab)
+
+
+def test_map_legend_hides_unchecked_project_line(qapp, vfs: VirtualFsService) -> None:
+    """地图页图例关掉线路路径后，画布不再画这类项目线。"""
+    folder = vfs.create_folder(ROOT_NODE_ID, "总平面图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    tab = OvitalMapPreviewTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]
+    tab.resize(900, 600)
+    tab.show()
+    try:
+        _wait_until_loaded(qapp, tab)
+        line = next(item for item in tab._canvas._items if item.parts)  # noqa: SLF001
+        assert tab._canvas._object_visible(line) is True  # noqa: SLF001
+        tab._session.toggle_line("route", False)  # noqa: SLF001
+        qapp.processEvents()
+        assert tab._canvas._object_visible(line) is False  # noqa: SLF001
+        point = next((item for item in tab._canvas._items if item.points and not item.parts), None)  # noqa: SLF001
+        if point is not None:
+            assert tab._canvas._object_visible(point) is True  # noqa: SLF001
+    finally:
+        _close_tab(qapp, tab)
+
+
 def test_feature_icon_differs_by_geometry(qapp) -> None:  # noqa: ARG001
     """点、线、面的图标应不同，否则一眼分不出对象类型。"""
     from fx.services.ovital import GeometryKind, MapFeature, MapPart
-    from fx.ui.tabs.ovital_map_preview_tab import _feature_icon
+    from fx.ui.widgets.map_name_tree import _feature_icon
 
     point = MapFeature(id="p", name="塔", folder="", parts=(MapPart(GeometryKind.POINT, ((105.9, 31.8),)),))
     line = MapFeature(

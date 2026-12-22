@@ -5,7 +5,7 @@
 1. **写回 KML 不能破坏原文件**——奥维的扩展标签、``gx:Track``、命名空间前缀都要原样保留。
 2. **写两次不能重复**——覆盖语义，不是追加。
 3. **图钉必须钉在经纬度上**——换个视野还得到同一个地方。
-4. **图例只列实际出现的符号**——列一堆没用到的符号是常见事故。
+4. **成品用施工图例表**——旧的「只列已落符号」表格不再烘进预览和导出图。
 """
 
 from __future__ import annotations
@@ -389,8 +389,10 @@ def test_select_mode_emits_region_bounds(annotated_canvas) -> None:
     controller.handle_release(QPointF(600, 500))
 
     assert len(captured) == 1
-    west, south, east, north = captured[0]
+    selection = captured[0]
+    west, south, east, north = selection.bounds
     assert east > west and north > south
+    assert len(selection.corners) == 4
 
 
 def test_select_mode_returns_to_view_after_selection(annotated_canvas) -> None:
@@ -401,6 +403,30 @@ def test_select_mode_returns_to_view_after_selection(annotated_canvas) -> None:
     controller.handle_move(QPointF(600, 500))
     controller.handle_release(QPointF(600, 500))
     assert controller.mode is InteractionMode.VIEW
+
+
+def test_selection_edge_can_be_dragged_after_box(annotated_canvas) -> None:
+    """框选完成后可以拖边改范围，不必重新拖一个框。"""
+    canvas, controller = annotated_canvas
+    captured: list[object] = []
+    canvas.region_selected.connect(captured.append)
+    canvas.set_annotation_mode(InteractionMode.SELECT)
+    controller.handle_press(QPointF(200, 200))
+    controller.handle_move(QPointF(600, 500))
+    controller.handle_release(QPointF(600, 500))
+    assert len(captured) == 1
+    first = captured[0]
+    canvas.set_annotation_mode(InteractionMode.SELECT)
+    controller.restore_last_selection()
+    rect = controller.committed_screen_rect()
+    assert rect is not None
+    edge = QPointF(rect.right(), rect.center().y())
+    controller.handle_press(edge)
+    controller.handle_move(QPointF(rect.right() + 80, rect.center().y()))
+    controller.handle_release(QPointF(rect.right() + 80, rect.center().y()))
+    assert len(captured) == 2
+    second = captured[1]
+    assert second.bounds[2] > first.bounds[2]
 
 
 def test_tiny_selection_is_ignored(annotated_canvas) -> None:
@@ -518,6 +544,65 @@ def test_export_draws_annotations_on_white_background(qapp) -> None:
     )
     assert green.sum() > 200, f"找不到项目部图标（绿像素 {int(green.sum())}）"
     assert red.sum() > 200, f"找不到班组图标（红像素 {int(red.sum())}）"
+
+
+def test_preview_does_not_bake_the_old_annotation_legend(qapp) -> None:
+    """预览底图不再画旧的标注图例。开关 ``legend_visible`` 不该改变预览像素。"""
+    document = read_ovital_bytes(_PLAIN_KML, filename="t.ovkml")
+    shown = _sample_annotations()
+    hidden = _sample_annotations()
+    hidden.legend_visible = False
+    common = dict(
+        width=640,
+        height=480,
+        basemap=None,
+        show_legend=True,
+        show_scale_bar=False,
+        sheet_chrome=False,
+        bake_overlay=False,
+        bake_annotation_pins=False,
+    )
+    first = render_map_image(document, None, ExportOptions(annotations=shown, **common))
+    second = render_map_image(document, None, ExportOptions(annotations=hidden, **common))
+    assert first.image == second.image
+
+
+def test_sheet_legend_uses_the_same_custom_icon_as_pins(qapp, tmp_path) -> None:
+    """图例格子和落下的图钉必须用同一张自定义图标。"""
+    from PySide6.QtGui import QColor
+
+    icon = tmp_path / "office.png"
+    image = QImage(24, 24, QImage.Format.Format_RGB32)
+    image.fill(QColor("#0055ff"))
+    assert image.save(str(icon), "PNG")
+    document = read_ovital_bytes(_PLAIN_KML, filename="t.ovkml")
+    annotations = AnnotationDocument(
+        pins=[PinAnnotation(id="p1", symbol_key="office", lon=105.845, lat=32.435, label="项目部")]
+    )
+    library = SymbolLibrary(tmp_path / "symbols")
+    library.apply_legend_symbol("office", label="项目部", image_path=str(icon))
+    result = render_map_image(
+        document,
+        None,
+        ExportOptions(
+            width=800,
+            height=600,
+            basemap=None,
+            annotations=annotations,
+            symbols=library,
+            show_legend=True,
+            show_scale_bar=False,
+            bake_annotation_pins=True,
+        ),
+    )
+    pixels = result.image.convertToFormat(QImage.Format.Format_RGB32)
+    blue = 0
+    for y in range(pixels.height()):
+        for x in range(pixels.width()):
+            color = pixels.pixelColor(x, y)
+            if color.blue() > 180 and color.red() < 80 and color.green() < 120:
+                blue += 1
+    assert blue > 80, f"图例或图钉没有用上自定义蓝色图标（蓝像素 {blue}）"
 
 
 def test_export_viewport_overrides_auto_bounds(qapp) -> None:

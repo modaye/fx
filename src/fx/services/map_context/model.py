@@ -37,8 +37,17 @@ class ContextCategory(Enum):
     HIGHWAY = "highway"
     """高速公路与快速路。"""
 
+    NATIONAL = "national"
+    """国道。"""
+
+    PROVINCIAL = "provincial"
+    """省道。"""
+
     ARTERIAL = "arterial"
-    """国道、省道、县道这类主干道。"""
+    """未能分成国道或省道的干线。旧数据仍可能带着这个类别。"""
+
+    COUNTY = "county"
+    """县道。"""
 
     ROAD = "road"
     """乡村道路、居民点内部道路。"""
@@ -59,7 +68,7 @@ class CategorySpec:
     一个类别的显示参数。
 
     ``width`` 为 0 表示该类只画名称、不画线（村庄、乡镇）。
-    ``label_font_px`` 为 0 表示该类不绘制名称（河流、道路）。
+    公路、河流有名字时由出图页标在线上；``label_font_px`` 只留给点状地名。
     """
 
     legend: str
@@ -82,9 +91,12 @@ _SPECS: dict[ContextCategory, CategorySpec] = {
     ContextCategory.RIVER: CategorySpec("河流", "#1565C0", 2.2),
     ContextCategory.STREAM: CategorySpec("溪流", "#42A5F5", 1.0),
     ContextCategory.HIGHWAY: CategorySpec("高速公路", "#E65100", 2.6),
+    ContextCategory.NATIONAL: CategorySpec("国道", "#EF6C00", 1.8),
+    ContextCategory.PROVINCIAL: CategorySpec("省道", "#F9A825", 1.6),
     ContextCategory.ARTERIAL: CategorySpec("国省道", "#EF6C00", 1.8),
+    ContextCategory.COUNTY: CategorySpec("县道", "#8A8A8A", 1.3),
     ContextCategory.ROAD: CategorySpec("乡村道路", "#8D6E63", 1.0),
-    ContextCategory.RAILWAY: CategorySpec("铁路", "#424242", 1.4, dashed=True),
+    ContextCategory.RAILWAY: CategorySpec("铁路", "#424242", 1.4, dashed=False),
     ContextCategory.VILLAGE: CategorySpec("村庄", "#4E342E", width=0.0, label_font_px=13),
     ContextCategory.TOWN: CategorySpec("乡镇", "#212121", width=0.0, label_font_px=16),
 }
@@ -109,6 +121,12 @@ class ContextFeature:
 
     name: str = ""
     """要素名称。乡村道路、部分溪流常为空。"""
+
+    place: str = ""
+    """原始 ``place`` 标签，如 ``city`` / ``town`` / ``village``。线要素为空。"""
+
+    tunnel: bool = False
+    """是否为隧道路段。隧道常有独立名称，图上不必逐条标出来。"""
 
     @property
     def label_anchor(self) -> tuple[float, float] | None:

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import urllib.error
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from loguru import logger
@@ -41,6 +41,7 @@ def covering_tile_keys(
     zoom: int,
     *,
     limit: int = 400,
+    gcj_grid: bool = False,
 ) -> list[tuple[int, int, int]]:
     """
     覆盖一块墨卡托范围的瓦片编号。
@@ -66,11 +67,12 @@ def covering_tile_keys(
     if east < west or north < south:
         raise ValueError(f"包围盒方向错误: {bounds}")
 
-    from fx.services.ovital.projection import mercator_to_lonlat
+    from fx.services.ovital.projection import _tile_lonlat_range
 
-    lons, lats = mercator_to_lonlat((west, east), (south, north))
-    lon_min, lon_max = sorted((float(lons[0]), float(lons[1])))
-    lat_min, lat_max = sorted((float(lats[0]), float(lats[1])))
+    ranged = _tile_lonlat_range((west, south, east, north), gcj_grid=gcj_grid)
+    if ranged is None:
+        return []
+    lon_min, lat_min, lon_max, lat_max = ranged
 
     upper_left = mercantile.tile(lon_min, lat_max, zoom)
     lower_right = mercantile.tile(lon_max, lat_min, zoom)
@@ -165,7 +167,13 @@ class TileFetcher:
         zoom, tx, ty = key
         return self._cache_root / str(zoom) / str(tx) / f"{ty}.png"
 
-    def load(self, keys: Iterable[tuple[int, int, int]]) -> dict[tuple[int, int, int], QImage]:
+    def load(
+        self,
+        keys: Iterable[tuple[int, int, int]],
+        *,
+        should_stop: Callable[[], bool] | None = None,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> dict[tuple[int, int, int], QImage]:
         """
         取一批瓦片。
 
@@ -180,14 +188,21 @@ class TileFetcher:
         """
         wanted = list(dict.fromkeys(keys))
         loaded: dict[tuple[int, int, int], QImage] = {}
-        for key in wanted:
+        total = len(wanted)
+        if on_progress is not None and total:
+            on_progress(f"正在准备底图瓦片，共 {total} 张…")
+        for index, key in enumerate(wanted, start=1):
+            if should_stop is not None and should_stop():
+                break
             cached = self._memory.get(key)
             if cached is not None:
                 loaded[key] = cached
-                continue
-            image = self._load_one(key)
-            if image is not None:
-                loaded[key] = image
+            else:
+                image = self._load_one(key)
+                if image is not None:
+                    loaded[key] = image
+            if on_progress is not None and (index == total or index == 1 or index % 4 == 0):
+                on_progress(f"正在准备底图瓦片 {index}/{total}…")
         return loaded
 
     def missing_all(self, keys: Iterable[tuple[int, int, int]]) -> bool:

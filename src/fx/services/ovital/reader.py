@@ -1,7 +1,9 @@
 """按扩展名或文件头读取奥维地图。
 
 页签和后台线程只调用 :func:`read_ovital_bytes`。
-``.ovkml`` 走 KML，``.ovobj`` 走对象扫描。两者都返回同一个 :class:`MapDocument`。
+``.ovkml`` / ``.kml`` 走 KML 解析；``.ovobj`` 走对象读取
+（``pyovobj`` + 自研扫描择优）。三者都落到同一个 :class:`MapDocument`，
+预览与框选导出共用这一份。
 """
 
 from __future__ import annotations

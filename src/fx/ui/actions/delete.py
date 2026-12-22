@@ -43,6 +43,18 @@ def _is_under_selected_kept_ancestor(
     return False
 
 
+def _confirm_open_tabs(ctx: ActionContext, nodes: Sequence[NodeDTO]) -> bool:
+    """删除前询问这些节点上未保存的页签。宿主没有内容区时直接放行。"""
+    docs = getattr(ctx.host, "document_area", None)
+    confirm = getattr(docs, "confirm_discard_for_nodes", None)
+    if not callable(confirm):
+        return True
+    subtree: set[str] = set()
+    for node in nodes:
+        subtree.update(ctx.vfs.subtree_node_ids(node.id))
+    return bool(confirm(frozenset(subtree)))
+
+
 def normalize_delete_targets(vfs: VirtualFsService, nodes: Sequence[NodeDTO]) -> list[NodeDTO]:
     """
     剔除根节点，并去掉已被所选上级目录覆盖的子节点；返回按深度从深到浅的删除顺序。
@@ -119,6 +131,8 @@ def move_nodes_to_workspace_recycle_bin(ctx: ActionContext, nodes: Sequence[Node
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
     )
     if reply != QMessageBox.StandardButton.Yes:
+        return
+    if not _confirm_open_tabs(ctx, ordered):
         return
 
     host = ctx.host
@@ -204,6 +218,8 @@ def delete_nodes_with_confirm(ctx: ActionContext, nodes: Sequence[NodeDTO]) -> N
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
     )
     if reply != QMessageBox.StandardButton.Yes:
+        return
+    if not _confirm_open_tabs(ctx, ordered):
         return
 
     host = ctx.host

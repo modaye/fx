@@ -16,19 +16,36 @@ from fx.services.excel.header import (
     layout_from_string_frame,
     remember_header_layout,
 )
-from fx.services.excel.ooxml import ooxml_merged_ranges_0based, worksheet_declares_dimension_before_sheet_data
+from fx.services.excel.ooxml import (
+    ooxml_merged_ranges_0based,
+    worksheet_declared_row_count,
+    worksheet_declares_dimension_before_sheet_data,
+)
 from fx.services.excel.text import column_is_blank
 
 
 # 预览先交给界面的数据行数。QTableView 只绘制可见行，这一屏足够先滚动。
 EXCEL_PREVIEW_DATA_ROWS = 200
 
+#: 截行读取至少能省掉这么多行时，才值得换用能提前停的引擎。
+#: 表短于这个余量时，多扫一遍比换引擎更划算。
+_EXCEL_TRIM_WORTHY_ROWS = 800
+
 
 def _excel_string_read_engines(data: bytes, sheet_name: str | int, nrows: int | None) -> tuple[str, str]:
-    """先试的引擎在前。截行且能提前停止时用 openpyxl，否则用 calamine。"""
-    if nrows is not None and worksheet_declares_dimension_before_sheet_data(data, sheet_name):
-        return ("openpyxl", "calamine")
-    return ("calamine", "openpyxl")
+    """
+    先试的引擎在前。
+
+    只有"截行确实能省下大量解析"时才用 openpyxl：工作表声明了 ``dimension``，
+    且总行数比要读的行多出足够多。宽而短的计算表整表也只有十几行，
+    换引擎省不下解析，反而多付一次整表打开的开销。
+    """
+    if nrows is None or not worksheet_declares_dimension_before_sheet_data(data, sheet_name):
+        return ("calamine", "openpyxl")
+    declared = worksheet_declared_row_count(data, sheet_name)
+    if declared is None or declared - nrows < _EXCEL_TRIM_WORTHY_ROWS:
+        return ("calamine", "openpyxl")
+    return ("openpyxl", "calamine")
 
 
 def _read_excel_strings(
@@ -132,7 +149,8 @@ def load_excel_sheet_for_display(
 
     表头来自同一次 ``read_excel(dtype=str)`` 的前几行，加上 OOXML 合并区。
     ``max_data_rows`` 有值时只解析表头加这些数据行，供界面先显示。
-    这次截行读取在工作表声明了 ``dimension`` 时改用 openpyxl，以便读到行数上限就停止。
+    这次截行读取在"工作表声明了 ``dimension`` 且行数明显多于要读的行"时改用 openpyxl，
+    以便读到行数上限就停止；宽而短的表仍走 calamine。
     """
     cache_key = header_layout_cache_key(data, sheet_name)
     cached = cached_header_layout(cache_key)

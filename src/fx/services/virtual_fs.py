@@ -190,8 +190,13 @@ class VirtualFsService:
             size_bytes=len(data),
             extra=extra_data,
         )
-        self._session.add(row)
-        self._session.commit()
+        try:
+            self._session.add(row)
+            self._session.commit()
+        except Exception:
+            self._session.rollback()
+            self._storage.remove_file(blob)
+            raise
         self._session.refresh(row)
         if parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
@@ -262,6 +267,9 @@ class VirtualFsService:
         self._repo.save(row)
         self._session.commit()
         self._session.refresh(row)
+        from fx.services.map_annotations.sidecar import relocate_sidecar_for
+
+        relocate_sidecar_for(self, node_id)
         return self._repo.get(node_id)  # type: ignore[return-value]
 
     # -- 删除子树（硬删除：删 DB 行与 blob） --
@@ -277,19 +285,39 @@ class VirtualFsService:
         rows = {r.id: r for r in self._session.scalars(select(VfsNodeRow))}
         if node_id not in rows:
             raise VirtualFsError("节点不存在")
+        from fx.services.map_annotations.sidecar import delete_sidecar_for
+
+        delete_sidecar_for(self, node_id)
+        rows = {r.id: r for r in self._session.scalars(select(VfsNodeRow))}
+        if node_id not in rows:
+            return
         subset = set(self._repo.collect_descendant_ids(node_id))
+        blob_keys = [
+            rows[lid].storage_key
+            for lid in subset
+            if lid in rows and rows[lid].kind == NodeKind.FILE.value and rows[lid].storage_key
+        ]
         remaining = set(subset)
         while remaining:
-            parents_of = {rows[i].parent_id for i in remaining}
+            parents_of = {rows[i].parent_id for i in remaining if i in rows}
             has_child = {pid for pid in parents_of if pid in remaining}
             leaves = [i for i in remaining if i not in has_child]
             if not leaves:
                 break
             for lid in leaves:
-                self._delete_blob_if_file(rows[lid])
-                self._session.delete(rows[lid])
-            self._session.commit()
+                if lid in rows:
+                    self._session.delete(rows[lid])
+            # 外键打开后，同一 flush 里 SQLAlchemy 可能先删父行。每层叶子先落库。
+            self._session.flush()
             remaining.difference_update(leaves)
+        try:
+            self._session.commit()
+        except Exception:
+            self._session.rollback()
+            raise
+        for key in blob_keys:
+            if key:
+                self._storage.remove_file(key)
 
     # -- 移动 --
     def is_descendant(self, ancestor_id: str, node_id: str) -> bool:
@@ -331,6 +359,9 @@ class VirtualFsService:
         self._session.refresh(row)
         if old_parent_id == ROOT_NODE_ID or new_parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
+        from fx.services.map_annotations.sidecar import relocate_sidecar_for
+
+        relocate_sidecar_for(self, node_id)
         return self._repo.get(node_id)  # type: ignore[return-value]
 
     # -- 回收站（策略实现在 :class:`fx.services.vfs.recycle_bin.RecycleBinService`） --
@@ -385,12 +416,18 @@ class VirtualFsService:
             raise VirtualFsError("不是可写文件节点")
         if not node.storage_key:
             raise VirtualFsError("文件缺少 storage_key")
+        previous = self._storage.read_bytes(node.storage_key)
         self._storage.write_bytes(node.storage_key, data)
         row = self._session.get(VfsNodeRow, node_id)
         if row:
             row.size_bytes = len(data)
             self._repo.save(row)
-            self._session.commit()
+            try:
+                self._session.commit()
+            except Exception:
+                self._session.rollback()
+                self._storage.write_bytes(node.storage_key, previous)
+                raise
 
     def _reject_reference_directory_parent(self, parent: NodeDTO) -> None:
         """引用目录的子项是算出来的，不能往里面新建、导入或移入真实节点。"""
@@ -438,10 +475,29 @@ class VirtualFsService:
                 name = unique_name(self._repo, target_parent_id, name)
         if node.is_file:
             data = self.read_file_bytes(node_id)
-            return self.create_file(target_parent_id, name, data, extra=dict(node.extra))
+            extra = dict(node.extra)
+            extra.pop("fx_annotation_sidecar_id", None)
+            cloned = self.create_file(target_parent_id, name, data, extra=extra)
+            from fx.services.map_annotations.sidecar import clone_sidecar_for, is_annotation_sidecar
+
+            if not is_annotation_sidecar(node):
+                clone_sidecar_for(self, node_id, cloned.id)
+            return cloned
         folder = self.create_folder(target_parent_id, name)
-        for child in self.list_children(node_id):
-            self.clone_node_to_parent(child.id, folder.id, new_name=child.name)
+        from fx.services.map_annotations.sidecar import is_annotation_sidecar, relink_cloned_sidecars
+
+        try:
+            for child in self.list_children(node_id):
+                if is_annotation_sidecar(child):
+                    continue
+                self.clone_node_to_parent(child.id, folder.id, new_name=child.name)
+            relink_cloned_sidecars(self, folder.id)
+        except Exception:
+            try:
+                self.delete_subtree(folder.id)
+            except Exception:
+                pass
+            raise
         return folder
 
     # -- 从本地路径导入（复制到工作空间内；不保留外部引用） --

@@ -33,6 +33,21 @@ def _workbook_bytes(*, write_only: bool) -> bytes:
     return bio.getvalue()
 
 
+def _tall_workbook_bytes(rows: int) -> bytes:
+    """够长的表：截行能省下大部分解析，预览该用能提前停的引擎。"""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    ws["A1"] = "名称"
+    ws["B1"] = "数量"
+    for row in range(2, rows + 2):
+        ws.cell(row=row, column=1, value=f"行{row}")
+        ws.cell(row=row, column=2, value=row)
+    bio = BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
 def _spy_read_excel(monkeypatch: pytest.MonkeyPatch, *, fail_openpyxl: bool = False) -> list[str]:
     """记录 ``read_excel`` 实际使用的引擎，并转调原来的实现。"""
     engines: list[str] = []
@@ -67,7 +82,8 @@ def test_limited_read_uses_openpyxl_when_dimension_is_present(monkeypatch: pytes
         sheet_name="Data",
         max_data_rows=200,
     )
-    assert engines == ["openpyxl"]
+    # 两行的小表截不出东西，留在一次扫描更快的 calamine。
+    assert engines == ["calamine"]
     assert list(frame.columns) == ["名称", "数量"]
     assert frame.iloc[0].tolist() == ["梨", "3"]
 
@@ -98,7 +114,7 @@ def test_limited_read_without_dimension_stays_on_calamine(monkeypatch: pytest.Mo
 def test_limited_read_falls_back_to_calamine_when_openpyxl_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_excel_header_layout_cache()
     engines = _spy_read_excel(monkeypatch, fail_openpyxl=True)
-    data = _workbook_bytes(write_only=False)
+    data = _tall_workbook_bytes(rows=1200)
     frame = SpreadsheetService().load_sheet_from_bytes(
         data,
         name="book.xlsx",
@@ -106,7 +122,7 @@ def test_limited_read_falls_back_to_calamine_when_openpyxl_fails(monkeypatch: py
         max_data_rows=200,
     )
     assert engines == ["openpyxl", "calamine"]
-    assert frame.iloc[0].tolist() == ["梨", "3"]
+    assert frame.iloc[0].tolist() == ["行2", "2"]
 
 
 def test_preview_and_full_load_agree_on_a_small_sheet() -> None:

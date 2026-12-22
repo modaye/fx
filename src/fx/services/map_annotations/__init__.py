@@ -14,9 +14,12 @@ from fx.services.map_annotations.kml_store import (
     merge_annotations_into_kml,
     read_annotations_from_kml,
 )
+from fx.services.map_annotations.geodesy import format_distance_m, haversine_m, path_length_m
 from fx.services.map_annotations.model import (
     AnchorCorner,
     AnnotationDocument,
+    LineAnnotation,
+    NorthArrowSpec,
     PinAnnotation,
     SymbolDefinition,
     TextBoxAnnotation,
@@ -34,13 +37,18 @@ __all__ = [
     "BUILTIN_ICONS",
     "AnchorCorner",
     "AnnotationDocument",
+    "LineAnnotation",
+    "NorthArrowSpec",
     "PinAnnotation",
     "SymbolDefinition",
     "SymbolLibrary",
     "TextBoxAnnotation",
     "builtin_symbols",
     "default_symbol_library",
+    "format_distance_m",
+    "haversine_m",
     "merge_annotations_into_kml",
     "new_annotation_id",
+    "path_length_m",
     "read_annotations_from_kml",
 ]

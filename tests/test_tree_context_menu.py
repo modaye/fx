@@ -43,6 +43,10 @@ class _FakeModel:
     def node_id_from_index(self, index) -> str | None:  # noqa: ANN001
         return self.nodes.get(index.row())
 
+    def reference_link_from_index(self, index) -> tuple[str, str] | None:  # noqa: ANN001
+        del index
+        return None
+
 
 class _FakeVfs:
     def __init__(self, nodes: dict[str, NodeDTO]) -> None:

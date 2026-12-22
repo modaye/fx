@@ -32,6 +32,7 @@ __all__ = [
     "SymbolLibrary",
     "builtin_symbols",
     "default_symbol_library",
+    "reset_default_symbol_library",
 ]
 
 #: 内置图标名。绘制实现见 :mod:`fx.ui.widgets.annotation_painter`。
@@ -61,14 +62,14 @@ _MAX_SIDE_PX = 256
 def builtin_symbols() -> tuple[SymbolDefinition, ...]:
     """内置符号，顺序即图例面板里的顺序。对应参考图的三种工地对象。"""
     return (
-        SymbolDefinition(key="office", label="项目部", color="#2E7D32", icon="office", size_px=38),
-        SymbolDefinition(key="material", label="中心材料站", color="#F9A825", icon="forklift", size_px=38),
-        SymbolDefinition(key="team", label="施工班组", color="#C62828", icon="house", size_px=32),
-        SymbolDefinition(key="key-point", label="重点位置", color="#D32F2F", icon="star", size_px=30),
-        SymbolDefinition(key="start", label="起点", color="#1565C0", icon="flag", size_px=32),
-        SymbolDefinition(key="tower", label="塔位", color="#00897B", icon="tower", size_px=28),
-        SymbolDefinition(key="note", label="标注点", color="#616161", icon="marker", size_px=26),
-        SymbolDefinition(key="warning", label="关注点", color="#EF6C00", icon="warning", size_px=30),
+        SymbolDefinition(key="office", label="项目部", color="#2E7D32", icon="office", size_px=22),
+        SymbolDefinition(key="material", label="中心材料站", color="#F9A825", icon="forklift", size_px=22),
+        SymbolDefinition(key="team", label="施工班组", color="#C62828", icon="house", size_px=20),
+        SymbolDefinition(key="key-point", label="重点位置", color="#D32F2F", icon="star", size_px=20),
+        SymbolDefinition(key="start", label="起点", color="#1565C0", icon="flag", size_px=20),
+        SymbolDefinition(key="tower", label="塔位", color="#00897B", icon="tower", size_px=18),
+        SymbolDefinition(key="note", label="标注点", color="#616161", icon="marker", size_px=18),
+        SymbolDefinition(key="warning", label="关注点", color="#EF6C00", icon="warning", size_px=20),
     )
 
 
@@ -90,6 +91,7 @@ class SymbolLibrary:
         self._root = root if root is not None else get_app_data_dir() / "symbols"
         self._builtin = builtin_symbols()
         self._custom: list[SymbolDefinition] = []
+        self._overrides: dict[str, dict[str, str]] = {}
         self._load_custom()
 
     @property
@@ -102,12 +104,12 @@ class SymbolLibrary:
         return self._root / "symbols.json"
 
     def all_symbols(self) -> tuple[SymbolDefinition, ...]:
-        """全部符号：内置在前，自定义在后。"""
-        return (*self._builtin, *self._custom)
+        """全部符号：内置在前，自定义在后。图例改过的名称和图标已经套上。"""
+        return tuple(self._apply_override(symbol) for symbol in (*self._builtin, *self._custom))
 
     def custom_symbols(self) -> tuple[SymbolDefinition, ...]:
         """只取自定义符号。面板要把它们放在单独一组里，方便删除。"""
-        return tuple(self._custom)
+        return tuple(self._apply_override(symbol) for symbol in self._custom)
 
     def find(self, key: str) -> SymbolDefinition | None:
         """按 key 查符号。找不到返回 ``None``——调用方要能容忍符号被删的情况。"""
@@ -115,6 +117,61 @@ class SymbolLibrary:
             if symbol.key == key:
                 return symbol
         return None
+
+    def apply_legend_symbol(
+        self,
+        key: str,
+        *,
+        label: str,
+        image_path: str,
+        size_px: int | None = None,
+    ) -> bool:
+        """
+        把导出图例里改过的名称和图标写回符号库。
+
+        内置符号不能改 key，只覆盖显示名和自定义图片。空图片路径表示回到内置几何。
+        """
+        token = (key or "").strip()
+        if not token or self.find(token) is None:
+            return False
+        current = dict(self._overrides.get(token, {}))
+        text = label.strip()
+        if text:
+            current["label"] = text
+        else:
+            current.pop("label", None)
+        path = image_path.strip()
+        if path:
+            current["image_path"] = path
+        else:
+            current.pop("image_path", None)
+        if size_px is not None and size_px > 0:
+            current["size_px"] = int(size_px)
+        if current:
+            self._overrides[token] = current
+        else:
+            self._overrides.pop(token, None)
+        self._save_custom()
+        return True
+
+    def _apply_override(self, symbol: SymbolDefinition) -> SymbolDefinition:
+        """套上图例改过的名称和图标。没有覆盖时原样返回。"""
+        override = self._overrides.get(symbol.key)
+        if not override:
+            return symbol
+        image_path = override.get("image_path") or symbol.image_path
+        size_px = symbol.size_px
+        raw_size = override.get("size_px")
+        if isinstance(raw_size, int) and raw_size > 0:
+            size_px = raw_size
+        return SymbolDefinition(
+            key=symbol.key,
+            label=override.get("label") or symbol.label,
+            color=symbol.color,
+            icon="custom" if image_path else symbol.icon,
+            image_path=image_path,
+            size_px=size_px,
+        )
 
     def fallback(self, key: str) -> SymbolDefinition:
         """
@@ -248,6 +305,22 @@ class SymbolLibrary:
         except (OSError, ValueError) as exc:
             logger.warning("自定义符号清单读取失败 {}: {}", path, exc)
             return
+        overrides = payload.get("overrides")
+        if isinstance(overrides, dict):
+            cleaned: dict[str, dict[str, str]] = {}
+            for key, item in overrides.items():
+                if not isinstance(item, dict):
+                    continue
+                entry: dict[str, str] = {}
+                label = str(item.get("label", "")).strip()
+                path = str(item.get("image_path", "")).strip()
+                if label:
+                    entry["label"] = label
+                if path:
+                    entry["image_path"] = path
+                if entry:
+                    cleaned[str(key)] = entry
+            self._overrides = cleaned
         restored: list[SymbolDefinition] = []
         for item in payload.get("symbols", []):
             if not isinstance(item, dict):
@@ -290,7 +363,8 @@ class SymbolLibrary:
                     "size_px": symbol.size_px,
                 }
                 for symbol in self._custom
-            ]
+            ],
+            "overrides": self._overrides,
         }
         try:
             self._root.mkdir(parents=True, exist_ok=True)
@@ -310,4 +384,16 @@ def default_symbol_library() -> SymbolLibrary:
     global _default_library
     if _default_library is None:
         _default_library = SymbolLibrary()
+    return _default_library
+
+
+def reset_default_symbol_library(root: Path | None = None) -> SymbolLibrary:
+    """
+    换掉进程级符号库。
+
+    测试传入临时目录，避免预览同步图例时写到真实应用数据。
+    ``root`` 为空则回到默认目录。
+    """
+    global _default_library
+    _default_library = SymbolLibrary(root)
     return _default_library

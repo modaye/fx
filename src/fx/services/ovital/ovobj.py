@@ -1,9 +1,13 @@
 """读取奥维对象文件（``.ovobj``）。
 
-这是对样本格式的逆向读取，不是官方规格，目前对照 ``demo2.ovobj``、
-``阿坝施工7标.ovobj`` 及其同源 ``.ovkml`` 校验。
+实际存在两代容器，入口会按结果丰度择优：
 
-同一份文件里存在两种完全不同的坐标记录，必须各用一条路径扫：
+1. **zlib 压缩容器**（桌面/企业导出）：优先走 MIT 许可的
+   `good9527/ovobj-converter`（``pyovobj``）。
+2. **未压缩 ``OviO`` 扁平布局**（现场 demo2、阿坝施工标等）：
+   ``pyovobj`` 解压会失败，改用本模块的字节扫描。
+
+扁平布局里又有两类坐标记录，必须各用一条路径扫：
 
 * **折线/闭合环**：``<IIqq>`` 头（点数、0、首点纬度、首点经度，整数单位 1e-8 度），
   后面是变长增量流，名称在记录**前面**的样式块里。
@@ -11,12 +15,7 @@
   隔 15 字节样式块，紧跟长度前缀 UTF-8 名称。这类记录没有增量流，
   用折线扫描器永远读不到。
 
-坐标增量解码改编自 MIT 许可的 good9527/ovobj-converter：
-
-https://github.com/good9527/ovobj-converter
-
-只借用那段变长增量解码。扫描记录、过滤误报和转成 :class:`MapDocument`
-是本模块自己的实现，不依赖 GeoPandas 或 Shapely。
+坐标增量解码改编自同一仓库；扫描记录、过滤误报和扁平布局解析是本模块实现。
 """
 
 from __future__ import annotations
@@ -30,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from fx.services.ovital.errors import OvitalDecodeError, OvitalFormatError
 from fx.services.ovital.model import (
     GeometryKind,
@@ -38,6 +39,7 @@ from fx.services.ovital.model import (
     MapPart,
     SourceCrs,
 )
+from fx.services.ovital.ovobj_pyovobj import read_ovobj_via_pyovobj, try_decompress_ovobj
 from fx.services.ovital.projection import describe_crs
 
 __all__ = ["read_ovobj_bytes"]
@@ -126,11 +128,76 @@ def read_ovobj_bytes(
     """
     从 ``OviO`` 字节里抽出命名坐标记录。
 
-    ``should_stop`` 为真时中止扫描。调用方用它响应页签关闭，避免大文件还在扫时线程退不掉。
+    先做一次便宜的解压探测：只有确实含 zlib 压缩流时才交给 ``pyovobj``；
+    未压缩样本（现场最常见）直接走自研扫描。两条路径都会扫原始字节，
+    解压成功时再补扫一份解压载荷，最后取要素更多的那份。
+    ``should_stop`` 为真时中止扫描。
     """
     if len(data) < 4 or data[:4] != _MAGIC:
         raise OvitalFormatError("这不是可识别的 OVOBJ 文件。")
+    if should_stop is not None and should_stop():
+        raise OvitalDecodeError("已取消读取。")
 
+    candidates: list[MapDocument] = []
+    # 先做一次便宜的解压探测。未压缩样本（现场最常见）在这里就返回 None，
+    # 不必再去调 pyovobj——它要导入 geopandas/shapely，失败前就要一秒多。
+    decompressed = try_decompress_ovobj(data)
+    if decompressed is not None:
+        via_lib = read_ovobj_via_pyovobj(data, name=name)
+        if via_lib is not None and via_lib.features:
+            candidates.append(via_lib)
+            logger.info(
+                "pyovobj 解出 {} 个要素 / {} 个点（{}）",
+                len(via_lib.features),
+                via_lib.point_count,
+                Path(name).name or "ovobj",
+            )
+
+    for payload, label in _scan_payloads(data, decompressed):
+        if should_stop is not None and should_stop():
+            raise OvitalDecodeError("已取消读取。")
+        try:
+            scanned = _scan_ovobj_payload(payload, name=name, should_stop=should_stop)
+        except OvitalDecodeError:
+            if should_stop is not None and should_stop():
+                raise
+            continue
+        if scanned.features:
+            candidates.append(scanned)
+            logger.debug(
+                "自研扫描（{}）解出 {} 个要素 / {} 个点",
+                label,
+                len(scanned.features),
+                scanned.point_count,
+            )
+
+    if not candidates:
+        raise OvitalDecodeError("OVOBJ 里没有解出可显示的坐标。文件可能是别的版本。")
+    return max(candidates, key=_document_richness)
+
+
+def _scan_payloads(data: bytes, decompressed: bytes | None = None) -> list[tuple[bytes, str]]:
+    """原始字节必扫；若已解压出载荷，再扫一份解压载荷。"""
+    payloads: list[tuple[bytes, str]] = [(data, "raw")]
+    if decompressed is None:
+        decompressed = try_decompress_ovobj(data)
+    if decompressed is not None and decompressed != data:
+        payloads.append((decompressed, "zlib"))
+    return payloads
+
+
+def _document_richness(document: MapDocument) -> tuple[int, int]:
+    """要素数优先，点数次之。用于多条解析路径择优。"""
+    return len(document.features), document.point_count
+
+
+def _scan_ovobj_payload(
+    data: bytes,
+    *,
+    name: str,
+    should_stop: Callable[[], bool] | None,
+) -> MapDocument:
+    """扁平布局扫描：折线增量流 + 双精度点标记。"""
     records = _scan_records(data, should_stop)
     occupied = _SpanIndex([record.span for record in records])
     points = _scan_point_records(data, occupied, should_stop)
