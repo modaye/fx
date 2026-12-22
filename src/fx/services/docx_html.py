@@ -70,7 +70,7 @@ class BlockInfo:
 
 
 class DocxHtmlPreview:
-    """从本地 .docx 路径生成可嵌入 QWebEngineView / QTextBrowser 的 HTML。"""
+    """从本地 .docx 路径生成 HTML。当前 Word 预览页签改由 QWebView 渲染原文档。"""
 
     def load(self, path: Path) -> Document:
         return Document(str(path))
@@ -128,7 +128,7 @@ class DocxHtmlPreview:
 
     def to_preview_html(self, path: Path) -> str:
         """
-        使用 Mammoth 将 ``.docx`` 转为 HTML，供嵌入 ``QWebEngineView`` / ``QTextBrowser`` 预览。
+        使用 Mammoth 将 ``.docx`` 转为 HTML。
 
         Mammoth 基于文档 OOXML 生成更接近 Word 排版习惯的 HTML；模板占位符高亮在转换结果上后处理。
         """
