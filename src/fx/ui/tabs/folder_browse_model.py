@@ -142,6 +142,9 @@ class FolderTableModel(QAbstractTableModel):
             rows = list(self._vfs.list_children_ordered(self._folder_id))
             if self._visibility is not None:
                 rows = self._visibility.filter_nodes(rows, self._vfs)
+        from fx.services.map_annotations.sidecar import visible_nodes
+
+        rows = visible_nodes(rows)
         self._all_rows = rows
         self._apply_filter()
 

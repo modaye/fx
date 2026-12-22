@@ -93,6 +93,12 @@ class WorkspaceActions:
             "删除当前工作空间（磁盘目录与注册表）？",
         ) != QMessageBox.StandardButton.Yes:
             return
+        blocked = getattr(self._parent, "_workspace_switch_blocked", None)
+        if callable(blocked) and blocked():
+            return
+        document_area = getattr(self._parent, "document_area", None)
+        if document_area is not None and not document_area.reset():
+            return
         self._session.close()
         root = self._registry.delete_workspace(workspace_id)
         if root is not None and root.is_dir():

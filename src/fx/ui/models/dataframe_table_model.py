@@ -26,7 +26,6 @@ from fx.ui.user_preferences import (
 )
 
 
-_ZEBRA_BACKGROUND = QColor("#FAFAFA")
 _STALE_FORMULA_BACKGROUND = QColor("#FFF4CC")
 
 
@@ -264,8 +263,6 @@ class DataFrameTableModel(QAbstractTableModel):
                 return exp
             if (row, col) in self._stale_formula_cells:
                 return _STALE_FORMULA_BACKGROUND
-            if row % 2 == 1:
-                return _ZEBRA_BACKGROUND
             return None
 
         return None

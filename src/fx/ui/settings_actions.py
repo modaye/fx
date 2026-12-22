@@ -12,9 +12,11 @@ from PySide6.QtWidgets import QMenu, QWidget
 
 from fx.ui.dialogs.cert_profile_settings_dialog import CertProfileSettingsDialog
 from fx.ui.dialogs.cert_rule_settings_dialog import CertRuleSettingsDialog
+from fx.ui.dialogs.crossing_net_settings_dialog import CrossingNetSettingsDialog
 from fx.ui.dialogs.document_generation_settings_dialog import (
     DocumentGenerationSettingsDialog,
 )
+from fx.ui.dialogs.scene_rules_settings_dialog import SceneRulesSettingsDialog
 from fx.ui.dialogs.double_pdf_settings_dialog import DoublePdfSettingsDialog
 from fx.ui.dialogs.excel_goal_seek_settings_dialog import ExcelGoalSeekSettingsDialog
 from fx.ui.dialogs.file_conflict_settings_dialog import FileConflictSettingsDialog
@@ -77,6 +79,8 @@ class SettingsActions:
         menu.addAction("证件信息提取设置…", self.open_cert_profile_settings)
         menu.addAction("生成文档规则…", self.open_document_generation_settings)
         menu.addAction("Excel 变量求解规则…", self.open_excel_goal_seek_settings)
+        menu.addAction("跨越封网设置…", self.open_crossing_net_settings)
+        menu.addAction("场景规则设置…", self.open_scene_rules_settings)
         menu.addSeparator()
         menu.addAction("导出文件设置…", self.open_preferences)
 
@@ -127,6 +131,31 @@ class SettingsActions:
             self._host.refresh_all_spreadsheet_goal_seek_ui()
             self._host.status_bar.show_info("已保存 Excel 变量求解规则", _SAVED_TIMEOUT_MS)
 
+    def open_crossing_net_settings(self) -> None:
+        """打开跨越封网命名规则与绘制参数。"""
+        vfs = None
+        model = self._host.vfs_tree_model()
+        if model is not None:
+            # VfsTreeModel.vfs 是方法，不是属性。
+            vfs = model.vfs()
+        dialog = CrossingNetSettingsDialog(
+            self._host.widget(),
+            vfs=vfs,
+            on_structure_changed=self._host.refresh_tree if vfs is not None else None,
+        )
+        if dialog.exec():
+            self._host.status_bar.show_info("已保存跨越封网设置", _SAVED_TIMEOUT_MS)
+            if vfs is not None:
+                self._host.refresh_tree()
+
+    def open_scene_rules_settings(self) -> None:
+        """打开通用场景规则（总平面图 / 跨越封网文件夹名）。"""
+        if SceneRulesSettingsDialog(self._host.widget()).exec():
+            self._host.status_bar.show_info(
+                "已保存场景规则；请重新打开相关页签以刷新工具",
+                _SAVED_TIMEOUT_MS,
+            )
+
     def open_document_generation_settings(self) -> None:
         """打开批量生成文档的模板列规则设置。"""
         if DocumentGenerationSettingsDialog(self._host.widget()).exec():
@@ -142,6 +171,5 @@ class SettingsActions:
         """打开「提取证件信息」的证件类型、列映射、字段规则与有效期判定设置。"""
         if CertProfileSettingsDialog(self._host.widget()).exec():
             self._host.status_bar.show_info("已保存证件类型档案", _SAVED_TIMEOUT_MS)
-
 
 __all__ = ["SettingsActionHost", "SettingsActions"]

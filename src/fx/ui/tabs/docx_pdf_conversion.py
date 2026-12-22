@@ -106,7 +106,11 @@ class DocxPdfConversion:
             return
         worker.blockSignals(True)
         if worker.isRunning():
-            worker.wait(300_000)
+            worker.requestInterruption()
+            if not worker.wait(300_000):
+                worker.setParent(None)
+                worker.finished.connect(worker.deleteLater)
+                return
         worker.setParent(None)
         worker.deleteLater()
 

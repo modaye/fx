@@ -15,6 +15,7 @@ from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.widgets.pdf_viewer_panel import PdfViewerPanel
+from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.pdf_preview_prepare_worker import PdfPreviewPrepareWorker
 
 
@@ -44,6 +45,7 @@ class PdfPreviewTab(QWidget):
         self._pdf_prepare_worker: PdfPreviewPrepareWorker | None = None
         self._pdf_load_seq: int = 0
         self._external_generation = 0
+        self._disposed = False
 
         self._setup_ui()
         self._external_edit_client = ExternalEditClient(
@@ -82,6 +84,8 @@ class PdfPreviewTab(QWidget):
         QTimer.singleShot(0, self._begin_pdf_prepare)
 
     def _begin_pdf_prepare(self, data: bytes | None = None) -> None:
+        if self._disposed:
+            return
         if data is None:
             try:
                 data = self._vfs.read_file_bytes(self._node_id)
@@ -92,6 +96,13 @@ class PdfPreviewTab(QWidget):
 
         self._pdf_load_seq += 1
         seq = self._pdf_load_seq
+        previous = self._pdf_prepare_worker
+        if previous is not None:
+            release_qthread(
+                previous,
+                wait_ms=2000,
+                disconnect=(previous.finished_ok, previous.failed),
+            )
         w = PdfPreviewPrepareWorker(data, filename_hint=self._display_name, parent=self)
         self._pdf_prepare_worker = w
         w.finished_ok.connect(lambda path, s=seq: self._on_pdf_temp_ready(path, s))
@@ -193,10 +204,20 @@ class PdfPreviewTab(QWidget):
             self._node_id, filename=self._display_name, prefix="fx_pdf_"
         )
 
-    def closeEvent(self, event) -> None:  # type: ignore[override]
+    def prepare_destroy(self) -> None:
+        """``deleteLater`` 关页时停掉准备线程并删临时 PDF。可重复调用。"""
+        if self._disposed:
+            return
+        self._disposed = True
         self._pdf_load_seq += 1
-        if self._pdf_prepare_worker is not None and self._pdf_prepare_worker.isRunning():
-            self._pdf_prepare_worker.wait(120_000)
+        worker = self._pdf_prepare_worker
+        self._pdf_prepare_worker = None
+        if worker is not None:
+            release_qthread(
+                worker,
+                wait_ms=5000,
+                disconnect=(worker.finished_ok, worker.failed),
+            )
         if self._local_path is not None:
             self._host.unregister_external_temp_path(self._local_path)
             if self._local_path.exists():
@@ -205,6 +226,9 @@ class PdfPreviewTab(QWidget):
                 except OSError:
                     pass
             self._local_path = None
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        self.prepare_destroy()
         super().closeEvent(event)
 
 

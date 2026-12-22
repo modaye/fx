@@ -117,7 +117,6 @@ class ExportDocxPdfProvider(ActionProvider):
 
             def on_failed(msg: str) -> None:
                 slot.release()
-                worker.deleteLater()
                 if sb is not None:
                     sb.fail_task(task_id, msg)
                 _cleanup_files()
@@ -125,7 +124,6 @@ class ExportDocxPdfProvider(ActionProvider):
 
             def on_finished_ok(_pdf_path: str) -> None:
                 slot.release()
-                worker.deleteLater()
                 try:
                     data = Path(_pdf_path).read_bytes()
                     dto = ctx.vfs.write_file_resolving_name_conflict(
@@ -158,6 +156,7 @@ class ExportDocxPdfProvider(ActionProvider):
             worker.progress.connect(on_progress)
             worker.failed.connect(on_failed)
             worker.finished_ok.connect(on_finished_ok)
+            worker.finished.connect(worker.deleteLater)
             worker.start()
 
         act.triggered.connect(_run)  # type: ignore[arg-type]
@@ -266,7 +265,6 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
 
             def on_failed(msg: str) -> None:
                 slot.release()
-                worker.deleteLater()
                 if sb is not None:
                     sb.fail_task(task_id, msg)
                 _cleanup_files()
@@ -274,7 +272,6 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
 
             def on_finished_ok(_pdf_path: str) -> None:
                 slot.release()
-                worker.deleteLater()
                 try:
                     data = Path(_pdf_path).read_bytes()
                     dto = ctx.vfs.write_file_resolving_name_conflict(
@@ -313,6 +310,7 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
             worker.progress.connect(on_progress)
             worker.failed.connect(on_failed)
             worker.finished_ok.connect(on_finished_ok)
+            worker.finished.connect(worker.deleteLater)
             worker.start()
 
         act.triggered.connect(_run)  # type: ignore[arg-type]

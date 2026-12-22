@@ -618,8 +618,14 @@ class SpreadsheetBatchGenerationController:
         if batch is not None and batch.isRunning():
             batch.requestInterruption()
             self._wait_batch_exit(batch, timeout_ms=120_000)
-        self._disconnect_batch(batch)
-        self._clear_batch()
+        if batch is not None and batch.isRunning():
+            self._disconnect_batch(batch)
+            batch.setParent(None)
+            batch.finished.connect(batch.deleteLater)
+            self._batch_worker = None
+        else:
+            self._disconnect_batch(batch)
+            self._clear_batch()
         validate = self._validate_worker
         if validate is not None and validate.isRunning():
             validate.requestInterruption()
@@ -630,7 +636,17 @@ class SpreadsheetBatchGenerationController:
                 if validate.wait(step):
                     break
                 elapsed += step
-        self._clear_validate()
+        if validate is not None and validate.isRunning():
+            for signal in (validate.progress, validate.finished_ok, validate.failed):
+                try:
+                    signal.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+            validate.setParent(None)
+            validate.finished.connect(validate.deleteLater)
+            self._validate_worker = None
+        else:
+            self._clear_validate()
 
     def _clear_batch(self) -> None:
         self._batch_worker = None

@@ -92,6 +92,7 @@ class SpreadsheetGoalSeekController:
         self._layout = layout
         self._worker: ExcelGoalSeekWorker | None = None
         self._buttons: dict[str, QPushButton] = {}
+        self._alive = True
 
     def is_running(self) -> bool:
         worker = self._worker
@@ -209,12 +210,16 @@ class SpreadsheetGoalSeekController:
 
         def on_failed(message: str) -> None:
             self._worker = None
+            if not self._alive:
+                return
             self._set_buttons_enabled(True)
             status_bar.fail_task(task_id, message)
             QMessageBox.warning(anchor, "变量求解失败", message)
 
         def on_finished_ok(new_bytes: bytes, ok: int, fail: int) -> None:
             self._worker = None
+            if not self._alive:
+                return
             try:
                 sheet.vfs.write_file_bytes(sheet.node_id, new_bytes)
                 host = sheet.feature_host()
@@ -258,11 +263,23 @@ class SpreadsheetGoalSeekController:
 
     def shutdown(self) -> None:
         """关闭表格页时停掉尚未结束的求解。"""
+        self._alive = False
         worker = self._worker
-        if worker is not None and worker.isRunning():
-            worker.requestInterruption()
-            worker.wait(30_000)
         self._worker = None
+        if worker is None:
+            return
+        for signal in (worker.progress, worker.failed, worker.finished_ok):
+            try:
+                signal.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        if worker.isRunning():
+            worker.requestInterruption()
+            if not worker.wait(5000):
+                worker.setParent(None)
+                worker.finished.connect(worker.deleteLater)
+                return
+        worker.deleteLater()
 
     def _forget_worker(self) -> None:
         self._worker = None

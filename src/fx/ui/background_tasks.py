@@ -42,11 +42,13 @@ class ExclusiveBackgroundTask:
         cooperative_ms: int,
         terminate_wait_ms: int,
         on_aborted: Callable[[], None] | None = None,
+        allow_terminate: bool = True,
     ) -> None:
         self._board = board
         self._cooperative_ms = cooperative_ms
         self._terminate_wait_ms = terminate_wait_ms
         self._on_aborted = on_aborted
+        self._allow_terminate = allow_terminate
         self._task_id: str | None = None
         self._worker: QThread | None = None
         self._cleanup: Callable[[], None] | None = None
@@ -82,20 +84,23 @@ class ExclusiveBackgroundTask:
         self._cleanup = None
 
     def cancel(self, task_id: str) -> None:
-        """停掉线程、清临时文件，并把状态栏任务标成已取消。"""
+        """停掉线程、清临时文件，并把状态栏任务标成已取消。停不下来时保留占用。"""
         worker = self._worker
         cleanup = self._cleanup
         status_bar = self._status_bar
-        self.release()
         if worker is not None and worker.isRunning():
-            stop_qthread(
+            stopped = stop_qthread(
                 worker,
                 cooperative_ms=self._cooperative_ms,
                 terminate_wait_ms=self._terminate_wait_ms,
+                allow_terminate=self._allow_terminate,
             )
+            if not stopped:
+                return
             if self._on_aborted is not None:
                 self._on_aborted()
             worker.deleteLater()
+        self.release()
         if cleanup is not None:
             try:
                 cleanup()
@@ -135,6 +140,7 @@ class BackgroundTaskBoard:
         cooperative_ms: int,
         terminate_wait_ms: int,
         on_aborted: Callable[[], None] | None = None,
+        allow_terminate: bool = True,
     ) -> ExclusiveBackgroundTask:
         """安装互斥槽。同名再次安装返回已有槽，不改停止策略。"""
         existing = self._slots.get(name)
@@ -145,6 +151,7 @@ class BackgroundTaskBoard:
             cooperative_ms=cooperative_ms,
             terminate_wait_ms=terminate_wait_ms,
             on_aborted=on_aborted,
+            allow_terminate=allow_terminate,
         )
         self._slots[name] = slot
         return slot

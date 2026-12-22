@@ -19,14 +19,16 @@ def install_document_export_tasks(board: BackgroundTaskBoard) -> None:
     """在主窗口的任务板上安装转 PDF 与双层 PDF 的互斥槽。取消时由槽自己停线程。"""
     board.install(
         DOCX2PDF_SLOT,
-        cooperative_ms=0,
+        cooperative_ms=20_000,
         terminate_wait_ms=5000,
         on_aborted=recover_after_docx_to_pdf_worker_abort,
+        allow_terminate=False,
     )
     board.install(
         LAYER_PDF_SLOT,
-        cooperative_ms=0,
+        cooperative_ms=20_000,
         terminate_wait_ms=8000,
+        allow_terminate=False,
     )
 
 
