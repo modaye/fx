@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "modaye", email = "44232619+modaye@users.noreply.github.com" }
 ]
-requires-python = ">=3.13"
+requires-python = ">=3.13,<3.14"
 dependencies = [
     "openpyxl>=3.1.5",
     "pandas>=2.2.0",
@@ -38,6 +38,8 @@ dependencies = [
     "xyconvert>=0.1.2",
     "cadcore",
     "cad-editor",
+    "fx-word-diff",
+    "pyovobj",
 ]
 
 [project.scripts]
@@ -52,10 +54,12 @@ dev = [
     "pytest>=9.0.3",
     "pytest-qt>=4.5.0",
     "nox>=2024.10.9",
+    "maturin>=1.8,<2",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-v --tb=short"
 filterwarnings = [
     "ignore:.*sipPyTypeDict.*:DeprecationWarning",
@@ -74,8 +78,12 @@ layer = { workspace = true }
 fx-license = { workspace = true }
 fx-certscan = { workspace = true }
 docxtpl = { workspace = true }
-# cadcore 是 Rust 编译扩展（DWG 读写），不在 PyPI 上，随仓库放在 thirdparty/。
-# 必须用 wheel 而非源码目录：wheel 内带 86 个 SHX 工程字体，源码安装没有，
-# 缺字体会让工程图文字静默退回系统字体（方块字 vs 单线工程字，很难被发现）。
+# cadcore / fx-word-diff 都是 Rust 扩展，不在 PyPI 上，随仓库放在 thirdparty/。
+# cadcore 必须用 wheel：内含 SHX 工程字体，源码安装会静默缺字。
+# fx-word-diff 必须用预编译 wheel：crate 依赖本机 folio 路径，同事无法自编。
+# 开发机改 native/fx_word_diff 后执行：uv run python scripts/build_word_diff_wheel.py
+# pyovobj 上游在 GitHub，同事常拉不下来；打成 wheel 放 thirdparty 离线安装。
 cadcore = { path = "thirdparty/cadcore-0.1.0-cp310-abi3-win_amd64.whl" }
 cad-editor = { path = "thirdparty/cad_editor-0.1.0-py3-none-any.whl" }
+fx-word-diff = { path = "thirdparty/fx_word_diff-0.1.0-cp313-cp313-win_amd64.whl" }
+pyovobj = { path = "thirdparty/pyovobj-1.5.0-py3-none-any.whl" }
