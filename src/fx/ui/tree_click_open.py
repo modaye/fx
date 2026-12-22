@@ -1,7 +1,7 @@
-"""左侧树的单击防抖打开：工作表行与普通节点延迟打开，双击补充 Word 文档。
+"""左侧树的单击防抖打开。
 
-单击后等待一小段时间，期间新的点击或按住修饰键会取消打开，避免多选时误开 Tab；
-Word 文档只在单击时选中、双击才交给系统默认程序。
+单击后等待一小段时间，期间新的点击或按住修饰键会取消打开，避免多选时误开 Tab。
+所有文件类型（含 Word）都是单击即预览。
 """
 
 from __future__ import annotations
@@ -33,9 +33,6 @@ class TreeClickOpenSink(Protocol):
 
     def open_reference_link(self, anchor_id: str, target_id: str) -> None:
         """打开引用目录投影：文件夹留在只读投影里，文件打开原节点。"""
-
-    def is_word_file_node_id(self, node_id: str) -> bool:
-        """是否为需要双击才打开的 Word 文档节点。"""
 
 
 class TreeClickOpener:
@@ -79,20 +76,17 @@ class TreeClickOpener:
             self._pending_open_target = ("sheet", workbook_id, sheet_name)
         elif link is not None:
             anchor_id, target_id = link
-            if self._sink.is_word_file_node_id(target_id):
-                self.cancel_pending()
-                return
             self._pending_open_target = ("ref", anchor_id, target_id)
         else:
             node_id = model.node_id_from_index(index)
-            if node_id is None or self._sink.is_word_file_node_id(node_id):
+            if node_id is None:
                 self.cancel_pending()
                 return
             self._pending_open_target = ("node", node_id)
         self._open_timer.start()
 
     def on_double_clicked(self, index: QModelIndex) -> None:
-        """双击打开：Word 文档仅双击时走系统关联程序（单击仅选中）。"""
+        """双击打开：与单击走同一入口，Word 等格式都能内部预览。"""
         model = self._sink.tree_model()
         if not index.isValid() or model is None:
             return
@@ -105,11 +99,10 @@ class TreeClickOpener:
             return
         if link is not None:
             anchor_id, target_id = link
-            if self._sink.is_word_file_node_id(target_id):
-                self._sink.open_node(target_id)
+            self._sink.open_reference_link(anchor_id, target_id)
             return
         node_id = model.node_id_from_index(index)
-        if node_id is not None and self._sink.is_word_file_node_id(node_id):
+        if node_id is not None:
             self._sink.open_node(node_id)
 
     def _flush(self) -> None:

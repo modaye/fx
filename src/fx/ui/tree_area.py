@@ -348,16 +348,6 @@ class TreeAreaController:
             return
         self.open_node(target_id)
 
-    def is_word_file_node_id(self, node_id: str) -> bool:
-        """是否为 Word 文档文件节点（``.doc`` / ``.docx``）。"""
-        if self._workspace.catalog is None:
-            return False
-        node = self._workspace.require_vfs().get(node_id)
-        if node is None or not node.is_file:
-            return False
-        lower = node.name.lower()
-        return lower.endswith(".docx") or lower.endswith(".doc")
-
     def _collapse(self, index: QModelIndex) -> None:
         model = self._model
         if model is None:

@@ -797,6 +797,9 @@ def bootstrap_or_open_workspace(app_paths: AppPaths) -> str:
 def launch() -> None:
     import sys
 
+    from fx.ui.qt_webview import initialize_qt_webview
+
+    initialize_qt_webview()
     app = QApplication(sys.argv)
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")
@@ -823,10 +826,6 @@ def launch() -> None:
     if translator.load("qtbase_zh_CN", translations_dir):
         app.installTranslator(translator)
         app._fx_qt_translator = translator  # type: ignore[attr-defined]
-    # 在 MainWindow 之前用独立隐藏窗口预热 WebEngine，避免挂到主窗后再初始化导致合成闪烁。
-    # from fx.ui.web_engine_preload import prewarm_web_engine_standalone_before_main_window
-    # 注释，现在最新版本不用预加载webengine了
-    # prewarm_web_engine_standalone_before_main_window(app)
     app_paths = AppPaths(get_app_data_dir())
     wid = bootstrap_or_open_workspace(app_paths)
     win = MainWindow(app_paths, wid)
@@ -843,8 +842,10 @@ def launch() -> None:
                 from layer.ocr.engine import warm_ocr_engine
 
                 warm_ocr_engine()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                # 预热失败不影响使用：第一次扫描时会再试。
+                # 但要留下原因，否则终端只剩引擎子进程的噪音，排查无从下手。
+                logger.warning("OCR 预热失败（不影响扫描，首次使用会重试）: {}", exc)
 
         threading.Thread(target=_run, name="ocr-warmup", daemon=True).start()
 
