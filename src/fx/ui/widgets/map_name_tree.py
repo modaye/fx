@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QIcon
-from PySide6.QtWidgets import QLabel, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from fx.services.map_annotations.model import PinAnnotation
 from fx.services.map_export.name_visibility import (
@@ -52,6 +52,9 @@ class MapNameTree(QWidget):
     pin_group_changed = Signal(bool)
     """设施名称这一组被整组打开或关掉。"""
 
+    pin_delete_requested = Signal(str)
+    """名称树要求删除一枚设施。参数是图钉 id。"""
+
     def __init__(self, parent: QWidget | None = None, *, locate: bool = True) -> None:
         super().__init__(parent)
         self._session: MapSheetSession | None = None
@@ -85,6 +88,8 @@ class MapNameTree(QWidget):
         self._tree.itemClicked.connect(self._on_item_clicked)
         self._tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self._tree.itemChanged.connect(self._on_item_changed)
+        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._tree.customContextMenuRequested.connect(self._on_context_menu)
         layout.addWidget(self._tree)
 
     @property
@@ -113,6 +118,34 @@ class MapNameTree(QWidget):
         """换一份地图对象。"""
         self._document = document
         self.rebuild()
+
+    def request_delete_pin(self, pin_id: str) -> None:
+        """发出删除一枚设施的请求。测试和右键菜单都走这里。"""
+        token = (pin_id or "").strip()
+        if token:
+            self.pin_delete_requested.emit(token)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        """名称树里按 Delete 删除当前选中的设施。"""
+        if event.key() in {Qt.Key.Key_Delete, Qt.Key.Key_Backspace}:
+            item = self._tree.currentItem()
+            if item is not None and item.data(0, _ROLE_KIND) == "pin":
+                self.request_delete_pin(str(item.data(0, _ROLE_ID) or ""))
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def _on_context_menu(self, pos) -> None:  # noqa: ANN001
+        """设施行右键给出删除。项目对象不能从这里删。"""
+        item = self._tree.itemAt(pos)
+        if item is None or item.data(0, _ROLE_KIND) != "pin":
+            return
+        pin_id = str(item.data(0, _ROLE_ID) or "")
+        if not pin_id:
+            return
+        menu = QMenu(self)
+        menu.addAction("删除设施", lambda: self.request_delete_pin(pin_id))
+        menu.exec(self._tree.viewport().mapToGlobal(pos))
 
     def set_pins(self, pins: Sequence[PinAnnotation] | None) -> None:
         """换一批设施图钉。名称开关仍写回图钉自己的 ``show_label``。"""

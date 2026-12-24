@@ -73,6 +73,8 @@ PYINSTALLER_BASE_ARGS: tuple[str, ...] = (
     "--additional-hooks-dir",
     str(HOOKS_DIR),
     "--collect-data",
+    "fx",
+    "--collect-data",
     "docxcompose",
     "--collect-submodules",
     "PySide6",
@@ -96,6 +98,14 @@ PYINSTALLER_BASE_ARGS: tuple[str, ...] = (
     "win32com.client",
     "--hidden-import",
     "docx2pdf",
+    "--collect-all",
+    "cadcore",
+    "--collect-all",
+    "cad_editor",
+    "--hidden-import",
+    "cadcore",
+    "--hidden-import",
+    "cad_editor",
 )
 
 

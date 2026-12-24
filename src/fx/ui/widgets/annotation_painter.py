@@ -60,6 +60,7 @@ __all__ = [
     "paint_pins",
     "paint_text_boxes",
     "symbol_pixmap",
+    "builtin_icon_name",
 ]
 
 #: 名称文字与图标的间距（像素）。
@@ -87,6 +88,30 @@ _BORDER = QColor(160, 160, 160)
 
 
 # --------------------------------------------------------------- 内置图标
+
+
+_BUILTIN_ICON_BY_KEY = {
+    "office": "office",
+    "material": "forklift",
+    "forklift": "forklift",
+    "team": "house",
+    "house": "house",
+    "star": "star",
+    "key-point": "star",
+    "start": "flag",
+    "tower": "tower",
+    "note": "marker",
+    "warning": "warning",
+}
+"""符号库 key → 内置几何名。自定义图丢失时按这个退回，避免材料站变成圆点。"""
+
+
+def builtin_icon_name(symbol: SymbolDefinition) -> str:
+    """自定义图不可用时，选回这个符号原来的内置几何。"""
+    icon = (symbol.icon or "").strip()
+    if icon and icon != "custom":
+        return icon
+    return _BUILTIN_ICON_BY_KEY.get(symbol.key, "marker")
 
 
 def icon_geometry(icon: str, rect: QRectF, color: QColor) -> list[tuple[QPainterPath, QColor, bool]]:
@@ -248,18 +273,29 @@ def _paint_symbol(painter: QPainter, symbol: SymbolDefinition, anchor: QPointF, 
     """
     rect = QRectF(anchor.x() - size / 2, anchor.y() - size / 2, size, size)
     if symbol.image_path:
-        pixmap = symbol_pixmap(symbol, int(size))
-        if not pixmap.isNull():
-            painter.drawPixmap(
-                QRectF(anchor.x() - size / 2, anchor.y() - size / 2, size, size),
-                pixmap,
-                QRectF(pixmap.rect()),
+        # 导出在后台线程里跑，QPixmap 可能建不出来。先走 QImage，和图例同一条路。
+        image = QImage(symbol.image_path)
+        if not image.isNull():
+            fitted = image.scaled(
+                max(1, int(size)),
+                max(1, int(size)),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            painter.drawImage(
+                QRectF(
+                    anchor.x() - fitted.width() / 2,
+                    anchor.y() - fitted.height() / 2,
+                    fitted.width(),
+                    fitted.height(),
+                ),
+                fitted,
             )
             return
     color = QColor(symbol.color)
     painter.save()
     painter.setPen(Qt.PenStyle.NoPen)
-    for path, fill, outlined in icon_geometry(symbol.icon, rect, color):
+    for path, fill, outlined in icon_geometry(builtin_icon_name(symbol), rect, color):
         if outlined:
             painter.setPen(QPen(fill.darker(150), max(size * 0.045, 0.8)))
         else:

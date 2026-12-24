@@ -774,9 +774,10 @@ def test_single_point_document_does_not_blow_up_scale(qapp) -> None:
 
 
 def test_sheet_reserves_bottom_band_for_notes(qapp) -> None:
-    """下边留白大约是线路区域的一半，这块应该是白纸，不被线路铺满。"""
+    """下边留给说明和图例，这块应该是白纸，不被线路铺满。"""
     frame = sheet_frame(800, 600)
-    assert frame.bottom >= frame.content_height * 0.4
+    assert frame.bottom >= 120
+    assert frame.bottom < frame.content_height * 0.4
     result = render_map_image(_document(), None, ExportOptions(width=800, height=600, basemap=None, show_legend=False, show_scale_bar=False))
     image = result.image.convertToFormat(QImage.Format.Format_RGB32)
     paper = QColor("#ffffff").rgb()

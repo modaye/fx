@@ -68,6 +68,7 @@ from fx.services.map_export.sheet_edit import (
     category_line_key,
     decode_legend_cells,
     feature_style_key,
+    legend_cells_for_sheet,
     legend_cells_or_default,
     legend_includes_north,
     line_feature_id,
@@ -128,20 +129,22 @@ __all__ = [
     "layout_sheet_labels",
     "viewport_aabb",
     "viewport_pixel_rect",
+    "fit_note_beside_legend",
+    "fit_note_inside_sheet",
 ]
 
 _SHEET_SIDE_RATIO = 0.06
 """左右留白占图宽的比例，线路不贴边。"""
 
 _SHEET_MIN_SIDE = 24
-_SHEET_TOP_RATIO = 0.10
-"""上边留给图名，大约是线路区域高度的一成。"""
+_SHEET_TOP_RATIO = 0.08
+"""上边留给图名。比旧的一成更紧，标题上下仍留一点空隙。"""
 
-_SHEET_BOTTOM_RATIO = 0.42
-"""下边留给说明和图例。比线路区略矮，框选内容在平面图上能占更大一块。"""
+_SHEET_BOTTOM_RATIO = 0.28
+"""下边留给说明和图例。收紧后线路区更大，说明和图例仍不贴边。"""
 
 _SHEET_MIN_TOP = 36
-_SHEET_MIN_BOTTOM = 72
+_SHEET_MIN_BOTTOM = 160
 
 _PAPER = QColor("#ffffff")
 """图面底色。留白和没有底图的地方都是白纸。"""
@@ -434,8 +437,8 @@ def sheet_frame(width: int, height: int) -> SheetFrame:
     """
     按图幅算出四周留白。
 
-    理想比例是上边一成、线路一块、下边半块。图太矮时按同一比例缩小，
-    保证线路区域还在。
+    上边留给图名，下边留给说明和图例。默认比旧的半块更紧，
+    说明和图例仍不贴边。图太矮时按同一比例缩小，保证线路区域还在。
     """
     side = max(_SHEET_MIN_SIDE, round(width * _SHEET_SIDE_RATIO))
     if side * 2 + 64 > width:
@@ -591,6 +594,7 @@ def render_map_image(
     # 先无条件投影一遍：导出范围由**数据**决定，与"要不要画这一层"无关。
     # 否则勾掉"绘制项目要素"就会连视野一起改变，导出图内容会莫名地跳。
     feature_shapes = _project_features(document, projector)
+    # 视野仍按取到的全部周边计算，避免勾掉县道后图幅跳动。
     context_layers = _project_context(context, context_projector)
 
     bounds = _merge_bounds(
@@ -605,7 +609,8 @@ def render_map_image(
 
     frame = sheet_frame(options.width, options.height)
     view = _build_view(bounds, options, frame)
-    facts = _collect_facts(feature_shapes, context, context_projector, view, options, frame)
+    draw_context = _thin_distant_county_roads(context, document)
+    facts = _collect_facts(feature_shapes, draw_context, context_projector, view, options, frame)
     image = QImage(options.width, options.height, QImage.Format.Format_RGB32)
     image.fill(_PAPER)
 
@@ -904,6 +909,10 @@ def _viewport_clip_path(
 
 _PLACE_LABEL_PRIORITY = {"city": 0, "town": 2, "village": 4}
 _LINE_LABEL_GAP_PX = 6.0
+_MAJOR_LINE_KEYS = frozenset({"highway", "national", "provincial", "river"})
+"""高等级路名和主干河名至少留一处。避让失败时换位置，不直接藏掉。"""
+_COUNTY_NEAR_PROJECT_M = 3000.0
+"""勾选县道时，只保留离项目线路这么近的段，避免灰线铺满。"""
 
 
 def layout_sheet_labels(
@@ -978,6 +987,17 @@ def layout_sheet_labels(
             occupied,
         )
         if chosen is None:
+            if line.key in _MAJOR_LINE_KEYS:
+                laid_lines[index] = replace(line, hide_label=False)
+                occupied.append(
+                    QRectF(
+                        line.label_at[0] - width - _LINE_LABEL_GAP_PX,
+                        line.label_at[1] - height * 0.35,
+                        width,
+                        height,
+                    )
+                )
+                continue
             laid_lines[index] = replace(line, hide_label=True)
             continue
         laid_lines[index] = replace(
@@ -1018,8 +1038,9 @@ def _hide_painted_label_overlaps(
         if box is None:
             continue
         if any(box.intersects(other) for other in occupied):
-            laid_lines[index] = replace(line, hide_label=True)
-            continue
+            if line.key not in _MAJOR_LINE_KEYS:
+                laid_lines[index] = replace(line, hide_label=True)
+                continue
         occupied.append(box)
     return replace(facts, lines=tuple(laid_lines))
 
@@ -1092,6 +1113,11 @@ def _line_name_candidates(
         QRectF(left, top - height, width, height),
         QRectF(left, top + height, width, height),
         QRectF(x + _LINE_LABEL_GAP_PX, top - height, width, height),
+        QRectF(x + _LINE_LABEL_GAP_PX, top + height, width, height),
+        QRectF(left, top - height * 2, width, height),
+        QRectF(left, top + height * 2, width, height),
+        QRectF(x + _LINE_LABEL_GAP_PX, top - height * 2, width, height),
+        QRectF(x + _LINE_LABEL_GAP_PX, top + height * 2, width, height),
     ]
 
 
@@ -1670,6 +1696,76 @@ def _tile_world_quad(tx: int, ty: int, zoom: int, grid: TileGrid) -> tuple[tuple
     from fx.ui.widgets.ovital_tile_layer import tile_world_quad
 
     return tile_world_quad(tx, ty, zoom, grid)
+
+
+def _thin_distant_county_roads(
+    context: ContextBundle | None,
+    document: MapDocument | None,
+) -> ContextBundle | None:
+    """县道只留靠近项目线路的段。没有项目线时原样返回。"""
+    if context is None or document is None:
+        return context
+    anchors = _project_line_vertices(document)
+    if not anchors:
+        return context
+    kept: list[ContextFeature] = []
+    for feature in context.features:
+        if feature.category is ContextCategory.COUNTY and not _feature_near_points(
+            feature, anchors, _COUNTY_NEAR_PROJECT_M
+        ):
+            continue
+        kept.append(feature)
+    if len(kept) == len(context.features):
+        return context
+    return ContextBundle(
+        features=tuple(kept),
+        bounds=context.bounds,
+        attribution=context.attribution,
+    )
+
+
+def _project_line_vertices(document: MapDocument) -> tuple[tuple[float, float], ...]:
+    """项目折线顶点，统一到 WGS84，便于和 OSM 县道比距离。"""
+    raw: list[tuple[float, float]] = []
+    for feature in document.features:
+        for part in feature.parts:
+            if part.kind is GeometryKind.POINT:
+                continue
+            raw.extend(part.vertices)
+    if not raw:
+        return ()
+    if document.source_crs is SourceCrs.WGS84:
+        return tuple(raw)
+    import numpy as np
+
+    projector = WebMercatorProjector(document.source_crs)
+    lon = np.asarray([point[0] for point in raw], dtype=np.float64)
+    lat = np.asarray([point[1] for point in raw], dtype=np.float64)
+    wgs_lon, wgs_lat = projector._to_wgs84(lon, lat)
+    return tuple((float(x), float(y)) for x, y in zip(wgs_lon, wgs_lat, strict=True))
+
+
+def _feature_near_points(
+    feature: ContextFeature,
+    anchors: tuple[tuple[float, float], ...],
+    max_m: float,
+) -> bool:
+    """折线任一顶点靠近项目线，就视为邻近县道。"""
+    for part in feature.parts:
+        for vertex in part.vertices:
+            if any(_lonlat_distance_m(vertex, anchor) <= max_m for anchor in anchors):
+                return True
+    return False
+
+
+def _lonlat_distance_m(start: tuple[float, float], end: tuple[float, float]) -> float:
+    """两经纬度点的球面距离，单位米。"""
+    lon1, lat1 = math.radians(start[0]), math.radians(start[1])
+    lon2, lat2 = math.radians(end[0]), math.radians(end[1])
+    dlon = lon2 - lon1
+    dlat = lat2 - lat1
+    hav = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 6371000.0 * 2 * math.asin(min(1.0, math.sqrt(hav)))
 
 
 def _collect_facts(
@@ -2477,9 +2573,20 @@ def paint_legend_block(
     painter.restore()
 
 
+def _sheet_legend_cells(options: ExportOptions) -> tuple[LegendCell, ...]:
+    """成品图例只列当前画出的层。"""
+    cells = legend_cells_or_default(decode_legend_cells(options.legend_cells))
+    return legend_cells_for_sheet(
+        cells,
+        visible_line_keys=options.visible_line_keys,
+        visible_place_keys=options.visible_place_keys,
+        north_visible=legend_includes_north(cells),
+    )
+
+
 def _paint_sheet_legend(painter: QPainter, image: QImage, options: ExportOptions) -> None:
     """右下角施工图例。用户拖过的位置按比例套到当前图幅上。"""
-    cells = legend_cells_or_default(decode_legend_cells(options.legend_cells))
+    cells = _sheet_legend_cells(options)
     geom = _legend_geom(image.width(), cells)
     if options.legend_pos is not None:
         left = options.legend_pos[0] * image.width()
@@ -2724,6 +2831,82 @@ def _note_pixel_size(requested: int, fallback: int, sheet_width: int) -> int:
     return max(8, round(base * max(sheet_width, 1) / 960.0))
 
 
+#: 说明与图边、说明与图例之间留出的间隙。用户反馈 12 像素贴边太近。
+NOTE_SIDE_GAP = 28.0
+
+
+def _legend_left(sheet_width: int, cells: tuple[LegendCell, ...] | list[LegendCell] | None = None) -> float:
+    """默认图例左缘。说明排版要给它留出间隙。"""
+    geom = _legend_geom(sheet_width, cells)
+    return max(8.0, float(sheet_width) - geom.box_width - geom.margin)
+
+
+def fit_note_beside_legend(
+    *,
+    note_x: float,
+    note_width: float,
+    legend_left: float,
+    sheet_width: int,
+    gap: float = NOTE_SIDE_GAP,
+) -> tuple[float, float]:
+    """
+    把说明收进图例左侧，左右都留出小间隙。
+
+    用户把说明拖到图例上，或把说明拉得太宽时，先尽量左移保住宽度；
+    左边也顶到边距后，再收窄说明。
+    """
+    left_limit = max(gap, 0.0)
+    right_limit = min(float(sheet_width) - gap, legend_left - gap)
+    if right_limit < left_limit + 48.0:
+        right_limit = left_limit + 48.0
+    width = max(48.0, min(float(note_width), right_limit - left_limit))
+    x = float(note_x)
+    if x < left_limit:
+        x = left_limit
+    if x + width > right_limit:
+        x = right_limit - width
+    if x < left_limit:
+        x = left_limit
+        width = max(48.0, right_limit - x)
+    return x, width
+
+
+def fit_note_inside_sheet(
+    *,
+    note_x: float,
+    note_y: float,
+    note_width: float,
+    note_height: float,
+    legend_left: float,
+    sheet_width: int,
+    sheet_height: int,
+    gap: float = NOTE_SIDE_GAP,
+    snap_bottom: bool = False,
+) -> tuple[float, float, float]:
+    """
+    把说明收进图框内侧。
+
+    左右仍按图例留缝。底边超出图框时上移；``snap_bottom`` 为真时，
+    靠近下边框就吸到同一条缝上。
+    """
+    x, width = fit_note_beside_legend(
+        note_x=note_x,
+        note_width=note_width,
+        legend_left=legend_left,
+        sheet_width=sheet_width,
+        gap=gap,
+    )
+    bottom_limit = float(sheet_height) - gap
+    y = float(note_y)
+    if y + note_height > bottom_limit:
+        y = bottom_limit - note_height
+    if snap_bottom and abs((y + note_height) - bottom_limit) <= gap:
+        y = bottom_limit - note_height
+    if y < gap:
+        y = gap
+    return x, y, width
+
+
 def _note_layout(
     heading: str,
     body: str,
@@ -2738,7 +2921,8 @@ def _note_layout(
     """说明块的字体、折行和宽高。宽高用来做图层的可点范围。"""
     scale = _type_scale(sheet_width)
     max_width = box_width if box_width > 0 else min(sheet_width * 0.46, 620 * scale)
-    max_width = max(48.0, min(max_width, float(max(sheet_width - 16, 48))))
+    beside_legend = _legend_left(sheet_width) - NOTE_SIDE_GAP - NOTE_SIDE_GAP
+    max_width = max(48.0, min(max_width, float(max(sheet_width - 16, 48)), beside_legend))
     heading_font = QFont(font_family)
     heading_height = 0.0
     heading_width = 0.0
@@ -2852,13 +3036,17 @@ def default_note_origin(
         body_px=body_px,
         sheet_height=sheet_height,
     )
-    padding = 28.0
-    frame = sheet_frame(sheet_width, sheet_height)
+    padding = NOTE_SIDE_GAP
     origin_y = sheet_height - padding - box_height
-    band_top = frame.top + frame.content_height
-    if origin_y < band_top:
-        origin_y = band_top + 12
-    return QPointF(padding, origin_y)
+    if origin_y < padding:
+        origin_y = padding
+    fitted_x, _fitted_width = fit_note_beside_legend(
+        note_x=padding,
+        note_width=_box_width,
+        legend_left=_legend_left(sheet_width),
+        sheet_width=sheet_width,
+    )
+    return QPointF(fitted_x, origin_y)
 
 
 def _paint_note(painter: QPainter, image: QImage, options: ExportOptions, _frame: SheetFrame) -> None:
@@ -2879,8 +3067,37 @@ def _paint_note(painter: QPainter, image: QImage, options: ExportOptions, _frame
             heading_px=options.note_heading_px,
             body_px=options.note_body_px,
         )
+    box_width = options.note_width * image.width() if options.note_width > 0 else 0.0
+    _heading_font, _body_font, _lines, _heading_height, used_width, _box_height = _note_layout(
+        heading,
+        body,
+        options.font_family,
+        image.width(),
+        heading_px=options.note_heading_px,
+        body_px=options.note_body_px,
+        sheet_height=image.height(),
+        box_width=box_width,
+    )
+    legend_left = float(image.width())
+    if options.show_legend:
+        cells = _sheet_legend_cells(options)
+        geom = _legend_geom(image.width(), cells)
+        if options.legend_pos is not None:
+            legend_left = options.legend_pos[0] * image.width()
+        else:
+            legend_left = max(8.0, image.width() - geom.box_width - geom.margin)
+    fitted_x, fitted_y, fitted_width = fit_note_inside_sheet(
+        note_x=origin.x(),
+        note_y=origin.y(),
+        note_width=used_width,
+        note_height=_box_height,
+        legend_left=legend_left,
+        sheet_width=image.width(),
+        sheet_height=image.height(),
+        snap_bottom=options.note_pos is None,
+    )
     painter.save()
-    painter.translate(origin)
+    painter.translate(QPointF(fitted_x, fitted_y))
     paint_note_block(
         painter,
         heading,
@@ -2890,7 +3107,7 @@ def _paint_note(painter: QPainter, image: QImage, options: ExportOptions, _frame
         heading_px=options.note_heading_px,
         body_px=options.note_body_px,
         sheet_height=image.height(),
-        box_width=options.note_width * image.width() if options.note_width > 0 else 0.0,
+        box_width=fitted_width,
     )
     painter.restore()
 

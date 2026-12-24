@@ -555,6 +555,9 @@ class AnnotationController(QObject):
                 self._select_current = None
                 self._repaint()
                 return True
+            # 框选时点中已有设施，先选中它，方便拖动和删除。空白处才重新拉框。
+            if self._press_existing_pin(screen):
+                return True
             self._committed_corners = None
             self._select_start = QPointF(screen)
             self._select_current = QPointF(screen)
@@ -567,6 +570,9 @@ class AnnotationController(QObject):
             return self._press_draw_line(screen)
 
         if self._mode is InteractionMode.PLACE_PIN:
+            # 落点模式下点中已有图钉是在改它，不是再叠一枚同样的设施。
+            if self._press_existing_pin(screen):
+                return True
             if self.add_pin(self._place_symbol_key, screen=screen) is not None:
                 return True
             return False
@@ -579,6 +585,19 @@ class AnnotationController(QObject):
                 self._repaint()
             return False
 
+        self._select_annotation(hit, screen)
+        return True
+
+    def _press_existing_pin(self, screen: QPointF) -> bool:
+        """点中已有图钉时选中并准备拖动。没命中返回 ``False``。"""
+        hit = self.hit_test(screen)
+        if not hit or self._document.find_pin(hit) is None:
+            return False
+        self._select_annotation(hit, screen)
+        return True
+
+    def _select_annotation(self, hit: str, screen: QPointF) -> None:
+        """选中图钉或折线。图钉在工具开启时可以接着拖。"""
         self._selected_id = hit
         self.selection_changed.emit(hit)
         # 只有图钉可拖；折线选中后靠 Delete 删除。
@@ -589,7 +608,6 @@ class AnnotationController(QObject):
             pin = self._document.find_pin(hit)
             self._drag_origin = self._screen_of(pin) if pin is not None else None
         self._repaint()
-        return True
 
     def handle_double_click(self, screen: QPointF) -> bool:
         """双击：结束画线或量距（末点已由 press 加入，此处只提交）。"""

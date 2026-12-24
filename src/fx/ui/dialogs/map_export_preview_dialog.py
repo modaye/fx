@@ -101,6 +101,8 @@ class MapExportPreviewPane(QWidget):
         self._map_signature: tuple[object, ...] | None = None
         self._session = session
         self._applying_session = False
+        #: 已经为缺几何补拉过的周边层。同一层不再反复重画。
+        self._missing_layer_refresh_keys: set[str] = set()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -343,6 +345,9 @@ class MapExportPreviewPane(QWidget):
             self._canvas.set_visible_place_keys(self._session.visible_place_keys)
             self._canvas.set_name_visibility(self._session.name_visibility())
         self._canvas.set_sheet(image, note, facts)
+        if self._session is not None:
+            self._canvas.set_visible_line_keys(self._session.visible_line_keys)
+            self._canvas.set_visible_place_keys(self._session.visible_place_keys)
         self._canvas.set_map_rotation(map_rotation)
         self._sync_library_from_legend()
         self._status.setText(note or "预览已更新。")
@@ -396,10 +401,54 @@ class MapExportPreviewPane(QWidget):
         self._canvas.set_visible_place_keys(self._session.visible_place_keys)
         self._apply_chrome()
         self._persist_prefs()
+        if self._refresh_missing_visible_layers():
+            return
         signature = self._map_signature_of(self.settings())
         if signature == self._map_signature and self._canvas.has_image():
             return
         self._schedule_preview()
+
+    def _refresh_missing_visible_layers(self) -> bool:
+        """
+        勾上的周边层在当前事实里没有几何时，补拉一次并重画。
+
+        首次预览若没取全，只切换显隐不会把国道补出来。同一层补过仍没有，
+        就当作这一带确实没有这类线，避免反复重画。
+        """
+        facts = self._canvas.sheet_facts()
+        if facts is None or self._session is None:
+            return False
+        present = {line.key for line in facts.lines}
+        surrounding = {
+            "highway",
+            "national",
+            "provincial",
+            "arterial",
+            "county",
+            "track",
+            "road",
+            "river",
+            "stream",
+            "railway",
+        }
+        missing = {
+            key
+            for key in self._session.visible_line_keys
+            if key in surrounding and key not in present
+        }
+        pending = missing - self._missing_layer_refresh_keys
+        recovered = {
+            key
+            for key in self._missing_layer_refresh_keys
+            if key in present
+        }
+        if recovered:
+            self._missing_layer_refresh_keys.difference_update(recovered)
+        if not pending:
+            return False
+        self._missing_layer_refresh_keys.update(pending)
+        self._schedule_preview()
+        return True
 
     def _on_lengths_toggled(self, checked: bool) -> None:
         """总开关手绘线旁边的里程。预览线是独立对象，不必重画底图。"""
@@ -511,6 +560,7 @@ class MapExportPreviewPane(QWidget):
                 preview_view=self._canvas.view_state(),
                 line_styles=line_styles,
                 legend_icons=legend_icons,
+                legend_sizes=tuple(self._session.sizes.items()) if self._session is not None else (),
                 legend_labels=legend_labels,
                 legend_cells=legend_cells,
                 text_style=self._canvas.text_style,
@@ -548,6 +598,8 @@ class MapExportPreviewPane(QWidget):
         keys = settings.visible_line_keys
         if keys and "route" not in keys and "kv" not in keys:
             self._status.setText("线路路径已隐藏")
+        elif self._status.text() == "线路路径已隐藏":
+            self._status.setText("预览已更新。")
 
     def _map_signature_of(self, settings: MapExportSettings) -> tuple[object, ...]:
         """会影响底图内容的选项。图名、说明、图例开关不在里面。"""

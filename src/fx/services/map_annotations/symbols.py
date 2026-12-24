@@ -91,7 +91,7 @@ class SymbolLibrary:
         self._root = root if root is not None else get_app_data_dir() / "symbols"
         self._builtin = builtin_symbols()
         self._custom: list[SymbolDefinition] = []
-        self._overrides: dict[str, dict[str, str]] = {}
+        self._overrides: dict[str, dict[str, str | int]] = {}
         self._load_custom()
 
     @property
@@ -162,13 +162,14 @@ class SymbolLibrary:
         image_path = override.get("image_path") or symbol.image_path
         size_px = symbol.size_px
         raw_size = override.get("size_px")
-        if isinstance(raw_size, int) and raw_size > 0:
-            size_px = raw_size
+        if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) and raw_size > 0:
+            size_px = int(raw_size)
         return SymbolDefinition(
             key=symbol.key,
             label=override.get("label") or symbol.label,
             color=symbol.color,
-            icon="custom" if image_path else symbol.icon,
+            # 图片读失败时还要退回内置几何，所以这里保留原来的 office / forklift / house。
+            icon=symbol.icon,
             image_path=image_path,
             size_px=size_px,
         )
@@ -307,17 +308,20 @@ class SymbolLibrary:
             return
         overrides = payload.get("overrides")
         if isinstance(overrides, dict):
-            cleaned: dict[str, dict[str, str]] = {}
+            cleaned: dict[str, dict[str, str | int]] = {}
             for key, item in overrides.items():
                 if not isinstance(item, dict):
                     continue
-                entry: dict[str, str] = {}
+                entry: dict[str, str | int] = {}
                 label = str(item.get("label", "")).strip()
                 path = str(item.get("image_path", "")).strip()
                 if label:
                     entry["label"] = label
                 if path:
                     entry["image_path"] = path
+                raw_size = item.get("size_px")
+                if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) and raw_size > 0:
+                    entry["size_px"] = int(raw_size)
                 if entry:
                     cleaned[str(key)] = entry
             self._overrides = cleaned

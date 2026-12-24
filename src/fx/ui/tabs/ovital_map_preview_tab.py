@@ -239,6 +239,7 @@ class OvitalMapPreviewTab(QWidget):
         self._name_tree.feature_focused.connect(self._canvas_focus_feature)
         self._name_tree.pin_label_changed.connect(self._on_pin_label_changed)
         self._name_tree.pin_group_changed.connect(self._on_pin_group_changed)
+        self._name_tree.pin_delete_requested.connect(self._on_pin_delete_requested)
         self._tree = self._name_tree.tree
         self._session.name_visibility_changed.connect(self._on_name_visibility_changed)
         self._session.visibility_changed.connect(self._on_visibility_changed)
@@ -541,6 +542,12 @@ class OvitalMapPreviewTab(QWidget):
         set_pin_group_names_visible(self._annotations, visible)
         self._name_tree.refresh_checks()
 
+    def _on_pin_delete_requested(self, pin_id: str) -> None:
+        """名称树删除一枚设施。地图上的图标一起去掉。"""
+        if self._annotations is None or not self._map_tools_enabled:
+            return
+        self._annotations.remove_pin(pin_id)
+
     def _save_annotations(self) -> bool:
         """把标注写回 KML，或写入 ``.ovobj`` 的旁路文件。成功返回 ``True``。"""
         if self._annotations is None or not self._can_edit_annotations or not self._map_tools_enabled:
@@ -770,7 +777,11 @@ class OvitalMapPreviewTab(QWidget):
         self._canvas.set_line_style_overrides(self._session.line_styles)
         if changed:
             self._legend.refresh()
-            self._canvas.update()
+            invalidate = getattr(self._canvas, "invalidate_symbol_cache", None)
+            if callable(invalidate):
+                invalidate()
+            else:
+                self._canvas.update()
 
     def _on_legend_edit_line(self, style_key: str) -> None:
         """双击图例线条，改颜色和线宽。地图页和出图页用同一只对话框。"""

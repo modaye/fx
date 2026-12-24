@@ -47,9 +47,10 @@ def test_xlsx_cells_has_no_write_api() -> None:
 
 
 def test_points_store_uses_openpyxl_for_writes() -> None:
-    """点位写回交给 openpyxl，不再手工解压改 XML。"""
+    """缺表或缺档号行时仍走 openpyxl。已有坐标格可以只改那两格。"""
     source = inspect.getsource(points_store)
     assert "load_workbook" in source
+    assert "try_write_existing_point_cells" in source
     assert "zipfile" not in source
     assert "ET." not in source
 

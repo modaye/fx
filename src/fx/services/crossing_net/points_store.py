@@ -38,6 +38,7 @@ from fx.services.crossing_net.xlsx_cells import (
     CrossingSheetView,
     CrossingWorkbookView,
 )
+from fx.services.crossing_net.xlsx_point_write import try_write_existing_point_cells
 from fx.services.excel_workbook_editor import _restore_untouched_formula_caches_after_openpyxl_save
 from fx.services.virtual_fs import VirtualFsService
 
@@ -133,19 +134,21 @@ def build_crossing_point_bytes(
     """
     只算出写入后的工作簿字节，不碰工作区。
 
-    openpyxl 整本写回可能要几秒。界面把它放进后台线程，写完再回主线程落盘，
-    连续拾取时不会卡住。函数本身不依赖 Qt，也可直接测试。
+    档号行已经在时只改坐标格；缺表或缺行时才整本写回。
+    界面把这件事放进后台线程，写完再回主线程落盘。函数本身不依赖 Qt。
     """
     prefs = normalize_prefs(prefs)
     field_def = next(f for f in POINT_FIELDS if f.kind == kind)
-    saved = _rewrite_workbook_with_point(
-        data,
-        filename,
-        span_name,
-        field_def,
-        point,
-        prefs,
-    )
+    saved = try_write_existing_point_cells(data, span_name, field_def, point, prefs)
+    if saved is None:
+        saved = _rewrite_workbook_with_point(
+            data,
+            filename,
+            span_name,
+            field_def,
+            point,
+            prefs,
+        )
     logger.info(
         "{} 写入点位 {} {}=({:.3f},{:.3f}) → {}",
         _LOG,

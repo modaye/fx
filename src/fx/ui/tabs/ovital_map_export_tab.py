@@ -25,7 +25,6 @@ from fx.ui.host_shell import HostShell
 from fx.ui.map_pin_names import set_pin_group_names_visible, set_pin_name_visible
 from fx.ui.map_sheet_session import session_for
 from fx.ui.signals import AppSignals
-from fx.ui.user_preferences import read_file_conflict_strategy
 from fx.ui.workers.map_export_worker import MapExportWorker, query_bounds_cover, surrounding_query_bounds
 
 __all__ = ["OvitalMapExportTab"]
@@ -53,6 +52,7 @@ class OvitalMapExportTab(QWidget):
         self._context_cache_key: tuple[object, ...] | None = None
         self._context_query_bounds: tuple[float, float, float, float] | None = None
         self._writing_markers = False
+        self._surroundings_retry_seq = -1
         node = self._vfs.get(self._node_id)
         self._display_name = node.name if node is not None else node_id
 
@@ -111,6 +111,7 @@ class OvitalMapExportTab(QWidget):
         self._pane.set_name_tree_document(tab.document, tab.annotations.document.pins)
         self._pane.name_tree.pin_label_changed.connect(self._on_export_pin_label)
         self._pane.name_tree.pin_group_changed.connect(self._on_export_pin_group)
+        self._pane.name_tree.pin_delete_requested.connect(self._on_export_pin_delete)
         self._pane.legend.set_editable(tab.map_tools_enabled)
         self._pane.legend.edit_line_requested.connect(tab._on_legend_edit_line)
         self._pane.legend.edit_symbol_requested.connect(tab._on_legend_edit_symbol)
@@ -140,6 +141,15 @@ class OvitalMapExportTab(QWidget):
             return
         set_pin_group_names_visible(tab.annotations, visible)
         self._pane.name_tree.refresh_checks()
+
+    def _on_export_pin_delete(self, pin_id: str) -> None:
+        """出图页名称树删除设施，写回地图页同一份标注。"""
+        tab = self._map_tab()
+        if tab is None or tab.annotations is None or not tab.map_tools_enabled:
+            return
+        tab.annotations.remove_pin(pin_id)
+        self._pane.canvas.overlay_annotation_pins(list(tab.annotations.document.pins))
+        self._pane.name_tree.set_pins(tab.annotations.document.pins)
 
     def _on_map_annotations_changed(self) -> None:
         """地图页改了图钉后，出图页上的设施跟着换位置。"""
@@ -324,6 +334,7 @@ class OvitalMapExportTab(QWidget):
         reuse = (
             key == self._context_cache_key
             and self._context_cache is not None
+            and not (settings.fetch_surroundings and self._context_cache.is_empty)
             and (
                 not settings.fetch_surroundings
                 or query_bounds_cover(self._context_query_bounds, needed)
@@ -416,6 +427,40 @@ class OvitalMapExportTab(QWidget):
             self._pane.canvas.overlay_annotation_pins(list(tab.annotations.document.pins))
             self._pane.canvas.overlay_annotation_lines(list(tab.annotations.document.lines))
             self._pane.name_tree.set_pins(tab.annotations.document.pins)
+        self._retry_missing_surroundings(seq)
+
+    def _retry_missing_surroundings(self, seq: int) -> None:
+        """勾了周边线但事实里没有时，丢掉空缓存再取一次。"""
+        if seq != self._preview_seq or self._surroundings_retry_seq == seq:
+            return
+        settings = self._pane.settings()
+        if not settings.fetch_surroundings:
+            return
+        facts = self._pane.canvas.sheet_facts()
+        if facts is None:
+            return
+        present = {line.key for line in facts.lines}
+        surrounding = {
+            "highway",
+            "national",
+            "provincial",
+            "county",
+            "track",
+            "river",
+            "stream",
+            "railway",
+        }
+        missing = [key for key in settings.visible_line_keys if key in surrounding and key not in present]
+        if not missing:
+            return
+        # 框选范围内本来就可能没有国道。已经画出其它周边线时，不再整页重取。
+        if present.intersection(surrounding):
+            return
+        self._surroundings_retry_seq = seq
+        self._context_cache = None
+        self._context_cache_key = None
+        self._context_query_bounds = None
+        self._start_preview(settings)
 
     def _on_preview_progress(self, seq: int, message: str) -> None:
         if self._disposed or seq != self._preview_seq:
@@ -448,7 +493,7 @@ class OvitalMapExportTab(QWidget):
                 parent_id,
                 name,
                 payload,
-                conflict=read_file_conflict_strategy(),
+                conflict="overwrite",
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "保存失败", str(exc))

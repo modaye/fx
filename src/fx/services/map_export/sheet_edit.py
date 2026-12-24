@@ -53,6 +53,7 @@ __all__ = [
     "default_visible_place_keys",
     "encode_legend_cells",
     "feature_style_key",
+    "legend_cells_for_sheet",
     "legend_cells_or_default",
     "legend_includes_north",
     "line_feature_id",
@@ -250,6 +251,37 @@ def legend_cells_or_default(
     if not cells:
         return LEGEND_CELLS
     return tuple(_align_marker_kinds(_migrate_arterial_legend(cells)))
+
+
+def legend_cells_for_sheet(
+    cells: tuple[LegendCell, ...] | list[LegendCell] | None,
+    *,
+    visible_line_keys: tuple[str, ...] | list[str] | None,
+    visible_place_keys: tuple[str, ...] | list[str] | None,
+    north_visible: bool = True,
+) -> tuple[LegendCell, ...]:
+    """
+    图例只列当前画出的对象。
+
+    设施格始终保留。线条、地名和指北针跟着图层表的「画出」增减，
+    避免图上已经关掉的国道、县道还印在图例里。
+    """
+    active = legend_cells_or_default(cells)
+    lines = normalize_visible_line_keys(visible_line_keys, active)
+    places = normalize_visible_place_keys(visible_place_keys)
+    shown: list[LegendCell] = []
+    for cell in active:
+        if cell.role == "north" and not north_visible:
+            continue
+        if cell.role == "line" and cell.style_key and cell.style_key not in lines:
+            continue
+        if cell.role == "place":
+            if cell.kind == "star" and "city" not in places:
+                continue
+            if cell.kind == "ring" and "town" not in places and "village" not in places:
+                continue
+        shown.append(cell)
+    return tuple(shown)
 
 
 def _align_marker_kinds(

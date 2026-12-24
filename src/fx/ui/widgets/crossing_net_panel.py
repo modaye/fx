@@ -66,6 +66,8 @@ class CrossingNetPanel(QWidget):
     result_saved = Signal(str)
     #: 点位表字节已写回工作区（参数为工作簿节点 id），供已打开的表格页刷新。
     workbook_changed = Signal(str)
+    #: 点位已写回。``(工作簿节点 id, CrossingPointsTable)``，表格页可先改可见格子。
+    points_saved = Signal(str, object)
     #: 已切换到初始图的工作副本（参数为新文档句柄）。
     working_document_ready = Signal(object)
     #: 按表建档 / 档号重命名后，目录树需要刷新。
@@ -101,8 +103,8 @@ class CrossingNetPanel(QWidget):
         self._workbook_bytes: bytes | None = None
         #: 正在后台算点位写入的线程。同一时刻只留一个。
         self._save_worker: CrossingPointSaveWorker | None = None
-        #: 后台线程完成前又点了新点：只保留最后一次，落盘后接着算。
-        self._pending_save: tuple[CrossingPointField, XY] | None = None
+        #: 后台线程完成前又点的点，按拾取顺序全部留下，落盘后接着写。
+        self._pending_saves: list[tuple[CrossingPointField, XY]] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -169,8 +171,17 @@ class CrossingNetPanel(QWidget):
         """工作簿被外部程序改过：丢掉缓存字节，按新内容刷新按钮。
 
         外部编辑（Excel 里删坐标、改表头）不会经过本面板。继续用缓存字节写盘，
-        会把外部改动整份覆盖回去。
+        会把外部改动整份覆盖回去。本面板刚写回的同一份字节不算外部改动，
+        否则每次拾取都会把刚写好的缓存丢掉再整本重读。
         """
+        wb = self._context.data_workbook
+        if wb is not None and self._workbook_bytes is not None:
+            try:
+                current = self._vfs.read_file_bytes(wb.id)
+            except Exception:  # noqa: BLE001
+                current = None
+            if current == self._workbook_bytes:
+                return
         self._workbook_bytes = None
         self.reload_points()
 
@@ -374,12 +385,13 @@ class CrossingNetPanel(QWidget):
         if wb is None or not span:
             QMessageBox.warning(self, "无法保存", "未找到点位工作簿。")
             return
+        # 下一次拾取不等待上一次落盘：按钮立刻显示新坐标。
+        self._apply_optimistic_point(field_def.kind, point)
         if self._save_worker is not None:
-            # 前一次还在写：记下最后一次点选，等它写完接着算。
-            self._pending_save = (field_def, point)
+            # 前一次还在写：按顺序排队，写完后每个点都落盘，不丢中间点。
+            self._pending_saves.append((field_def, point))
             self.status.emit(f"正在保存上一个点位，「{field_def.label}」稍后写入")
             return
-        self._apply_optimistic_point(field_def.kind, point)
         self._workbook_bytes = self._workbook_bytes or self._vfs.read_file_bytes(wb.id)
         worker = CrossingPointSaveWorker(
             self._workbook_bytes,
@@ -438,6 +450,8 @@ class CrossingNetPanel(QWidget):
             return
         self._workbook_bytes = saved
         self._apply_table(table)
+        self._reapply_pending_points()
+        self.points_saved.emit(wb.id, table)
         self.workbook_changed.emit(wb.id)
         saved_point = table.points.get(field_def.kind)
         if saved_point is None:
@@ -454,20 +468,24 @@ class CrossingNetPanel(QWidget):
         # 按钮上的乐观值可能没落盘，重新按工作区读一遍。
         self.reload_points()
 
+    def _reapply_pending_points(self) -> None:
+        """上一笔落盘回读后，把还在排队的点重新画到按钮上。"""
+        for field_def, point in self._pending_saves:
+            self._apply_optimistic_point(field_def.kind, point)
+
     def _on_point_worker_finished(self, worker: CrossingPointSaveWorker) -> None:
-        """线程结束：释放它，再把攒下的最后一次点选接着算。"""
+        """线程结束：释放它，再按拾取顺序把排队的点接着写。"""
         if worker is self._save_worker:
             self._save_worker = None
         release_qthread(worker)
-        pending = self._pending_save
-        self._pending_save = None
-        if pending is not None:
-            field_def, point = pending
-            self._save_picked_point(field_def, point)
+        if not self._pending_saves:
+            return
+        field_def, point = self._pending_saves.pop(0)
+        self._save_picked_point(field_def, point)
 
     def stop_save_worker(self) -> None:
         """页签关闭前停掉后台写入，避免线程还在改已释放的控件。"""
-        self._pending_save = None
+        self._pending_saves.clear()
         worker = self._save_worker
         self._save_worker = None
         if worker is not None:

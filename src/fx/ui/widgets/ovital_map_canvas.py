@@ -242,6 +242,7 @@ class OvitalMapCanvas(QWidget):
         self._cache_name_keys: tuple[str, ...] = ()
         self._cache_points = True
         self._cache_line_keys: tuple[str, ...] = ()
+        self._cache_symbol_sizes: tuple[tuple[str, int], ...] = ()
         self._annotations: AnnotationController | None = None
         self.setAcceptDrops(True)
         if basemap:
@@ -726,6 +727,7 @@ class OvitalMapCanvas(QWidget):
         self._cache_name_keys = self._name_visibility.keys()
         self._cache_points = self._show_points
         self._cache_line_keys = self._visible_line_keys
+        self._cache_symbol_sizes = self._symbol_size_key()
         return self._cache
 
     def _cache_valid(self) -> bool:
@@ -739,7 +741,21 @@ class OvitalMapCanvas(QWidget):
             and self._cache_name_keys == self._name_visibility.keys()
             and self._cache_points == self._show_points
             and self._cache_line_keys == self._visible_line_keys
+            and self._cache_symbol_sizes == self._symbol_size_key()
         )
+
+    def _symbol_size_key(self) -> tuple[tuple[str, int], ...]:
+        """当前图钉符号边长。图例改尺寸后旧缓存不能再贴。"""
+        if self._annotations is None or self._annotations._library is None:
+            return ()
+        library = self._annotations._library
+        keys = sorted({pin.symbol_key for pin in self._annotations.document.pins})
+        return tuple((key, library.fallback(key).size_px) for key in keys)
+
+    def invalidate_symbol_cache(self) -> None:
+        """符号名称、图标或尺寸变了，丢掉静止位图并重画。"""
+        self._invalidate_cache()
+        self.update()
 
     def _view_key(self) -> tuple[float, float, float, float, bool]:
         """视野缓存键：中心、比例、旋转和底图开关。瓦片到达时另外丢掉缓存。"""
@@ -777,10 +793,17 @@ class OvitalMapCanvas(QWidget):
         if self._annotations is None or not self._annotations.tools_enabled:
             super().contextMenuEvent(event)
             return
-        if self._annotations.mode is not InteractionMode.VIEW:
+        if self._annotations.mode not in {InteractionMode.VIEW, InteractionMode.SELECT, InteractionMode.PLACE_PIN}:
             super().contextMenuEvent(event)
             return
         hit = self._annotations.hit_test(QPointF(event.pos()))
+        pin = self._annotations.document.find_pin(hit) if hit else None
+        if pin is not None:
+            self._annotations.select(pin.id)
+            menu = QMenu(self)
+            menu.addAction("删除设施", lambda pin_id=pin.id: self._annotations.remove_pin(pin_id) if self._annotations else None)
+            menu.exec(event.globalPos())
+            return
         line = self._annotations.document.find_line(hit) if hit else None
         if line is None:
             super().contextMenuEvent(event)

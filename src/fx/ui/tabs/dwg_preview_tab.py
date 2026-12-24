@@ -151,6 +151,7 @@ class DwgPreviewTab(QWidget):
         panel.document_restored.connect(self._on_crossing_document_restored)
         panel.structure_changed.connect(self._on_crossing_structure_changed)
         panel.workbook_changed.connect(self._on_crossing_workbook_changed)
+        panel.points_saved.connect(self._on_crossing_points_saved)
         self._crossing_panel = panel
         layout.addWidget(panel)
         # 外部（Excel）改了点位工作簿：面板要丢掉缓存字节并按新内容刷新，
@@ -241,6 +242,15 @@ class DwgPreviewTab(QWidget):
         """按表建档 / 档号重命名后刷新左侧目录树。"""
         with contextlib.suppress(Exception):
             self._host.refresh_tree()
+
+    def _on_crossing_points_saved(self, node_id: str, table: object) -> None:
+        """先把新坐标画到已打开的点位表上，避免大表重读期间看起来像没保存。"""
+        docs = getattr(self._host, "document_area", None)
+        refresh = getattr(docs, "refresh_spreadsheet_tabs", None)
+        if not callable(refresh):
+            return
+        with contextlib.suppress(Exception):
+            refresh(lambda tab: tab.apply_crossing_points(node_id, table))
 
     def _on_crossing_workbook_changed(self, node_id: str) -> None:
         """点位写入后让已打开的表格预览重新读取工作区字节。"""

@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QImage,
     QPainter,
     QPainterPath,
     QPainterPathStroker,
@@ -251,8 +252,8 @@ class PlaceMarkItem(QGraphicsItem):
             self.setToolTip("乡镇、地名。位置来自地图数据，不能拖动。选中后 Delete 删除；双击图例可换图标。")
 
     def set_image(self, path: str) -> None:
-        """换成自定义图标。空路径恢复内置符号。"""
-        self._pixmap = QPixmap(path) if path else QPixmap()
+        """换成自定义图标。空路径或读失败时恢复内置符号。"""
+        self._pixmap = _pixmap_from_path(path)
         self.update()
 
     def set_name_visible(self, visible: bool) -> None:
@@ -350,8 +351,8 @@ class UserMarkerItem(QGraphicsItem):
         self.setToolTip("这是你摆上的设施，可以拖动，按 Delete 删除。不会改动线路位置。")
 
     def set_image(self, path: str) -> None:
-        """换成自定义图标。空路径恢复内置符号。"""
-        self._pixmap = QPixmap(path) if path else QPixmap()
+        """换成自定义图标。空路径或读失败时恢复内置符号。"""
+        self._pixmap = _pixmap_from_path(path)
         self.update()
 
     def set_symbol_size(self, size_px: float) -> None:
@@ -563,6 +564,21 @@ class FreeTextItem(QGraphicsTextItem):
         font.setItalic(bool(self.style.italic))
         self.setFont(font)
         self.setDefaultTextColor(QColor(self.style.color))
+
+
+def _pixmap_from_path(path: str) -> QPixmap:
+    """
+    用 ``QImage`` 读自定义图标。
+
+    预览和图例都走图片解码。``QPixmap`` 直接读文件在部分环境下会失败，
+    失败后材料站就会退成圆点，和图例对不上。
+    """
+    if not path:
+        return QPixmap()
+    image = QImage(path)
+    if image.isNull():
+        return QPixmap()
+    return QPixmap.fromImage(image)
 
 
 def _draw_pixmap(painter: QPainter, rect: QRectF, pixmap: QPixmap) -> None:

@@ -53,6 +53,8 @@ from fx.services.map_export.renderer import (
     clip_polyline_to_bounds,
     default_note_origin,
     default_title_origin,
+    fit_note_beside_legend,
+    fit_note_inside_sheet,
     paint_legend_block,
     paint_note_block,
     paint_title_block,
@@ -76,6 +78,7 @@ from fx.services.map_export.sheet_edit import (
     canonical_marker_kind,
     default_visible_line_keys,
     encode_legend_cells,
+    legend_cells_for_sheet,
     legend_includes_north,
     marker_color,
     normalize_visible_line_keys,
@@ -144,6 +147,10 @@ class _SheetLayer(QGraphicsItem):
 
     def boundingRect(self) -> QRectF:  # noqa: N802
         return QRectF(-6, -6, self._size.width() + 12, self._size.height() + 12)
+
+    def content_width(self) -> float:
+        """图层内容宽度，不含选中框外扩。"""
+        return float(self._size.width())
 
     def place(self, pos: QPointF) -> None:
         """摆到默认或恢复后的位置，不记成用户拖动。"""
@@ -238,6 +245,18 @@ class _NoteLayer(_SheetLayer):
     def set_wrap_width(self, width: float) -> None:
         """恢复上次拉开的宽度。"""
         self._wrap_width = max(0.0, float(width))
+
+    def reflow(self) -> None:
+        """按当前标题、正文和折行宽度重算包围盒。"""
+        self.set_content(
+            self._heading,
+            self._body,
+            self._font,
+            self._sheet_width,
+            heading_px=self._heading_px,
+            body_px=self._body_px,
+            sheet_height=self._sheet_height,
+        )
 
     def set_content(
         self,
@@ -566,7 +585,7 @@ class ExportPreviewCanvas(QGraphicsView):
         self._legend = _LegendLayer()
         self._north = _NorthArrowLayer()
         self._north.set_size(56.0)
-        self._legend.set_cells(self._legend_cells)
+        self._legend.set_cells(self._shown_legend_cells())
         for item in (self._map, self._frame, self._title, self._note_item, self._legend, self._north):
             self._scene.addItem(item)
         self._title.hide()
@@ -644,11 +663,13 @@ class ExportPreviewCanvas(QGraphicsView):
         """按勾选显示或隐藏某类线条。名称是否写出另看名称树。不必重画底图。"""
         self._visible_line_keys = normalize_visible_line_keys(keys)
         self._apply_line_visibility()
+        self._refresh_legend_display()
 
     def set_visible_place_keys(self, keys: tuple[str, ...] | list[str] | None) -> None:
         """按勾选显示或隐藏某一级地名。不必重画底图。"""
         self._visible_place_keys = normalize_visible_place_keys(keys)
         self._apply_line_visibility()
+        self._refresh_legend_display()
 
     def set_name_visibility(self, visibility: NameVisibility) -> None:
         """按共用名称状态显示或隐藏线路名和地名。对象本身仍在。"""
@@ -832,6 +853,7 @@ class ExportPreviewCanvas(QGraphicsView):
         super().mouseReleaseEvent(event)
         if event.button() == Qt.MouseButton.LeftButton:
             self._finish_move_tracking()
+            self._fit_note_beside_legend(snap_bottom=True)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -1001,9 +1023,10 @@ class ExportPreviewCanvas(QGraphicsView):
         )
         self._note_item.setVisible(bool(self._note_heading or self._note_body))
 
-        self._legend.set_cells(self._legend_cells)
+        shown = self._shown_legend_cells()
+        self._legend.set_cells(shown)
         self._legend.set_content(self._font, width)
-        geom = _legend_geom(width, self._legend_cells)
+        geom = _legend_geom(width, shown)
         self._place(
             self._legend,
             anchors.get("legend"),
@@ -1023,6 +1046,7 @@ class ExportPreviewCanvas(QGraphicsView):
         default_north = QPointF(width * 0.92 - size / 2, height * 0.08 - size / 2)
         self._place(self._north, anchors.get("north"), default_north)
         self._north.setVisible(legend_includes_north(self._legend_cells))
+        self._fit_note_beside_legend()
 
     def set_sheet(self, image: QImage, note: str, facts: SheetFacts | None) -> None:
         """
@@ -1099,6 +1123,28 @@ class ExportPreviewCanvas(QGraphicsView):
     def legend_cells(self) -> list[LegendCell]:
         """当前图例表的副本。"""
         return list(self._legend_cells)
+
+    def sheet_facts(self) -> SheetFacts | None:
+        """当前预览用的事实几何。还没出图时返回 ``None``。"""
+        return self._facts
+
+    def _shown_legend_cells(self) -> list[LegendCell]:
+        """图面上的图例只列当前画出的层。完整图例表仍留给编辑。"""
+        return list(
+            legend_cells_for_sheet(
+                self._legend_cells,
+                visible_line_keys=tuple(self._visible_line_keys),
+                visible_place_keys=tuple(self._visible_place_keys),
+                north_visible=legend_includes_north(self._legend_cells),
+            )
+        )
+
+    def _refresh_legend_display(self) -> None:
+        """画出勾选变了，图例格子跟着增减。"""
+        if self.has_image():
+            self._sync_layers(self._moved_anchors())
+            return
+        self._legend.set_cells(self._shown_legend_cells())
 
     def add_text(self, text: str | None = None) -> None:
         """
@@ -1308,6 +1354,45 @@ class ExportPreviewCanvas(QGraphicsView):
         self._apply_line_styles()
         self._commit_session_legend()
         self.edits_changed.emit()
+
+    def _fit_note_beside_legend(self, *, snap_bottom: bool = False) -> None:
+        """说明留在图框内侧。内容变高时底边跟着上收，靠近下边框时再吸住。"""
+        if self._image.isNull() or not self._note_item.isVisible():
+            return
+        width = self._image.width()
+        height = self._image.height()
+        legend_left = float(width)
+        if self._legend.isVisible():
+            legend_left = self._legend.pos().x()
+        fitted_x, fitted_y, fitted_width = fit_note_inside_sheet(
+            note_x=self._note_item.pos().x(),
+            note_y=self._note_item.pos().y(),
+            note_width=self._note_item.content_width(),
+            note_height=self._note_item.boundingRect().height() - 12.0,
+            legend_left=legend_left,
+            sheet_width=width,
+            sheet_height=height,
+            snap_bottom=snap_bottom or not self._note_item.user_moved,
+        )
+        current_width = self._note_item.content_width()
+        if abs(fitted_width - current_width) > 0.5:
+            self._note_item.set_wrap_width(fitted_width)
+            self._note_item.reflow()
+            fitted_x, fitted_y, fitted_width = fit_note_inside_sheet(
+                note_x=fitted_x,
+                note_y=fitted_y,
+                note_width=self._note_item.content_width(),
+                note_height=self._note_item.boundingRect().height() - 12.0,
+                legend_left=legend_left,
+                sheet_width=width,
+                sheet_height=height,
+                snap_bottom=True,
+            )
+        if (
+            abs(fitted_x - self._note_item.pos().x()) > 0.5
+            or abs(fitted_y - self._note_item.pos().y()) > 0.5
+        ):
+            self._note_item.place(QPointF(fitted_x, fitted_y))
 
     def _place(self, item: _SheetLayer, anchor: tuple[float, float] | None, default: QPointF) -> None:
         if anchor is None or self._image.isNull():
@@ -1837,7 +1922,7 @@ class ExportPreviewCanvas(QGraphicsView):
         )
         self._text_style = prefs.text_style
         self._style_reference_width = prefs.reference_width
-        self._legend.set_cells(self._legend_cells)
+        self._legend.set_cells(self._shown_legend_cells())
         self._legend.set_styles(self._style_pairs())
         self._legend.set_icons(self._icons)
         self._legend.set_labels(self._labels)
@@ -1940,7 +2025,7 @@ class ExportPreviewCanvas(QGraphicsView):
             anchors = self._moved_anchors()
             self._sync_layers(anchors)
         else:
-            self._legend.set_cells(self._legend_cells)
+            self._legend.set_cells(self._shown_legend_cells())
             self._legend.set_styles(self._style_pairs())
             self._legend.set_icons(self._icons)
             self._legend.set_labels(self._labels)
@@ -2079,7 +2164,7 @@ class ExportPreviewCanvas(QGraphicsView):
             new_cells.append(cell)
         if updated:
             self._legend_cells = new_cells
-            self._legend.set_cells(self._legend_cells)
+            self._legend.set_cells(self._shown_legend_cells())
         if text == default_legend_label(kind, LEGEND_CELLS):
             self._labels.pop(kind, None)
         else:

@@ -55,7 +55,7 @@ def _panel(vfs: VirtualFsService, book_id: str) -> CrossingNetPanel:
     panel._workbook_bytes = vfs.read_file_bytes(book_id)
     panel._point_buttons = {}
     panel._save_worker = None
-    panel._pending_save = None
+    panel._pending_saves = []
     return panel
 
 

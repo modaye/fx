@@ -164,12 +164,10 @@ class MapExportSettings:
 
     @property
     def fetch_surroundings(self) -> bool:
-        """是否需要取周边要素。图层表没有勾选任何周边对象时，不再去加载。"""
-        if not self.include_context:
-            return False
+        """是否需要取周边要素。图层表勾了周边线或地名时就要取，不受旧开关影响。"""
         # 空列表在渲染器里表示全部显示，周边也要取。
         if not self.visible_line_keys and not self.visible_place_keys:
-            return True
+            return bool(self.include_context)
         surrounding = {
             "highway",
             "national",

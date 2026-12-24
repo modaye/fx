@@ -451,6 +451,37 @@ class SpreadsheetTab(QWidget):
             self._loader.invalidate_pending()
         self._emit_status("已从外部更新数据预览", 3500)
 
+    def apply_crossing_points(self, node_id: str, table: object) -> None:
+        """点位刚写入时，先改当前跨越封网表上的可见格子，不必等整本大表重读完。"""
+        if node_id != self._node_id:
+            return
+        sheet = self._sheet_combo.currentText()
+        if sheet and "跨越封网" not in sheet:
+            return
+        from fx.domain.crossing_net import POINT_FIELDS
+        from fx.services.crossing_net.points_store import CrossingPointsTable
+
+        if not isinstance(table, CrossingPointsTable):
+            return
+        frame = self._model.dataframe
+        if frame.empty or "档号" not in frame.columns:
+            return
+        matched = frame.index[frame["档号"].astype(str) == table.span_name]
+        if len(matched) == 0:
+            return
+        row = matched[0]
+        updated = frame.copy()
+        for field in POINT_FIELDS:
+            point = table.points.get(field.kind)
+            if point is None:
+                continue
+            if field.header_x in updated.columns:
+                updated.at[row, field.header_x] = f"{point.x:.3f}".rstrip("0").rstrip(".")
+            if field.header_y in updated.columns:
+                updated.at[row, field.header_y] = f"{point.y:.3f}".rstrip("0").rstrip(".")
+        self._model.set_dataframe(updated, preserve_checked_rows=self._model.checked_rows())
+        self._emit_status("点位已写入数据表", 3500)
+
     def reload_from_vfs(self) -> None:
         """工作区字节变了。连续拾取会合并成一次刷新，避免每点一个坐标都重解析大表。"""
         self._reload_timer.start()

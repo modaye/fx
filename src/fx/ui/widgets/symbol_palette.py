@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 
 from fx.services.map_annotations.model import SymbolDefinition
-from fx.ui.widgets.annotation_painter import icon_geometry
+from fx.ui.widgets.annotation_painter import builtin_icon_name, icon_geometry
 
 __all__ = ["SYMBOL_MIME_TYPE", "symbol_icon"]
 
@@ -63,7 +63,7 @@ def symbol_icon(symbol: SymbolDefinition, size: int) -> QIcon:
 
         rect = QRectF(1, 1, size - 2, size - 2)
         color = QColor(symbol.color)
-        for path, fill, outlined in icon_geometry(symbol.icon, rect, color):
+        for path, fill, outlined in icon_geometry(builtin_icon_name(symbol), rect, color):
             painter.setPen(QPen(fill.darker(150), max(size * 0.045, 0.8)) if outlined else Qt.PenStyle.NoPen)
             painter.setBrush(fill)
             painter.drawPath(path)

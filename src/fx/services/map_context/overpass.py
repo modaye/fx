@@ -272,10 +272,11 @@ def _national_or_provincial(tags: dict[str, Any], highway: str) -> ContextCatego
     """
     ref = str(tags.get("ref", "") or "")
     name = str(tags.get("name", "") or "")
-    if _PROVINCIAL_REF.search(ref) or "省道" in name:
-        return ContextCategory.PROVINCIAL
+    # 同时带 G 和 S 时按国道收。城区干线常把两条编号写在一起。
     if _NATIONAL_REF.search(ref) or "国道" in name:
         return ContextCategory.NATIONAL
+    if _PROVINCIAL_REF.search(ref) or "省道" in name:
+        return ContextCategory.PROVINCIAL
     if re.search(r"(?:^|[;/,|\s])X\d", ref, re.IGNORECASE) or "县道" in name:
         return ContextCategory.COUNTY
     # 没有 G/S 编号的主次干路多半是城区道路，不能直接算进国道或省道。
@@ -307,15 +308,23 @@ def _category_of(element: dict[str, Any]) -> ContextCategory | None:
     if railway in {"rail", "light_rail", "subway", "narrow_gauge"}:
         return ContextCategory.RAILWAY
     highway = tags.get("highway", "")
-    if highway in {"motorway", "motorway_link", "trunk", "trunk_link"}:
+    if highway in {"motorway", "motorway_link"}:
         return ContextCategory.HIGHWAY
     if highway in {
+        "trunk",
+        "trunk_link",
         "primary",
         "primary_link",
         "secondary",
         "secondary_link",
     }:
-        return _national_or_provincial(tags, highway)
+        classified = _national_or_provincial(tags, highway)
+        if classified is not ContextCategory.COUNTY:
+            return classified
+        # 没有 G/S/X 编号的 trunk 仍按高等级路处理，避免把快速路收成县道。
+        if highway in {"trunk", "trunk_link"}:
+            return ContextCategory.HIGHWAY
+        return classified
     if highway in {"tertiary", "tertiary_link"}:
         return ContextCategory.COUNTY
     if highway in {"unclassified", "residential", "service", "track", "road"}:
@@ -439,9 +448,9 @@ def refine_context_bundle(bundle: ContextBundle) -> ContextBundle:
     避免省道在图上一段一段断开。
     """
     refined = tuple(_demote_minor_river(feature) for feature in bundle.features)
-    ranked = _rank_rivers(refined)
-    joined = _join_connected_lines(ranked)
-    return ContextBundle(features=joined, bounds=bundle.bounds, attribution=bundle.attribution)
+    joined = _join_connected_lines(refined)
+    ranked = _rank_rivers(joined)
+    return ContextBundle(features=ranked, bounds=bundle.bounds, attribution=bundle.attribution)
 
 
 #: 主干河至少要这么长。短于它的一律按支流处理。
@@ -487,6 +496,7 @@ def _rank_rivers(features: tuple[ContextFeature, ...]) -> tuple[ContextFeature, 
     else:
         longest = max(rivers, key=lambda f: lengths[id(f)])
         keep = {id(longest)}
+    keep = _keep_main_river_stem(rivers, keep, lengths)
     demoted = {id(f) for f in rivers if id(f) not in keep}
     if not demoted:
         return features
@@ -506,6 +516,24 @@ def _rank_rivers(features: tuple[ContextFeature, ...]) -> tuple[ContextFeature, 
             continue
         result.append(feature)
     return tuple(result)
+
+
+def _keep_main_river_stem(
+    rivers: list[ContextFeature],
+    keep: set[int],
+    lengths: dict[int, float],
+) -> set[int]:
+    """多条主干并存时只留总长最大的那条河名，其余改到溪流层。"""
+    kept = [feature for feature in rivers if id(feature) in keep]
+    named = [feature for feature in kept if feature.name.strip()]
+    if len({feature.name.strip() for feature in named}) <= 1:
+        return keep
+    totals: dict[str, float] = {}
+    for feature in named:
+        name = feature.name.strip()
+        totals[name] = totals.get(name, 0.0) + lengths[id(feature)]
+    winner = max(totals, key=totals.get)
+    return {id(feature) for feature in kept if feature.name.strip() == winner}
 
 
 def _demote_minor_river(feature: ContextFeature) -> ContextFeature:
@@ -841,13 +869,87 @@ def _read_cache(path: Path) -> ContextBundle | None:
     return parse_overpass_payload(payload)
 
 
-def _write_cache(path: Path, payload: dict[str, Any]) -> None:
+def _write_cache(
+    path: Path,
+    payload: dict[str, Any],
+    bounds: tuple[float, float, float, float] | None = None,
+) -> None:
     """写磁盘缓存。失败只记日志，不影响主流程。"""
+    stored = dict(payload)
+    if bounds is not None:
+        stored["fx_bounds"] = [float(value) for value in bounds]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
     except OSError as exc:
         logger.warning("写入地图上下文缓存失败 {}: {}", path, exc)
+
+
+def _bounds_cover(
+    cached: tuple[float, float, float, float] | None,
+    needed: tuple[float, float, float, float],
+    *,
+    slack: float = 1e-4,
+) -> bool:
+    """缓存范围是否已经包住这一次要查的范围。"""
+    if cached is None:
+        return False
+    return (
+        cached[0] <= needed[0] + slack
+        and cached[1] <= needed[1] + slack
+        and cached[2] >= needed[2] - slack
+        and cached[3] >= needed[3] - slack
+    )
+
+
+def _payload_bounds(payload: dict[str, Any], bundle: ContextBundle) -> tuple[float, float, float, float] | None:
+    """优先用写入时记下的查询范围；旧缓存没有这项时，退回要素外包。"""
+    raw = payload.get("fx_bounds")
+    if isinstance(raw, list) and len(raw) == 4:
+        try:
+            west, south, east, north = (float(value) for value in raw)
+        except (TypeError, ValueError):
+            west = south = east = north = 0.0
+        else:
+            if east > west and north > south:
+                return west, south, east, north
+    return bundle.bounds
+
+
+def _read_covering_cache(bounds: tuple[float, float, float, float]) -> ContextBundle | None:
+    """
+    精确包围盒没命中时，找一份已经盖住这块范围的旧缓存。
+
+    关闭再打开出图页时，视口外包往往会差几十米。只认完全相同的哈希，
+    就会把上次整图缓存当成没有，周边道路随之消失。
+    """
+    needed = _expand_bbox(bounds)
+    cache_dir = _cache_path(bounds).parent
+    if not cache_dir.is_dir():
+        return None
+    best: ContextBundle | None = None
+    best_area = -1.0
+    for path in cache_dir.glob("*.json"):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        bundle = _read_cache(path)
+        if bundle is None or bundle.is_empty:
+            continue
+        cached_bounds = _payload_bounds(payload, bundle)
+        if not _bounds_cover(cached_bounds, needed):
+            continue
+        assert cached_bounds is not None
+        area = max(0.0, cached_bounds[2] - cached_bounds[0]) * max(0.0, cached_bounds[3] - cached_bounds[1])
+        if area > best_area:
+            best = bundle
+            best_area = area
+    if best is not None:
+        logger.debug("地图上下文命中覆盖缓存: 要素 {} 个", len(best.features))
+    return best
 
 
 def fetch_context(
@@ -910,6 +1012,10 @@ def fetch_context(
             logger.debug("地图上下文命中缓存: {} 要素 {} 个", cache_path.name, len(cached.features))
             report(f"周边要素已用本地缓存，共 {len(cached.features)} 个。")
             return cached
+        covering = _read_covering_cache(bounds)
+        if covering is not None:
+            report(f"周边要素已用本地缓存，共 {len(covering.features)} 个。")
+            return covering
 
     # 本地离线数据优先于在线查询。工地没网，本地数据才是可靠来源。
     if offline_data is not None:
@@ -969,7 +1075,7 @@ def fetch_context(
         return bundle
 
     if use_cache:
-        _write_cache(cache_path, merged)
+        _write_cache(cache_path, merged, _expand_bbox(bounds))
     logger.info("地图上下文: 解析出 {} 个要素（{} 类）", len(bundle.features), len(bundle.present_categories()))
     report(f"已取到周边要素 {len(bundle.features)} 个。")
     return bundle
