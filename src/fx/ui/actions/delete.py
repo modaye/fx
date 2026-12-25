@@ -11,7 +11,12 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QMessageBox
 
 from fx.domain.dtos import NodeDTO
-from fx.core.vfs.service import RECYCLE_BIN_FOLDER_NAME, ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import (
+    FX_TRASHED_FROM_PARENT_ID_KEY,
+    RECYCLE_BIN_FOLDER_NAME,
+    ROOT_NODE_ID,
+    VirtualFsService,
+)
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.host_shell import HostShell
 from fx.ui.icons import Icons
@@ -22,6 +27,7 @@ __all__ = [
     "delete_nodes_with_confirm",
     "move_nodes_to_workspace_recycle_bin",
     "normalize_delete_targets",
+    "restore_nodes_from_workspace_recycle_bin",
 ]
 
 
@@ -245,9 +251,115 @@ def delete_nodes_with_confirm(ctx: ActionContext, nodes: Sequence[NodeDTO]) -> N
     _emit_delete_done_status(host, deleted_names)
 
 
+def node_is_in_recycle_bin(vfs: VirtualFsService, node: NodeDTO) -> bool:
+    """节点是否在回收站内（不含回收站系统文件夹本身）。"""
+    bin_dto = vfs.find_recycle_bin_folder()
+    if bin_dto is None or node.id == bin_dto.id:
+        return False
+    return node.parent_id == bin_dto.id or vfs.is_descendant(bin_dto.id, node.id)
+
+
+def _emit_restore_done_status(host: HostShell, restored_names: list[str]) -> None:
+    """还原成功后的状态栏提示。"""
+    if not restored_names:
+        return
+    if len(restored_names) == 1:
+        text = f"已还原: {restored_names[0]}"
+    else:
+        text = f"已还原 {len(restored_names)} 项"
+    host.signals.status_message.emit(text, 3500)
+
+
+def restore_nodes_from_workspace_recycle_bin(ctx: ActionContext, nodes: Sequence[NodeDTO]) -> None:
+    """
+    把回收站中的项移回原父节点。
+
+    父子同时选中时只还原祖先；选中回收站内的子孙时，还原它在回收站下的那一层。
+    """
+    ordered = normalize_delete_targets(ctx.vfs, nodes)
+    ordered = [n for n in ordered if node_is_in_recycle_bin(ctx.vfs, n)]
+    if not ordered:
+        return
+    if len(ordered) == 1:
+        message = f"还原「{ordered[0].name}」到原来的位置吗？"
+    else:
+        message = f"还原所选 {len(ordered)} 项到原来的位置吗？"
+    reply = QMessageBox.question(
+        ctx.host,
+        "还原",
+        message,
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+    )
+    if reply != QMessageBox.StandardButton.Yes:
+        return
+
+    host = ctx.host
+    bin_dto = ctx.vfs.find_recycle_bin_folder()
+    if bin_dto is None:
+        return
+    restored_names: list[str] = []
+    seen: set[str] = set()
+    for n in ordered:
+        current = ctx.vfs.get(n.id)
+        if current is None or not node_is_in_recycle_bin(ctx.vfs, current):
+            continue
+        top = current
+        while top.parent_id is not None and top.parent_id != bin_dto.id:
+            parent = ctx.vfs.get(top.parent_id)
+            if parent is None:
+                break
+            top = parent
+        if top.id in seen:
+            continue
+        seen.add(top.id)
+        parent_id = top.parent_id if top.parent_id is not None else ROOT_NODE_ID
+        snap_old = ctx.vfs.ordered_child_ids(parent_id)
+        try:
+            old_row = snap_old.index(top.id)
+        except ValueError:
+            continue
+        name_before = top.name
+        extra = top.extra if isinstance(top.extra, dict) else {}
+        origin_id = extra.get(FX_TRASHED_FROM_PARENT_ID_KEY)
+        target_id = origin_id if isinstance(origin_id, str) and origin_id else ROOT_NODE_ID
+        origin = ctx.vfs.get(target_id)
+        if origin is None or not origin.is_folder or node_is_in_recycle_bin(ctx.vfs, origin):
+            target_id = ROOT_NODE_ID
+        snap_target_before = ctx.vfs.ordered_child_ids(target_id)
+        try:
+            restored = ctx.vfs.restore_node_from_recycle_bin(top.id)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(ctx.host, "还原失败", str(e))
+            continue
+        if restored.name != name_before:
+            host.on_tree_node_renamed(top.id)
+        new_parent_id = restored.parent_id if restored.parent_id is not None else ROOT_NODE_ID
+        snap_new = ctx.vfs.ordered_child_ids(new_parent_id)
+        try:
+            new_row = snap_new.index(top.id)
+        except ValueError:
+            host.resync_tree_folders_for_ids([bin_dto.id, new_parent_id, parent_id])
+            restored_names.append(restored.name)
+            continue
+        snap_new_before = snap_target_before if new_parent_id == target_id else [
+            child_id for child_id in snap_new if child_id != top.id
+        ]
+        host.on_tree_node_moved(
+            parent_id,
+            new_parent_id,
+            top.id,
+            old_row,
+            new_row,
+            snap_old,
+            snap_new_before,
+        )
+        restored_names.append(restored.name)
+    _emit_restore_done_status(host, restored_names)
+
+
 def add_delete_submenu(menu: QMenu, ctx: ActionContext, targets: list[NodeDTO]) -> None:
     """
-    「删除」下拉：软删除（移到回收站）与硬删除。
+    「删除」下拉：回收站内提供还原，其余位置提供软删除与硬删除。
 
     虚拟文件存储在应用管理的目录树中，不提供操作系统回收站入口（无单一真实文件路径）。
     """
@@ -257,15 +369,25 @@ def add_delete_submenu(menu: QMenu, ctx: ActionContext, targets: list[NodeDTO]) 
     sub = QMenu("删除", w)
     sub.setIcon(Icons.delete())
 
+    in_bin = bool(targets) and all(node_is_in_recycle_bin(ctx.vfs, n) for n in targets)
+
     def _recycle() -> None:
         move_nodes_to_workspace_recycle_bin(ctx, targets)
+
+    def _restore() -> None:
+        restore_nodes_from_workspace_recycle_bin(ctx, targets)
 
     def _shred() -> None:
         delete_nodes_with_confirm(ctx, targets)
 
-    act_recycle = QAction("移到回收站", w)
-    act_recycle.triggered.connect(_recycle)  # type: ignore[arg-type]
-    sub.addAction(act_recycle)
+    if in_bin:
+        act_restore = QAction("还原", w)
+        act_restore.triggered.connect(_restore)  # type: ignore[arg-type]
+        sub.addAction(act_restore)
+    else:
+        act_recycle = QAction("移到回收站", w)
+        act_recycle.triggered.connect(_recycle)  # type: ignore[arg-type]
+        sub.addAction(act_recycle)
 
     act_shred = QAction("彻底删除…", w)
     act_shred.triggered.connect(_shred)  # type: ignore[arg-type]
@@ -302,9 +424,15 @@ class DeleteNodeProvider(ActionProvider):
         def _recycle() -> None:
             move_nodes_to_workspace_recycle_bin(ctx, targets)
 
+        def _restore() -> None:
+            restore_nodes_from_workspace_recycle_bin(ctx, targets)
+
         def _shred() -> None:
             delete_nodes_with_confirm(ctx, targets)
 
-        sub.addAction("移到回收站", _recycle)
+        if all(node_is_in_recycle_bin(ctx.vfs, n) for n in targets):
+            sub.addAction("还原", _restore)
+        else:
+            sub.addAction("移到回收站", _recycle)
         sub.addAction("彻底删除…", _shred)
         menu.addMenu(sub)

@@ -15,8 +15,7 @@ from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
 from fx.domain.windows_filename import sanitize_windows_filename
-from fx.features.map.infrastructure.map_context import ContextBundle
-from fx.features.map.infrastructure.map_export import ImageFormat
+from fx.features.map.application.api import ContextBundle, ImageFormat
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.dialogs.map_export_preview_dialog import MapExportPreviewPane
 from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings

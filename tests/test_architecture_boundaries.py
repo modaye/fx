@@ -21,6 +21,20 @@ def _imports(path: Path) -> list[str]:
     return found
 
 
+def _module_name(path: Path) -> str:
+    parts = list(path.relative_to(SRC).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return "fx" if not parts else "fx." + ".".join(parts)
+
+
+def _existing_modules() -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for path in SRC.rglob("*.py"):
+        found[_module_name(path)] = path
+    return found
+
+
 def test_domain_modules_do_not_depend_on_qt_or_orm() -> None:
     offenders: list[str] = []
     domain_roots = [SRC / "domain", *FEATURES.glob("*/domain")]
@@ -66,6 +80,71 @@ def test_core_vfs_and_workspace_do_not_import_qt_adapters() -> None:
                 if module.startswith(("PySide6", "fx.ui", "fx.presentation")):
                     offenders.append(f"{path.relative_to(SRC)} -> {module}")
     assert offenders == []
+
+
+def test_core_does_not_import_features() -> None:
+    offenders: list[str] = []
+    core = SRC / "core"
+    for path in core.rglob("*.py"):
+        for module in _imports(path):
+            if module == "fx.features" or module.startswith("fx.features."):
+                offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+
+
+def test_application_does_not_import_ui() -> None:
+    offenders: list[str] = []
+    roots = [SRC / "core", *FEATURES.glob("*/application")]
+    for root in roots:
+        if not root.exists():
+            continue
+        for path in root.rglob("*.py"):
+            for module in _imports(path):
+                if module.startswith(("fx.ui", "fx.presentation", "PySide6")):
+                    offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+
+
+def test_core_modules_have_no_import_cycles() -> None:
+    modules = {
+        name: path
+        for name, path in _existing_modules().items()
+        if name == "fx.core" or name.startswith("fx.core.")
+    }
+    graph: dict[str, set[str]] = {name: set() for name in modules}
+    for name, path in modules.items():
+        for imported in _imports(path):
+            current = imported
+            while current:
+                if current in modules and current != name:
+                    graph[name].add(current)
+                    break
+                if "." not in current:
+                    break
+                current = current.rsplit(".", 1)[0]
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+    stack: list[str] = []
+    cycles: list[str] = []
+
+    def walk(node: str) -> None:
+        visiting.add(node)
+        stack.append(node)
+        for nxt in sorted(graph[node]):
+            if nxt in visiting:
+                start = stack.index(nxt)
+                cycles.append(" -> ".join([*stack[start:], nxt]))
+            elif nxt not in visited:
+                walk(nxt)
+        stack.pop()
+        visiting.remove(node)
+        visited.add(node)
+
+    for name in sorted(graph):
+        if name not in visited:
+            walk(name)
+    assert cycles == []
 
 
 def test_map_renderer_does_not_import_ui_widgets() -> None:

@@ -10,7 +10,7 @@
 
 本文描述系统**现在如何分层、如何存数据、如何跑进程、各业务能力如何接入**。评审人应能据此判断：边界是否清楚、失败时数据是否一致、后台线程与界面是否隔离、发行约束是否可维护。
 
-能力状态以当前代码为准。`docs/requirements.md` 与 `docs/features.md` 已按实现同步：回收站可移入但不能还原，表格页是只读预览，任务中心历史写入 `task_record`。
+能力状态以当前代码为准。`docs/requirements.md` 与 `docs/features.md` 已按实现同步：回收站可移入并还原，表格页是只读预览，任务中心历史写入 `task_record`。
 
 ---
 
@@ -159,10 +159,9 @@ Domain 不依赖 PySide6、SQLModel
 
 | 偏离 | 位置 | 含义 |
 |---|---|---|
-| UI 直接拿会话 | `main_window.py` 构造 `TaskRecordRepository(catalog.session)`，并调用 `catalog.session.expire_all()` | 任务历史没有经过服务门面 |
 | VFS 直接使用 ORM 行 | `core/vfs/service.py` | 用例层不只通过 `NodeRepository` 的 DTO 访问数据库 |
-| VFS 懒加载地图标注旁路 | `core/vfs/service.py` 的重命名、移动、删除 | 通用文件操作与地图标注文件名耦合 |
 | CAD 页装配封网面板 | `features/cad/presentation/dwg_preview_tab.py` | CAD 预览页组合跨越封网面板；面板自己只调用 Application API |
+| 地图预览仍直接使用基础设施类型 | 部分 UI Widget 与出图对话框 | 出图 Worker 已改走 `features/map/application/api.py`；交互编辑仍依赖渲染与标注模型 |
 
 `HostShell` 用 Protocol 声明主窗口能力，避免页签用 `getattr` 试探。测试 `tests/test_host_shell_protocol.py` 校验 `MainWindow` 具备全部成员。`MainWindow` 不继承该协议。部分页签和动作仍保留 `getattr`。
 
@@ -279,7 +278,7 @@ blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_jour
 
 软删除把节点移到根下的「回收站」文件夹，并记录原父节点 id。彻底删除走 `delete_subtree`，同时删数据库行和无人引用的 blob。回收站系统文件夹本身不能改名、移动或硬删。
 
-还原接口尚未实现。`fx_trashed_from_parent_id` 目前只在写入侧出现。界面同时提供「移到回收站」和「彻底删除」。
+还原读取 `fx_trashed_from_parent_id`，把项移回原父节点；原位置不可用时还原到工作区根下。回收站内的右键菜单提供「还原」和「彻底删除」。
 
 ### 7.4 引用目录
 
@@ -302,7 +301,7 @@ blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_jour
 
 ## 8. VFS 用例与变更通知
 
-`VirtualFsService` 是目录树的用例入口：查询、新建、重命名、移动、排序、读写字节、导入、回收站、冲突命名。`WorkspaceCatalog.vfs()` 每次新建一个服务实例；会话、内容代次和事件总线挂在 catalog 上，这样不同页签看到同一代次。
+`VirtualFsService` 是目录树的用例入口：查询、新建、重命名、移动、排序、读写字节、导入、回收站、冲突命名。地图标注旁路通过 `SidecarHooks` 登记，Core 不导入地图基础设施。`WorkspaceCatalog.vfs()` 每次新建一个服务实例；会话、内容代次和事件总线挂在 catalog 上，这样不同页签看到同一代次。Catalog 打开时把 `PRAGMA user_version` 标成当前 schema 版本。
 
 默认每次写入后提交。批量生成把多次写入包在 `unit_of_work` 里一次提交。事件只在提交成功后发布。
 
@@ -448,7 +447,7 @@ CAD 页在路径命中后挂出点位面板。用户可拾取点位、写回数�
 | 本地导入 | 协作中断；关窗时限时等待，必要时终止线程 |
 | 批量生成 | 协作中断，注释要求不强杀 |
 | 工作空间备份 | 关窗只提示等待 |
-| 转 PDF、双层 PDF | 互斥槽位；部分 worker 的 `run` 不检查中断标志 |
+| 转 PDF、双层 PDF | 互斥槽位；`run` 在转换前后检查中断标志，默认停止路径不强杀线程 |
 | 证件扫描 | 扫描循环支持取消；界面控制器目前没有 `stop_for_shutdown` |
 
 关窗顺序是：确认取消导入，等待备份空闲，确认外部副本已关，确认后台任务，关闭页签，保存布局，关闭事件总线和工作空间，停止外部编辑监听。
@@ -572,9 +571,9 @@ OCR 可执行文件、其 DLL、`poppler-24.02.0` 复制到 exe 同级，不打�
 1. **工作线程与主界面的一致性。** 导入、批量生成和证件扫描已共享代次与事件总线。其他后台写入若漏传 `worker_open_kwargs`，已打开页签仍可能显示旧内容。
 2. **SQLite 多会话写入。** 主会话与工作线程会话同时打开同一 catalog。WAL 允许这种用法，应用层用工作区代次拒绝过期写入，但没有跨会话写锁。
 3. **blob 与数据库不是同一事务。** 提交日志和打开时的孤儿回收覆盖失败与重启。它不是跨系统原子事务。
-4. **关窗与切库。** 关窗和切库查询任务登记表。停止失败则拒绝退出或切换。部分转换 worker 仍可能不响应中断。
-5. **分层回潮。** 任务历史仓储仍直接进入主窗口。`fx.services.workspace_events` 仍作为界面侧兼容出口，真正的 Qt 投递在 Presentation Adapter。
-6. **回收站只有移入，没有还原。** 软删除记录了原父节点，却没有读取该记录的还原流程。
+4. **关窗与切库。** 关窗和切库查询任务登记表。停止失败则拒绝退出或切换。Office 转换在调用前后检查中断，转换过程本身仍可能要等 COM 返回。
+5. **分层回潮。** `fx.services.workspace_events` 仍作为界面侧兼容出口，真正的 Qt 投递在 Presentation Adapter。主窗口通过 `WorkspaceCatalog.task_record_repository()` 取任务历史。
+6. **回收站还原依赖原父节点仍可用。** 原目录已删除或也在回收站里时，项会回到工作区根下。
 7. **数据根绑定启动目录。** 从不同工作目录启动会得到另一套 `.fx`。这对便携使用方便，对「用户以为数据跟着程序走」则容易误解。
 8. **发行对原生 wheel 和本机 Office 的绑定。** CAD、Word 比对、注册码、COM 转换都不能按纯 Python 跨平台理解。`fx-word-diff` 的可重建源码当前不在工作区。
 9. **授权强度有限。** 默认 HMAC 密钥在源码中，跳过开关由环境变量控制。适合作为使用许可，不适合作为对抗篡改的唯一措施。

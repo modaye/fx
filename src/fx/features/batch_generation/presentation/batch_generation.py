@@ -32,9 +32,11 @@ from fx.domain.generation_rules import (
     match_generation_rules,
 )
 from fx.domain.template_generation import OUTPUT_FILENAME_COLUMN
-from fx.features.batch_generation.infrastructure.batch_docx.output import planned_output_collides_existing_file
-from fx.features.batch_generation.infrastructure.batch_docx.row_selection import rows_for_template_format
-from fx.features.batch_generation.infrastructure.batch_docx.service import BatchDocxBatchResult
+from fx.features.batch_generation.application.api import (
+    BatchDocxBatchResult,
+    planned_output_collides_existing_file,
+    rows_for_template_format,
+)
 from fx.services.external_edit import format_external_copy_notice
 from fx.services.template_engine.base import TemplateFormat
 from fx.services.template_marker_validation import TemplateMarkerValidationResult

@@ -51,6 +51,7 @@ from fx.core.events.workspace_types import (
 from fx.core.workspace.versions import ContentVersions
 from fx.core.storage.commit_protocol import BlobCommitJournal
 from fx.core.storage.blob_store import StoragePort
+from fx.core.vfs.sidecar_hooks import get_sidecar_hooks
 
 
 class VirtualFsService:
@@ -440,9 +441,7 @@ class VirtualFsService:
         self._repo.save(row)
         self._flush_if_needed()
         self._refresh_row(row)
-        from fx.features.map.infrastructure.map_annotations.sidecar import relocate_sidecar_for
-
-        relocate_sidecar_for(self, node_id)
+        get_sidecar_hooks().after_rename(self, node_id)
         node = self._repo.get(node_id)
         self._publish_meta(node_id, ("name",))
         self._publish_structure((row.parent_id,), (node_id,), "renamed")
@@ -461,9 +460,7 @@ class VirtualFsService:
         rows = {r.id: r for r in self._session.scalars(select(VfsNodeRow))}
         if node_id not in rows:
             raise VirtualFsError("节点不存在")
-        from fx.features.map.infrastructure.map_annotations.sidecar import delete_sidecar_for
-
-        delete_sidecar_for(self, node_id)
+        get_sidecar_hooks().before_delete(self, node_id)
         rows = {r.id: r for r in self._session.scalars(select(VfsNodeRow))}
         if node_id not in rows:
             return
@@ -545,9 +542,7 @@ class VirtualFsService:
         self._refresh_row(row)
         if old_parent_id == ROOT_NODE_ID or new_parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
-        from fx.features.map.infrastructure.map_annotations.sidecar import relocate_sidecar_for
-
-        relocate_sidecar_for(self, node_id)
+        get_sidecar_hooks().after_move(self, node_id)
         node = self._repo.get(node_id)
         self._publish_structure((old_parent_id, new_parent_id), (node_id,), "moved")
         return node  # type: ignore[return-value]
@@ -568,6 +563,10 @@ class VirtualFsService:
     def move_node_to_recycle_bin(self, node_id: str) -> NodeDTO:
         """软删除：把节点（连子树）移入根下回收站，必要时先改名为唯一名称。"""
         return self._bin.move_to_trash(node_id)
+
+    def restore_node_from_recycle_bin(self, node_id: str) -> NodeDTO:
+        """把回收站中的项移回原父节点；原位置不可用时还原到工作区根下。"""
+        return self._bin.restore_from_trash(node_id)
 
     def apply_order_indices(self, ordered_ids: list[str]) -> None:
         """按给定顺序把 ``order_index`` 重写为 ``0..n``；不校验集合，也不触发回收站置末。"""
@@ -777,23 +776,18 @@ class VirtualFsService:
                 name = unique_name(self._repo, target_parent_id, name)
         if node.is_file:
             data = self.read_file_bytes(node_id)
-            extra = dict(node.extra)
-            extra.pop("fx_annotation_sidecar_id", None)
+            extra = get_sidecar_hooks().prepare_clone_extra(dict(node.extra))
             cloned = self.create_file(target_parent_id, name, data, extra=extra)
-            from fx.features.map.infrastructure.map_annotations.sidecar import clone_sidecar_for, is_annotation_sidecar
-
-            if not is_annotation_sidecar(node):
-                clone_sidecar_for(self, node_id, cloned.id)
+            get_sidecar_hooks().after_clone_file(self, node_id, cloned.id)
             return cloned
         folder = self.create_folder(target_parent_id, name)
-        from fx.features.map.infrastructure.map_annotations.sidecar import is_annotation_sidecar, relink_cloned_sidecars
-
+        hooks = get_sidecar_hooks()
         try:
             for child in self.list_children(node_id):
-                if is_annotation_sidecar(child):
+                if hooks.is_hidden_sidecar(child):
                     continue
                 self.clone_node_to_parent(child.id, folder.id, new_name=child.name)
-            relink_cloned_sidecars(self, folder.id)
+            hooks.relink_cloned_folder(self, folder.id)
         except Exception:
             try:
                 self.delete_subtree(folder.id)

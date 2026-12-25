@@ -12,7 +12,7 @@ def stop_qthread(
     *,
     cooperative_ms: int = 400,
     terminate_wait_ms: int = 5000,
-    allow_terminate: bool = True,
+    allow_terminate: bool = False,
 ) -> bool:
     """
     停止后台线程：先 ``requestInterruption()`` 短暂等待。

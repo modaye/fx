@@ -9,7 +9,7 @@ from __future__ import annotations
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
-from fx.features.map.infrastructure.map_export import ImageFormat
+from fx.features.map.application.api import ImageFormat
 from fx.features.map.infrastructure.ovital import OVITAL_SUFFIX_SET
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.icons import Icons

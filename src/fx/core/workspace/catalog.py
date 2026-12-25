@@ -10,6 +10,8 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
 from fx.persistence.session import catalog_engine
+from fx.core.workspace.schema import ensure_catalog_schema
+from fx.persistence.task_records import TaskRecordRepository
 from fx.core.vfs.service import VirtualFsService
 from fx.core.events.publisher import EventPublisher
 from fx.core.workspace.snapshots import WorkspaceSnapshots
@@ -34,6 +36,7 @@ class WorkspaceCatalog:
     ) -> None:
         self.workspace_root = workspace_root.resolve()
         self._engine: Engine = catalog_engine(self.workspace_root)
+        ensure_catalog_schema(self._engine)
         self.session = Session(self._engine)
         self.storage = StoragePort(self.workspace_root)
         self.versions = versions if versions is not None else ContentVersions()
@@ -86,6 +89,14 @@ class WorkspaceCatalog:
             "workspace_generation": self.generation,
             "write_guard": self.write_guard,
         }
+
+    def expire_cached_nodes(self) -> None:
+        """丢掉主会话里的节点缓存。工作线程写库后，主界面再读才能看到新行。"""
+        self.session.expire_all()
+
+    def task_record_repository(self) -> TaskRecordRepository:
+        """当前工作区的任务历史仓储。会话仍由本对象持有。"""
+        return TaskRecordRepository(self.session)
 
     def close(self) -> None:
         """关闭目录库会话并释放引擎。"""

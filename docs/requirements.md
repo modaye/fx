@@ -9,7 +9,7 @@
 | 默认数据目录为「启动时工作目录」下的 `.fx/` | **已实现** | [`src/fx/paths.py`](../src/fx/paths.py) 中 `get_app_data_dir()` → `Path.cwd().resolve() / ".fx"` |
 | 全局工作空间注册表（SQLite） | **已实现** | `registry.db` 位于上述 `.fx` 目录 |
 | 每工作空间独立 `catalog.db` + `data/` 树存储 | **已实现** | [`registry.py`](../src/fx/core/workspace/registry.py) |
-| 软删除 / 回收站 | **部分实现** | 可移入根下「回收站」并记录原父节点；彻底删除仍走 DB + blob。还原尚未实现 |
+| 软删除 / 回收站 | **已实现** | 可移入根下「回收站」并记录原父节点；可还原到原位置，原位置不可用时回到根下。彻底删除仍走 DB + blob |
 
 ## 2. 资源模型与树操作
 

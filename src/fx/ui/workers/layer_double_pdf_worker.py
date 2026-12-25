@@ -77,6 +77,8 @@ class LayerDoublePdfWorker(QThread):
         docx = self._docx.resolve()
         pdf = self._pdf.resolve()
         try:
+            if self.isInterruptionRequested():
+                return
             _LOG.info(
                 "Layer 双层 PDF 开始 docx=%s pdf_out=%s dpi=%s",
                 docx,
@@ -93,6 +95,8 @@ class LayerDoublePdfWorker(QThread):
                 output_path=str(pdf),
             )
             resolved = Path(out).resolve()
+            if self.isInterruptionRequested():
+                return
             _LOG.info("Layer 双层 PDF 完成: %s", resolved)
             self._emit_status("转换完成，等待写入…")
             self.finished_ok.emit(str(resolved))

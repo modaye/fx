@@ -16,6 +16,7 @@ from fx.ui.actions.delete import (
     add_delete_submenu,
     delete_nodes_with_confirm,
     move_nodes_to_workspace_recycle_bin,
+    restore_nodes_from_workspace_recycle_bin,
 )
 
 
@@ -219,6 +220,16 @@ class TestMenuAndProvider:
         submenu = [act.menu() for act in menu.actions() if act.menu()]
         assert [a.text() for a in submenu[0].actions()] == ["移到回收站", "彻底删除…"]
 
+    def test_submenu_in_recycle_offers_restore(self, vfs: VirtualFsService, host: _Host, qapp) -> None:  # noqa: ARG001
+        folder = vfs.create_folder(vfs.root_id(), "目录")
+        vfs.move_node_to_recycle_bin(folder.id)
+        trashed = vfs.get(folder.id)
+        assert trashed is not None
+        menu = QMenu(host)
+        add_delete_submenu(menu, _ctx(vfs, host, trashed), [trashed])
+        submenu = [act.menu() for act in menu.actions() if act.menu()]
+        assert [a.text() for a in submenu[0].actions()] == ["还原", "彻底删除…"]
+
     def test_provider_applies_only_to_multi_non_bin(self, vfs: VirtualFsService, host: _Host) -> None:
         provider = DeleteNodeProvider()
         a = vfs.create_folder(vfs.root_id(), "甲")
@@ -236,3 +247,19 @@ class TestMenuAndProvider:
         provider = DeleteNodeProvider()
         provider.add_actions(menu, _ctx(vfs, host, a, b))
         assert menu.actions()[0].text() == "删除所选项 (2)"
+
+
+class TestRestoreFromRecycleBin:
+    def test_restore_notifies_move_back(self, vfs: VirtualFsService, host: _Host, dialogs) -> None:
+        folder = vfs.create_folder(vfs.root_id(), "合同")
+        node = vfs.create_file(folder.id, "a.txt", b"x")
+        vfs.move_node_to_recycle_bin(node.id)
+        trashed = vfs.get(node.id)
+        assert trashed is not None
+        restore_nodes_from_workspace_recycle_bin(_ctx(vfs, host, trashed), [trashed])
+        restored = vfs.get(node.id)
+        assert restored is not None
+        assert restored.parent_id == folder.id
+        assert host.moved
+        assert host.signals.status_message.calls == [("已还原: a.txt", 3500)]
+        assert dialogs.asked[0][0] == "还原"

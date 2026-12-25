@@ -30,7 +30,6 @@ from fx.constants import DEFAULT_WORKSPACE_DISPLAY_NAME
 from fx.domain.dtos import NodeDTO
 from fx.license_gate import EXPIRY_WARNING_DAYS, license_summary
 from fx.paths import get_app_data_dir
-from fx.persistence.task_records import TaskRecordRepository
 from fx.ui.signals import AppSignals
 from fx.core.workspace.catalog import WorkspaceCatalog
 from fx.services.workspace_events import (
@@ -438,7 +437,7 @@ class MainWindow(QMainWindow):
     def _bind_task_history(self, catalog: WorkspaceCatalog) -> None:
         """把任务中心切到该工作空间的历史记录库（随工作区走，跨会话保留）。"""
         try:
-            repository = TaskRecordRepository(catalog.session)
+            repository = catalog.task_record_repository()
         except Exception:  # noqa: BLE001
             logger.warning("任务历史仓库初始化失败，本次仅在会话内保留任务记录", exc_info=True)
             self._generation_task_center.attach_repository(None)
@@ -482,14 +481,14 @@ class MainWindow(QMainWindow):
         """导入本地文件/目录完成后更新树（单个文件因「跳过」策略未写入时 ``result`` 为 ``None``）。"""
         catalog = self._workspace.catalog
         if catalog is not None:
-            catalog.session.expire_all()
+            catalog.expire_cached_nodes()
         self._tree_area.on_import_finished(parent_id, result)
 
     def apply_batch_created_nodes(self, node_ids: list[str]) -> None:
         """批量生成的新文件按各自父节点增量插入树，避免整树重建。"""
         catalog = self._workspace.catalog
         if catalog is not None:
-            catalog.session.expire_all()
+            catalog.expire_cached_nodes()
         self._tree_area.apply_batch_created_nodes(node_ids)
 
     def resync_tree_folders_for_ids(self, folder_ids: Iterable[str]) -> None:
@@ -883,6 +882,9 @@ def launch() -> None:
     from fx.ui.qt_webview import initialize_qt_webview
 
     initialize_qt_webview()
+    from fx.features.map.sidecar_hooks import register_map_sidecar_hooks
+
+    register_map_sidecar_hooks()
     app = QApplication(sys.argv)
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")

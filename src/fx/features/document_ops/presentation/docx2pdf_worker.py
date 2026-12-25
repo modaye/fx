@@ -44,6 +44,8 @@ class Docx2PdfWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
+            if self.isInterruptionRequested():
+                return
             label = "Excel → PDF" if is_excel_pdf_source(self._source) else "Word → PDF"
             self._emit_status(f"正在转换 {label}…")
 
@@ -56,6 +58,8 @@ class Docx2PdfWorker(QThread):
                 self._pdf,
                 progress=on_msg,
             )
+            if self.isInterruptionRequested():
+                return
             self._emit_status("转换完成，正在写入…")
             self.finished_ok.emit(str(self._pdf.resolve()))
         except Exception as e:  # noqa: BLE001

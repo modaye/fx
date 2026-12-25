@@ -133,6 +133,9 @@ def init_catalog_db(workspace_root: Path, *, root_folder_name: str = "根目录"
     eng = catalog_engine(workspace_root)
     try:
         SQLModel.metadata.create_all(eng, tables=[VfsNodeRow.__table__])
+        from fx.core.workspace.schema import ensure_catalog_schema
+
+        ensure_catalog_schema(eng)
         root_id = "root"
         with Session(eng) as session:
             existing = session.get(VfsNodeRow, root_id)

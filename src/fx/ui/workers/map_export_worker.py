@@ -16,14 +16,16 @@ from pathlib import Path
 from loguru import logger
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QThread, Signal
 
-from fx.features.map.infrastructure.map_context import ContextBundle, fetch_context
-from fx.features.map.infrastructure.map_export import (
+from fx.features.map.application.api import (
+    ContextBundle,
     ExportOptions,
     ExportResult,
     ImageFormat,
+    OvitalMapError,
+    fetch_context,
+    read_ovital_bytes,
     render_map_image,
 )
-from fx.features.map.infrastructure.ovital import OvitalMapError, read_ovital_bytes
 from fx.core.vfs.service import VirtualFsService
 
 __all__ = [
@@ -131,7 +133,7 @@ class MapExportWorker(QThread):
             if node is not None:
                 from dataclasses import replace
 
-                from fx.features.map.infrastructure.map_annotations.sidecar import load_annotations_for_map
+                from fx.features.map.application.api import load_annotations_for_map
 
                 options = replace(options, annotations=load_annotations_for_map(self._vfs, node, data))
 

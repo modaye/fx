@@ -9,8 +9,11 @@ from pathlib import Path
 import pandas as pd
 from PySide6.QtCore import QThread, Signal
 
-from fx.features.batch_generation.infrastructure.batch_docx.row_selection import rows_for_template_format
-from fx.features.batch_generation.infrastructure.batch_docx.service import BatchDocxBatchResult, BatchDocxGenerationService
+from fx.features.batch_generation.application.api import (
+    BatchDocxBatchResult,
+    BatchDocxGenerationService,
+    rows_for_template_format,
+)
 from fx.services.excel.service import SpreadsheetService
 from fx.services.template_engine.base import TemplateFormat
 from fx.core.vfs.service import VirtualFsService

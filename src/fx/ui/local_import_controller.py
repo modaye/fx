@@ -251,6 +251,7 @@ class LocalImportController:
             worker,
             cooperative_ms=cooperative_ms,
             terminate_wait_ms=terminate_wait_ms,
+            allow_terminate=True,
         )
         if stopped:
             self._clear_worker()
@@ -261,7 +262,7 @@ class LocalImportController:
         worker = self._worker
         if worker is None or not worker.isRunning():
             return
-        stop_qthread(worker, cooperative_ms=8000, terminate_wait_ms=8000)
+        stop_qthread(worker, cooperative_ms=8000, terminate_wait_ms=8000, allow_terminate=True)
         if worker.isRunning():
             return
         task_id = self._task_id

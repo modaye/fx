@@ -247,6 +247,45 @@ class TestRecycleBin:
         with pytest.raises(VirtualFsError, match="已在"):
             vfs.move_node_to_recycle_bin(f.id)
 
+    def test_restore_returns_node_to_origin_parent(self, vfs: VirtualFsService) -> None:
+        folder = vfs.create_folder(ROOT_NODE_ID, "work")
+        node = vfs.create_file(folder.id, "a.txt", b"data")
+        vfs.move_node_to_recycle_bin(node.id)
+        restored = vfs.restore_node_from_recycle_bin(node.id)
+        assert restored.parent_id == folder.id
+        assert restored.name == "a.txt"
+        assert vfs.read_file_bytes(node.id) == b"data"
+        updated = vfs.get(node.id)
+        assert updated is not None
+        assert not updated.extra.get(FX_TRASHED_FROM_PARENT_ID_KEY)
+
+    def test_restore_nested_selection_returns_top_trashed_item(self, vfs: VirtualFsService) -> None:
+        folder = vfs.create_folder(ROOT_NODE_ID, "docs")
+        child = vfs.create_file(folder.id, "a.txt", b"x")
+        vfs.move_node_to_recycle_bin(folder.id)
+        restored = vfs.restore_node_from_recycle_bin(child.id)
+        assert restored.id == folder.id
+        assert vfs.get(folder.id).parent_id == ROOT_NODE_ID
+        assert vfs.get(child.id).parent_id == folder.id
+
+    def test_restore_falls_back_to_root_when_origin_missing(self, vfs: VirtualFsService) -> None:
+        folder = vfs.create_folder(ROOT_NODE_ID, "gone")
+        node = vfs.create_file(folder.id, "a.txt", b"x")
+        vfs.move_node_to_recycle_bin(node.id)
+        vfs.delete_subtree(folder.id)
+        restored = vfs.restore_node_from_recycle_bin(node.id)
+        assert restored.parent_id == ROOT_NODE_ID
+
+    def test_restore_renames_when_origin_has_same_name(self, vfs: VirtualFsService) -> None:
+        folder = vfs.create_folder(ROOT_NODE_ID, "work")
+        first = vfs.create_file(folder.id, "same.txt", b"1")
+        vfs.move_node_to_recycle_bin(first.id)
+        vfs.create_file(folder.id, "same.txt", b"2")
+        restored = vfs.restore_node_from_recycle_bin(first.id)
+        assert restored.parent_id == folder.id
+        assert restored.name != "same.txt"
+        assert restored.name.startswith("same_")
+
 
 class TestReorderWithinParent:
     def test_reorder_updates_order_index(self, vfs: VirtualFsService) -> None:

@@ -57,7 +57,7 @@ class ExclusiveBackgroundTask:
         cooperative_ms: int,
         terminate_wait_ms: int,
         on_aborted: Callable[[], None] | None = None,
-        allow_terminate: bool = True,
+        allow_terminate: bool = False,
     ) -> None:
         self._board = board
         self._cooperative_ms = cooperative_ms
@@ -243,7 +243,7 @@ class BackgroundTaskBoard:
         cooperative_ms: int,
         terminate_wait_ms: int,
         on_aborted: Callable[[], None] | None = None,
-        allow_terminate: bool = True,
+        allow_terminate: bool = False,
     ) -> ExclusiveBackgroundTask:
         """安装互斥槽。同名再次安装返回已有槽，不改停止策略。"""
         existing = self._slots.get(name)

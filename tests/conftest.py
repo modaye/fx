@@ -21,6 +21,9 @@ from sqlmodel import Session
 from fx.persistence.session import catalog_engine, init_catalog_db
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.core.storage.blob_store import StoragePort
+from fx.features.map.sidecar_hooks import register_map_sidecar_hooks
+
+register_map_sidecar_hooks()
 
 
 @pytest.fixture
