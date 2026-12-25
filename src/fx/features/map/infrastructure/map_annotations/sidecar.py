@@ -27,13 +27,11 @@ if TYPE_CHECKING:
 __all__ = [
     "SIDECAR_EXTRA_KEY",
     "SIDECAR_OWNER_KEY",
-    "clone_sidecar_for",
-    "delete_sidecar_for",
+    "find_sidecar_for",
     "is_annotation_sidecar",
     "load_annotations_for_map",
     "read_sidecar_annotations",
     "relink_cloned_sidecars",
-    "relocate_sidecar_for",
     "sidecar_file_name",
     "visible_nodes",
     "write_sidecar_annotations",
@@ -84,7 +82,7 @@ def load_annotations_for_map(
 
 def read_sidecar_annotations(vfs: VirtualFsService, ovobj: NodeDTO) -> AnnotationDocument:
     """读 ``.ovobj`` 的旁路标注。还没有旁路时返回空文档。"""
-    sidecar = _find_sidecar(vfs, ovobj)
+    sidecar = find_sidecar_for(vfs, ovobj)
     if sidecar is None:
         return AnnotationDocument()
     return read_annotations_from_kml(vfs.read_file_bytes(sidecar.id))
@@ -99,7 +97,7 @@ def write_sidecar_annotations(
     if ovobj.parent_id is None:
         raise VirtualFsError("地图文件没有所在文件夹，不能保存标注。")
     payload = merge_annotations_into_kml(empty_annotation_kml(), annotations)
-    sidecar = _find_sidecar(vfs, ovobj)
+    sidecar = find_sidecar_for(vfs, ovobj)
     if sidecar is None:
         sidecar = vfs.create_file(
             ovobj.parent_id,
@@ -119,44 +117,6 @@ def write_sidecar_annotations(
     )
     vfs.merge_node_extra(ovobj.id, {_OWNER_SIDECAR_KEY: sidecar.id})
     return sidecar
-
-
-def delete_sidecar_for(vfs: VirtualFsService, node_id: str) -> None:
-    """删除地图文件时一并去掉旁路。节点已经不在时什么都不做。"""
-    node = vfs.get(node_id)
-    if node is None or is_annotation_sidecar(node):
-        return
-    sidecar = _find_sidecar(vfs, node)
-    if sidecar is None:
-        return
-    try:
-        vfs.delete_subtree(sidecar.id)
-    except VirtualFsError:
-        return
-
-
-def clone_sidecar_for(vfs: VirtualFsService, source_id: str, cloned_id: str) -> None:
-    """复制 ``.ovobj`` 时把旁路一并复制，并改挂到新文件上。"""
-    source = vfs.get(source_id)
-    cloned = vfs.get(cloned_id)
-    if source is None or cloned is None or cloned.parent_id is None:
-        return
-    if Path(source.name).suffix.lower() != ".ovobj":
-        return
-    sidecar = _find_sidecar(vfs, source)
-    if sidecar is None:
-        extra = cloned.extra if isinstance(cloned.extra, dict) else {}
-        if extra.get(_OWNER_SIDECAR_KEY):
-            vfs.merge_node_extra(cloned.id, {_OWNER_SIDECAR_KEY: ""})
-        return
-    payload = vfs.read_file_bytes(sidecar.id)
-    copy = vfs.create_file(
-        cloned.parent_id,
-        _unique_sidecar_name(vfs, cloned.parent_id, sidecar_file_name(cloned.name)),
-        payload,
-        extra={SIDECAR_EXTRA_KEY: True, SIDECAR_OWNER_KEY: cloned.id},
-    )
-    vfs.merge_node_extra(cloned.id, {_OWNER_SIDECAR_KEY: copy.id})
 
 
 def relink_cloned_sidecars(vfs: VirtualFsService, folder_id: str) -> None:
@@ -187,34 +147,13 @@ def relink_cloned_sidecars(vfs: VirtualFsService, folder_id: str) -> None:
             relink_cloned_sidecars(vfs, child.id)
 
 
-def relocate_sidecar_for(vfs: VirtualFsService, node_id: str) -> None:
-    """地图文件改名或移动后，旁路跟着改名并换到同一目录。"""
-    node = vfs.get(node_id)
-    if node is None or is_annotation_sidecar(node) or node.parent_id is None:
-        return
-    sidecar = _find_sidecar(vfs, node)
-    if sidecar is None:
-        return
-    wanted = sidecar_file_name(node.name)
-    if sidecar.parent_id != node.parent_id:
-        if vfs.child_name_exists(node.parent_id, wanted, exclude_id=sidecar.id):
-            wanted = vfs.suggest_unique_file_name(node.parent_id, wanted)
-        if sidecar.name != wanted:
-            vfs.rename(sidecar.id, wanted)
-        vfs.move(sidecar.id, node.parent_id)
-        return
-    if sidecar.name != wanted and not vfs.child_name_exists(
-        node.parent_id, wanted, exclude_id=sidecar.id
-    ):
-        vfs.rename(sidecar.id, wanted)
-
-
 def visible_nodes(nodes: list[NodeDTO]) -> list[NodeDTO]:
     """去掉旁路标注文件。目录树、文件夹浏览和搜索共用。"""
     return [node for node in nodes if not is_annotation_sidecar(node)]
 
 
-def _find_sidecar(vfs: VirtualFsService, ovobj: NodeDTO) -> NodeDTO | None:
+def find_sidecar_for(vfs: VirtualFsService, ovobj: NodeDTO) -> NodeDTO | None:
+    """按 owner 指针或约定文件名查找 ``.ovobj`` 的隐藏旁路。"""
     extra = ovobj.extra if isinstance(ovobj.extra, dict) else {}
     sidecar_id = extra.get(_OWNER_SIDECAR_KEY)
     if isinstance(sidecar_id, str) and sidecar_id:
