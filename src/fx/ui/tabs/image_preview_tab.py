@@ -39,6 +39,7 @@ from fx.ui.signals import AppSignals
 from fx.ui.tabs.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.widgets.image_preview_view import ImagePreviewView, image_from_rgba
+from fx.ui.background_tasks import attach_task_worker
 from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.image_preview_worker import ImageConvertWorker, ImageDecodeWorker
 
@@ -143,6 +144,7 @@ class ImagePreviewTab(QWidget):
         )
         worker.failed.connect(lambda message, s=seq: self._on_convert_failed(message, s))
         worker.finished.connect(lambda w=worker: self._on_convert_worker_finished(w))
+        attach_task_worker(self, worker, name="转换图片", workspace_bound=True)
         worker.start()
 
     def _setup_ui(self) -> None:
@@ -245,6 +247,7 @@ class ImagePreviewTab(QWidget):
         worker.finished_ok.connect(lambda frame, s=seq: self._on_decoded(frame, s))
         worker.failed.connect(lambda message, s=seq: self._on_decode_failed(message, s))
         worker.finished.connect(lambda w=worker: self._on_decode_worker_finished(w))
+        attach_task_worker(self, worker, name="解码图片", workspace_bound=True)
         worker.start()
 
     def _on_decoded(self, frame: object, seq: int) -> None:
@@ -295,6 +298,11 @@ class ImagePreviewTab(QWidget):
 
     def _on_converted(self, payload: object, seq: int, parent_id: str, desired: str) -> None:
         if seq != self._convert_seq or self._disposed:
+            return
+        worker = self._convert_worker
+        if worker is not None and worker.is_cancel_requested():
+            self._save_button.setEnabled(self.is_ready)
+            self._refresh_status()
             return
         if not isinstance(payload, (bytes, bytearray)) or not payload:
             self._on_convert_failed("转换后没有得到任何字节。", seq)

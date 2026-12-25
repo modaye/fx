@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Protocol
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
 
+from fx.ui.background_tasks import attach_task_worker
+from fx.ui.task_worker import request_worker_cancel
 from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.spreadsheet_preview_load_worker import SpreadsheetPreviewLoadWorker
 
@@ -139,6 +141,12 @@ class SpreadsheetPreviewLoader:
             lambda err, s=seq, ext=external_generation: self._on_failed(err, s, ext)
         )
         worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+        attach_task_worker(
+            sink.anchor(),
+            worker,
+            name="加载表格预览",
+            workspace_bound=True,
+        )
         worker.start()
 
     def _on_preview_ready(
@@ -199,7 +207,7 @@ class SpreadsheetPreviewLoader:
         if running is None:
             return
         if running.isRunning():
-            running.requestInterruption()
+            request_worker_cancel(running)
             self._retired.append(running)
             running.finished.connect(lambda w=running: self._forget_retired(w))
         else:

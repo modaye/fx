@@ -11,11 +11,12 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from fx.features.map.application.api import OvitalMapError, read_ovital_bytes
 from fx.core.vfs.service import VirtualFsService
+from fx.ui.task_worker import TaskBoundMixin
 
 __all__ = ["OvitalMapLoadWorker"]
 
 
-class OvitalMapLoadWorker(QThread):
+class OvitalMapLoadWorker(QThread, TaskBoundMixin):
     """在后台读出节点字节并解析成地图文档。"""
 
     finished_ok = Signal(object, object)
@@ -52,21 +53,27 @@ class OvitalMapLoadWorker(QThread):
                 data = self._vfs.read_file_bytes(self._node_id)
             else:
                 raise RuntimeError("没有可解析的地图字节")
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             document = read_ovital_bytes(
                 data,
                 filename=self._filename,
-                should_stop=self.isInterruptionRequested,
+                should_stop=self.is_cancel_requested,
             )
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
+            self.note_success(document)
             self.finished_ok.emit(document, data)
         except Exception as exc:  # noqa: BLE001
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             logger.exception("奥维地图加载失败: node_id={} file={!r}", self._node_id, self._filename)
-            self.failed.emit(_describe_failure(exc))
+            message = _describe_failure(exc)
+            self.note_failure(message)
+            self.failed.emit(message)
 
 
 def _describe_failure(exc: BaseException) -> str:

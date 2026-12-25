@@ -16,7 +16,7 @@ from fx.domain.dtos import NodeDTO
 from fx.domain.windows_filename import sanitize_windows_filename
 from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
-from fx.ui.background_tasks import LAYER_PDF_SLOT, exclusive_slot
+from fx.ui.background_tasks import LAYER_PDF_SLOT, attach_task_worker, exclusive_slot
 from fx.ui.host_shell import HostShell
 from fx.ui.icons import Icons
 from fx.ui.system_open import unique_disk_path, write_temp_copy
@@ -64,6 +64,7 @@ def _blocking_docx_to_pdf(host: HostShell, docx: Path, pdf: Path) -> None:
 
     worker.finished_ok.connect(_ok)
     worker.failed.connect(_fail)
+    attach_task_worker(host, worker, name="转换为 PDF", workspace_bound=True)
     worker.start()
     loop.exec()
     worker.wait(120_000)
@@ -85,6 +86,7 @@ def _blocking_docx_to_double_pdf(host: HostShell, docx: Path, pdf: Path, dpi: in
 
     worker.finished_ok.connect(_ok)
     worker.failed.connect(_fail)
+    attach_task_worker(host, worker, name="转换为双层 PDF", workspace_bound=True)
     worker.start()
     loop.exec()
     worker.wait(600_000)

@@ -56,6 +56,7 @@ from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.features.crossing_net.presentation.factory import create_crossing_net_panel
+from fx.ui.background_tasks import attach_task_worker
 from fx.ui.worker_lifecycle import release_qthread
 from fx.features.cad.presentation.document_load_worker import CadDocumentLoadWorker
 
@@ -330,6 +331,7 @@ class DwgPreviewTab(QWidget):
         worker.finished_ok.connect(lambda doc, path, s=seq, w=worker: self._on_loaded(doc, path, s, w.source_digest))
         worker.failed.connect(lambda msg, s=seq: self._on_failed(msg, s))
         worker.finished.connect(self._on_worker_finished)
+        attach_task_worker(self, worker, name="加载 CAD 图纸", workspace_bound=True)
         worker.start()
 
     def _on_loaded(self, document: Any, local_path: str, seq: int, digest: str = "") -> None:

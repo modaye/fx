@@ -18,6 +18,7 @@ from fx.core.vfs.service import VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.host_shell import HostShell
 from fx.ui.user_preferences import read_goal_seek_presets
+from fx.ui.task_worker import request_worker_cancel
 from fx.ui.workers.excel_goal_seek_worker import ExcelGoalSeekWorker
 
 __all__ = ["SpreadsheetGoalSeekController", "goal_seek_button_label"]
@@ -219,8 +220,12 @@ class SpreadsheetGoalSeekController:
             QMessageBox.warning(anchor, "变量求解失败", message)
 
         def on_finished_ok(new_bytes: bytes, ok: int, fail: int) -> None:
+            cancelled = worker.is_cancel_requested()
             self._worker = None
-            if not self._alive:
+            if cancelled or not self._alive:
+                if cancelled and self._alive:
+                    self._set_buttons_enabled(True)
+                    status_bar.fail_task(task_id, "已取消")
                 return
             try:
                 with origin(Origin.GOAL_SEEK):
@@ -263,17 +268,18 @@ class SpreadsheetGoalSeekController:
         worker.finished_ok.connect(on_finished_ok)
         worker.finished.connect(self._forget_worker)
         self._task_id = task_id
-        worker.start()
         board = getattr(sheet.feature_host(), "background_tasks", None)
         if board is not None:
-            board.register(task_id, lambda _task_id, current=worker: current.requestInterruption())
+            board.register(task_id, lambda _task_id, current=worker: request_worker_cancel(current))
             board.track(
                 task_id,
                 name=title,
                 cancellable=True,
                 workspace_bound=True,
                 running=self.is_running,
+                worker=worker,
             )
+        worker.start()
 
     def shutdown(self) -> None:
         """关闭表格页时停掉尚未结束的求解。"""
@@ -288,7 +294,7 @@ class SpreadsheetGoalSeekController:
             except (RuntimeError, TypeError):
                 pass
         if worker.isRunning():
-            worker.requestInterruption()
+            request_worker_cancel(worker)
             if not worker.wait(5000):
                 worker.setParent(None)
                 worker.finished.connect(worker.deleteLater)

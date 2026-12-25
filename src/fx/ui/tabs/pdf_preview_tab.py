@@ -15,6 +15,7 @@ from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.widgets.pdf_viewer_panel import PdfViewerPanel
+from fx.ui.background_tasks import attach_task_worker
 from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.pdf_preview_prepare_worker import PdfPreviewPrepareWorker
 
@@ -108,6 +109,7 @@ class PdfPreviewTab(QWidget):
         w.finished_ok.connect(lambda path, s=seq: self._on_pdf_temp_ready(path, s))
         w.failed.connect(lambda msg, s=seq: self._on_pdf_prepare_failed(msg, s))
         w.finished.connect(lambda worker=w: self._on_pdf_prepare_worker_finished(worker))
+        attach_task_worker(self, w, name="准备 PDF 预览", workspace_bound=True)
         w.start()
 
     def _on_pdf_temp_ready(self, path_str: str, seq: int) -> None:

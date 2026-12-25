@@ -7,9 +7,10 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal
 
 from fx.features.document_ops.application.api import convert_office_to_pdf, is_excel_pdf_source
+from fx.ui.task_worker import TaskBoundMixin
 
 
-class Docx2PdfWorker(QThread):
+class Docx2PdfWorker(QThread, TaskBoundMixin):
     """
     将单个 Word（``.docx``/``.docm``）或 Excel（``.xlsx``/``.xls``/``.xlsm``）转为 ``.pdf``。
 
@@ -44,7 +45,8 @@ class Docx2PdfWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             label = "Excel → PDF" if is_excel_pdf_source(self._source) else "Word → PDF"
             self._emit_status(f"正在转换 {label}…")
@@ -58,11 +60,14 @@ class Docx2PdfWorker(QThread):
                 self._pdf,
                 progress=on_msg,
             )
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             self._emit_status("转换完成，正在写入…")
+            self.note_success(str(self._pdf.resolve()))
             self.finished_ok.emit(str(self._pdf.resolve()))
         except Exception as e:  # noqa: BLE001
+            self.note_failure(str(e))
             self.failed.emit(str(e))
 
 

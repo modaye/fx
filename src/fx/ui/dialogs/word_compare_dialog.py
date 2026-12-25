@@ -32,6 +32,8 @@ from fx.ui.host_shell import HostShell
 from fx.ui.system_open import open_local_default, write_temp_copy
 from fx.ui.user_preferences import read_file_conflict_strategy
 from fx.ui.widgets.word_preview_view import WordPreviewView
+from fx.ui.background_tasks import attach_task_worker
+from fx.ui.task_worker import request_worker_cancel
 from fx.ui.workers.word_compare_worker import WordCompareJobResult, WordCompareWorker
 
 
@@ -164,6 +166,7 @@ class WordCompareDialog(QDialog):
         worker.progress.connect(self._on_progress)
         worker.finished_ok.connect(self._on_finished)
         worker.failed.connect(self._on_failed)
+        attach_task_worker(self, worker, name="比较 Word 文档", workspace_bound=True)
         worker.start()
 
     def _on_progress(self, text: str) -> None:
@@ -286,7 +289,7 @@ class WordCompareDialog(QDialog):
         if worker is None:
             return
         if worker.isRunning():
-            worker.requestInterruption()
+            request_worker_cancel(worker)
             if not worker.wait(3000):
                 worker.setParent(None)
                 worker.finished.connect(worker.deleteLater)

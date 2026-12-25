@@ -8,8 +8,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from fx.ui.task_worker import TaskBoundMixin
 
-class PdfPreviewPrepareWorker(QThread):
+
+class PdfPreviewPrepareWorker(QThread, TaskBoundMixin):
     """
     将内存中的 PDF 字节写入临时路径。
 
@@ -34,14 +36,23 @@ class PdfPreviewPrepareWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
             suffix = Path(self._filename_hint).suffix.lower() or ".pdf"
             fd, tmp = tempfile.mkstemp(prefix=self._prefix, suffix=suffix)
             try:
                 os.write(fd, self._data)
             finally:
                 os.close(fd)
-            self.finished_ok.emit(str(Path(tmp).resolve()))
+            path = str(Path(tmp).resolve())
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            self.note_success(path)
+            self.finished_ok.emit(path)
         except Exception as e:  # noqa: BLE001
+            self.note_failure(str(e))
             self.failed.emit(str(e))
 
 

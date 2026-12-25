@@ -342,7 +342,7 @@ class SpreadsheetBatchGenerationController:
         """向生成线程发出协作取消。关窗和切库只请求，不等待整批结束。"""
         worker = self._batch_worker
         if worker is not None and worker.isRunning():
-            worker.requestInterruption()
+            worker.request_task_cancel()
 
     def cancel(self, task_id: str) -> None:
         """状态栏取消。校验可以协作停下；生成要等当前行渲染完，不能强杀。"""
@@ -353,7 +353,7 @@ class SpreadsheetBatchGenerationController:
             return
         worker = self._batch_worker
         assert worker is not None
-        worker.requestInterruption()
+        worker.request_task_cancel()
         status_bar = self._sheet.task_status_bar()
         status_bar.update_task(task_id, status_text="正在取消（等待当前行结束）…")
         if self._wait_batch_exit(worker, timeout_ms=600_000):
@@ -465,7 +465,6 @@ class SpreadsheetBatchGenerationController:
         data_label = f"{Path(sheet.file_name).name} · {sheet.generation_sheet_label()}"
         signals.generation_task_started.emit(task_id, title, data_label, len(rows))
         signals.generation_started.emit(0)
-        worker.start()
         board = getattr(sheet.feature_host(), "background_tasks", None)
         if board is not None:
             board.register(task_id, lambda _task_id: self._request_batch_cancel())
@@ -475,7 +474,9 @@ class SpreadsheetBatchGenerationController:
                 cancellable=True,
                 workspace_bound=True,
                 running=self.is_batch_running,
+                worker=worker,
             )
+        worker.start()
 
     def _on_done(self, task_id: str, result: BatchDocxBatchResult) -> None:
         if task_id != self._batch_task_id:
@@ -605,6 +606,17 @@ class SpreadsheetBatchGenerationController:
         record = center.get_record(task_id)
         if record is not None:
             record.task_kind = "template_marker_validate"
+        board = getattr(self._sheet.feature_host(), "background_tasks", None)
+        if board is not None:
+            board.register(task_id, lambda _task_id: self._cancel_validate(task_id))
+            board.track(
+                task_id,
+                name=title,
+                cancellable=True,
+                workspace_bound=True,
+                running=lambda: self._validate_worker is not None and self._validate_worker.isRunning(),
+                worker=worker,
+            )
         worker.start()
 
     def _on_validate_done(self, task_id: str, result: object) -> None:
@@ -636,7 +648,7 @@ class SpreadsheetBatchGenerationController:
         """关闭表格页时等生成和校验线程结束。生成线程不强制杀死。"""
         batch = self._batch_worker
         if batch is not None and batch.isRunning():
-            batch.requestInterruption()
+            batch.request_task_cancel()
             self._wait_batch_exit(batch, timeout_ms=120_000)
         if batch is not None and batch.isRunning():
             self._disconnect_batch(batch)
@@ -648,7 +660,7 @@ class SpreadsheetBatchGenerationController:
             self._clear_batch()
         validate = self._validate_worker
         if validate is not None and validate.isRunning():
-            validate.requestInterruption()
+            validate.request_task_cancel()
             elapsed = 0
             step = 50
             while validate.isRunning() and elapsed < 60_000:
@@ -677,6 +689,10 @@ class SpreadsheetBatchGenerationController:
         self._batch_task_id = None
 
     def _clear_validate(self) -> None:
+        task_id = self._validate_task_id
+        board = getattr(self._sheet.feature_host(), "background_tasks", None)
+        if board is not None and task_id is not None:
+            board.unregister(task_id)
         self._validate_worker = None
         self._validate_task_id = None
 
@@ -684,7 +700,7 @@ class SpreadsheetBatchGenerationController:
         worker = self._validate_worker
         if worker is None or not worker.isRunning():
             return
-        worker.requestInterruption()
+        worker.request_task_cancel()
         status_bar = self._sheet.task_status_bar()
         status_bar.update_task(task_id, status_text="正在取消…")
         elapsed = 0

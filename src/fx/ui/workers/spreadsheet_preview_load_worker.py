@@ -10,9 +10,10 @@ from PySide6.QtCore import QThread, Signal
 from fx.services.excel.preview_cache import cached_sheet, remember_sheet
 from fx.services.excel.reader import EXCEL_PREVIEW_DATA_ROWS
 from fx.services.excel.service import SpreadsheetService
+from fx.ui.task_worker import TaskBoundMixin
 
 
-class SpreadsheetPreviewLoadWorker(QThread):
+class SpreadsheetPreviewLoadWorker(QThread, TaskBoundMixin):
     """
     执行 ``SpreadsheetService.load_sheet_from_bytes``（保留 Excel 隐藏列，供预览与批量 Word 生成使用）。
 
@@ -48,11 +49,14 @@ class SpreadsheetPreviewLoadWorker(QThread):
         ss = SpreadsheetService()
         try:
             df = self._load_sheet(ss)
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             self.source_sha256 = hashlib.sha256(self._raw).hexdigest()
+            self.note_success(df)
             self.finished_ok.emit(df)
         except Exception as e:  # noqa: BLE001
+            self.note_failure(str(e))
             self.failed.emit(str(e))
 
     def _is_workbook(self) -> bool:
@@ -81,13 +85,13 @@ class SpreadsheetPreviewLoadWorker(QThread):
             max_data_rows=EXCEL_PREVIEW_DATA_ROWS,
             **kwargs,
         )
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
             return preview
         if len(preview) < EXCEL_PREVIEW_DATA_ROWS:
             remember_sheet(digest, self._sheet_name or "", preview)
             return preview
         self.preview_ready.emit(preview)
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
             return preview
         frame = service.load_sheet_from_bytes(self._raw, **kwargs)
         remember_sheet(digest, self._sheet_name or "", frame)

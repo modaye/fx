@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from fx.domain.windows_filename import windows_filename_problem
 from fx.ui.user_preferences import read_layer_double_pdf_dpi
 from fx.ui.widgets.local_file_list_panel import LocalFileListPanel
+from fx.ui.background_tasks import attach_task_worker
 from fx.ui.workers.local_document_ops_worker import LocalDocumentOpKind, LocalDocumentOpsWorker
 
 
@@ -324,6 +325,12 @@ class LocalDocumentOpsDialog(QDialog):
         worker.finished_ok.connect(self._on_finished_ok)
         worker.failed.connect(self._on_failed)
         worker.finished.connect(self._on_worker_finished)
+        attach_task_worker(
+            self,
+            worker,
+            name=self._spec.title,
+            workspace_bound=False,
+        )
         worker.start()
 
     def _on_progress(self, current: int, total: int, text: str) -> None:

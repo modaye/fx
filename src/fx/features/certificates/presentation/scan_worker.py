@@ -14,6 +14,7 @@ from PySide6.QtCore import QThread, Signal
 
 from fx.features.certificates.application.scan import CertScanOptions, run_cert_scan
 from fx.core.workspace.catalog import open_workspace_vfs
+from fx.ui.task_worker import TaskBoundMixin
 from fx_certscan.rules import RuleSet
 
 __all__ = ["CertScanWorker", "default_ocr_engine"]
@@ -30,7 +31,7 @@ def default_ocr_engine(image_bytes: bytes) -> list[dict]:
     return ocr_image(image_bytes)
 
 
-class CertScanWorker(QThread):
+class CertScanWorker(QThread, TaskBoundMixin):
     """
     在后台扫描指定子树内的图片并判断有效期。
 
@@ -68,24 +69,30 @@ class CertScanWorker(QThread):
 
     def run(self) -> None:
         try:
-            with open_workspace_vfs(self._workspace_root, **self._vfs_open) as vfs:
+            with open_workspace_vfs(self._workspace_root, **self.guarded_vfs_open(self._vfs_open)) as vfs:
                 result = run_cert_scan(
                     vfs,
                     self._folder_id,
                     self._rule_set,
                     ocr=self._ocr,
                     progress=self._emit_progress,
-                    should_stop=self.isInterruptionRequested,
+                    should_stop=self.is_cancel_requested,
                     options=self._options,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.exception("证件有效期扫描失败: folder_id={}", self._folder_id)
-            self.failed.emit(f"扫描失败：{type(exc).__name__}: {exc}")
+            message = f"扫描失败：{type(exc).__name__}: {exc}"
+            self.note_failure(message)
+            self.failed.emit(message)
             return
+        if getattr(result, "cancelled", False) or self.is_cancel_requested():
+            self.note_cancelled()
+        else:
+            self.note_success(result)
         self.finished_with_result.emit(result)
 
     def _emit_progress(self, done: int, total: int, name: str) -> None:
         """只在未取消时上报，避免取消后再触发界面刷新。"""
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
             return
         self.progress.emit(done, total, name)

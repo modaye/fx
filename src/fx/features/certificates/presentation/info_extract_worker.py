@@ -15,6 +15,7 @@ from PySide6.QtCore import QThread, Signal
 
 from fx.features.certificates.application.info_extract import CertInfoExtractOptions, run_cert_info_extract
 from fx.core.workspace.catalog import open_workspace_vfs
+from fx.ui.task_worker import TaskBoundMixin
 from fx_certscan.cert_profile import ProfileSet
 from fx_certscan.fields import FieldSpec
 from fx_certscan.rules import RuleSet
@@ -29,7 +30,7 @@ def default_ocr_engine(image_bytes: bytes) -> list[dict]:
     return ocr_image(image_bytes)
 
 
-class CertInfoExtractWorker(QThread):
+class CertInfoExtractWorker(QThread, TaskBoundMixin):
     """在后台提取指定子树内证件的结构化信息。"""
 
     progress = Signal(int, int, str)
@@ -66,7 +67,7 @@ class CertInfoExtractWorker(QThread):
 
     def run(self) -> None:
         try:
-            with open_workspace_vfs(self._workspace_root, **self._vfs_open) as vfs:
+            with open_workspace_vfs(self._workspace_root, **self.guarded_vfs_open(self._vfs_open)) as vfs:
                 result = run_cert_info_extract(
                     vfs,
                     self._folder_id,
@@ -75,17 +76,23 @@ class CertInfoExtractWorker(QThread):
                     rule_set=self._rule_set,
                     field_registry=self._field_registry,
                     progress=self._emit_progress,
-                    should_stop=self.isInterruptionRequested,
+                    should_stop=self.is_cancel_requested,
                     options=self._options,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.exception("证件信息提取失败: folder_id={}", self._folder_id)
-            self.failed.emit(f"提取失败：{type(exc).__name__}: {exc}")
+            message = f"提取失败：{type(exc).__name__}: {exc}"
+            self.note_failure(message)
+            self.failed.emit(message)
             return
+        if getattr(result, "cancelled", False) or self.is_cancel_requested():
+            self.note_cancelled()
+        else:
+            self.note_success(result)
         self.finished_with_result.emit(result)
 
     def _emit_progress(self, done: int, total: int, name: str) -> None:
         """取消后不再上报，避免界面继续刷新。"""
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
             return
         self.progress.emit(done, total, name)

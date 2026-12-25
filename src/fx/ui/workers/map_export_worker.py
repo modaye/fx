@@ -27,6 +27,7 @@ from fx.features.map.application.api import (
     render_map_image,
 )
 from fx.core.vfs.service import VirtualFsService
+from fx.ui.task_worker import TaskBoundMixin
 
 __all__ = [
     "MapExportWorker",
@@ -52,7 +53,7 @@ def default_export_output_name(source_filename: str, image_format: ImageFormat =
     return f"{stem}-环境图{_SUFFIX_BY_FORMAT[image_format]}"
 
 
-class MapExportWorker(QThread):
+class MapExportWorker(QThread, TaskBoundMixin):
     """在后台完成「取周边要素 → 取底图 → 画图 → 编码」。"""
 
     finished_ok = Signal(object, object)
@@ -113,19 +114,24 @@ class MapExportWorker(QThread):
         try:
             self._run_export()
         except Exception as exc:  # noqa: BLE001
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             logger.exception("导出地图渲染图失败: node_id={} file={!r}", self._node_id, self._filename)
-            self.failed.emit(_describe_failure(exc))
+            message = _describe_failure(exc)
+            self.note_failure(message)
+            self.failed.emit(message)
 
     def _run_export(self) -> None:
         """实际流程。抽出独立方法，让 ``run`` 只管异常兜底。"""
         self.progress.emit("正在读取地图…")
         data = self._data if self._data is not None else self._vfs.read_file_bytes(self._node_id)
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
+            self.note_cancelled()
             return
-        document = read_ovital_bytes(data, filename=self._filename, should_stop=self.isInterruptionRequested)
-        if self.isInterruptionRequested():
+        document = read_ovital_bytes(data, filename=self._filename, should_stop=self.is_cancel_requested)
+        if self.is_cancel_requested():
+            self.note_cancelled()
             return
         options = self._options
         if options.annotations is None and self._data is None:
@@ -151,12 +157,13 @@ class MapExportWorker(QThread):
             else:
                 context = fetch_context(
                     bounds,
-                    should_stop=self.isInterruptionRequested,
+                    should_stop=self.is_cancel_requested,
                     offline_data=self._offline_data,
                     allow_network=self._allow_network,
                     on_progress=self.progress.emit,
                 )
-                if self.isInterruptionRequested():
+                if self.is_cancel_requested():
+                    self.note_cancelled()
                     return
                 if context.is_empty:
                     # 空结果有三种原因，提示要区分开：
@@ -167,7 +174,8 @@ class MapExportWorker(QThread):
                     else:
                         self.progress.emit("没有取到周边要素，导出的图只包含项目自身内容。")
 
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
+            self.note_cancelled()
             return
         self.context_loaded.emit(context)
         kind = "成品图" if options.sheet_chrome else "预览图"
@@ -176,14 +184,16 @@ class MapExportWorker(QThread):
             document,
             context,
             options,
-            should_stop=self.isInterruptionRequested,
+            should_stop=self.is_cancel_requested,
             on_progress=self.progress.emit,
         )
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
+            self.note_cancelled()
             return
 
         self.progress.emit("正在编码图片…")
         payload = _encode(result, self._options.image_format, self._options.jpeg_quality)
+        self.note_success(payload)
         self.finished_ok.emit(result, payload)
 
 

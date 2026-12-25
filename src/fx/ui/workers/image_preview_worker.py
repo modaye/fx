@@ -10,9 +10,10 @@ from PySide6.QtCore import QObject, QThread, Signal
 from loguru import logger
 
 from fx.services.image_codec import ImageCodec, ImageCodecError, ImageFormat
+from fx.ui.task_worker import TaskBoundMixin
 
 
-class ImageDecodeWorker(QThread):
+class ImageDecodeWorker(QThread, TaskBoundMixin):
     """把图片字节解码成第一帧 RGBA。"""
 
     finished_ok = Signal(object)
@@ -27,15 +28,26 @@ class ImageDecodeWorker(QThread):
 
     def run(self) -> None:  # noqa: D102
         try:
-            self.finished_ok.emit(self._codec.render(self._data))
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            frame = self._codec.render(self._data)
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            self.note_success(frame)
+            self.finished_ok.emit(frame)
         except ImageCodecError as exc:
+            self.note_failure(str(exc))
             self.failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.exception("解码图片失败")
-            self.failed.emit(f"无法读取这张图片：{exc}")
+            message = f"无法读取这张图片：{exc}"
+            self.note_failure(message)
+            self.failed.emit(message)
 
 
-class ImageConvertWorker(QThread):
+class ImageConvertWorker(QThread, TaskBoundMixin):
     """把图片字节写成另一种格式。成功时发出字节，不写文件。"""
 
     finished_ok = Signal(object)
@@ -57,12 +69,23 @@ class ImageConvertWorker(QThread):
 
     def run(self) -> None:  # noqa: D102
         try:
-            self.finished_ok.emit(self._codec.convert(self._data, self._target))
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            payload = self._codec.convert(self._data, self._target)
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            self.note_success(payload)
+            self.finished_ok.emit(payload)
         except ImageCodecError as exc:
+            self.note_failure(str(exc))
             self.failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.exception("转换图片失败")
-            self.failed.emit(f"无法转换这张图片：{exc}")
+            message = f"无法转换这张图片：{exc}"
+            self.note_failure(message)
+            self.failed.emit(message)
 
 
 __all__ = ["ImageConvertWorker", "ImageDecodeWorker"]
