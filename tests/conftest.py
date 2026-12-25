@@ -77,6 +77,8 @@ def stable_crossing_prefs(monkeypatch: pytest.MonkeyPatch) -> None:
     prefs = CrossingNetPrefs()
     monkeypatch.setattr("fx.features.cad.presentation.dwg_preview_tab.read_crossing_net_prefs", lambda: prefs)
     monkeypatch.setattr("fx.features.crossing_net.presentation.prefs.read_crossing_net_prefs", lambda: prefs)
+    monkeypatch.setattr("fx.features.crossing_net.settings.read_crossing_net_prefs", lambda: prefs)
+    monkeypatch.setattr("fx.features.crossing_net.application.api.read_crossing_net_prefs", lambda: prefs)
 
 
 @pytest.fixture(autouse=True)

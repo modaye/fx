@@ -29,6 +29,10 @@ from fx.features.crossing_net.domain.crossing_net import (
     CrossingPointKind,
     XY,
 )
+from fx.features.crossing_net.settings import (
+    read_crossing_net_prefs,
+    read_scene_rules,
+)
 
 
 def _port() -> CrossingNetPort:
@@ -191,7 +195,9 @@ __all__ = [
     "has_feature",
     "inspect_crossing_scene",
     "load_crossing_points",
+    "read_crossing_net_prefs",
     "read_points_from_bytes",
+    "read_scene_rules",
     "rename_span",
     "resolve_crossing_scene",
     "save_crossing_point",

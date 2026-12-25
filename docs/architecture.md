@@ -40,7 +40,7 @@ FX 是面向工程资料整理的本地工作台。用户在一个虚拟目录�
 - 多用户、权限、服务端、对象存储后端
 - 跨平台一等支持。注册码、Office COM、CAD 与 Word 比对扩展都按 Windows 准备
 - 在线激活
-- 崩溃后的完整恢复流程。catalog 使用 SQLite WAL，但没有单独的恢复子系统
+- 跨机器、跨进程的完整灾难恢复。本机打开工作区时会恢复未完成的 blob 提交日志，并回收无人引用的 blob；这不是独立的备份恢复产品
 
 ---
 
@@ -134,30 +134,39 @@ fx 宿主
 ## 5. 宿主内部分层
 
 ```text
-fx.core               平台能力：工作区上下文、VFS、Blob、任务运行时、纯 Python 事件合同
+fx.core               平台能力：工作区会话、VFS、Blob 提交日志、任务运行时、纯 Python 事件合同、文档引擎、外部编辑
 fx.features           业务能力：跨越封网、地图、证件、批量生成、文档操作、CAD
-fx.presentation       Qt 投递 Adapter
-fx.ui                 PySide6 壳：窗口、树、页签、动作
-fx.services           仍被壳层复用的通用模块，以及工作区事件包的兼容出口
+                      每个 Feature 含 application / domain（如有）/ infrastructure / presentation
+fx.presentation       Qt Adapter、Host Port、设置读取
+fx.ui                 PySide6 壳：窗口、树、页签、动作、通用控件
 fx.persistence        SQLModel 表、引擎、仓储
 fx.domain             跨 Feature 的无 Qt 规则与 DTO
 fx.paths / settings / license_gate / constants
 ```
 
+`fx.services` 已拆除。旧工具箱按归属迁入 Core 或对应 Feature，调用方不再走这条公共出口。
+
 约定的依赖方向是：
 
 ```text
-ui / presentation → features → core → persistence / domain
-features.presentation 可以装配另一个 Feature 的公开面板
-Feature 不导入其他 Feature 的 domain 或 infrastructure
-Domain 不依赖 PySide6、SQLModel
+ui / presentation → Feature Application API → Domain + Ports
+                                              ↑
+                                       Infrastructure
+ui / presentation → core
 ```
 
-`tests/test_architecture_boundaries.py` 锁住这些方向。地图绘制可以使用 QtGui/QImage，但渲染器不再导入 UI Widget。
+- Application 只导出 Domain 类型、Use Case 和稳定 DTO，不导入 Infrastructure
+- Feature Presentation 经 Application API 进入用例，不直接依赖 Feature Infrastructure
+- Feature 之间只走对方 Application API，或对方公开的 `presentation.factory` 装配入口
+- Core 不依赖 Presentation、Feature、旧 services
+- Domain 不依赖 PySide6、SQLModel
+- Feature Presentation 经 `fx.presentation.ports.host` 使用宿主能力，不导入 `fx.ui` 宿主实现
 
-界面和 Presentation 通过各 Feature 的 Application API 进入用例。CAD 页通过 `create_crossing_net_panel` 装配封网面板。地图标注、文档和上下文模型在 `features/map/domain/`。VFS 用例层只通过 `NodeRepository` 读写节点。
+`tests/test_architecture_boundaries.py` 用 AST 导入图和真实运行时行为锁住这些方向。地图绘制可以使用 QtGui/QImage，但渲染器不再导入 UI Widget。出图渲染实现放在 `features/map/drawing/`。
 
-`HostShell` 用 Protocol 声明主窗口能力，避免页签用 `getattr` 试探。测试 `tests/test_host_shell_protocol.py` 校验 `MainWindow` 具备全部成员。`MainWindow` 不继承该协议。部分页签和动作仍保留 `getattr`。
+界面和 Presentation 通过各 Feature 的 Application API 进入用例。CAD 页通过 `create_crossing_net_panel` 装配封网面板；场景规则和封网偏好也从跨越封网 Application API 读取。地图标注、文档和上下文模型在 `features/map/domain/`。VFS 用例层只通过 `NodeRepository` 读写节点。装配放在 Feature 根的 `composition.py`：Application 只从 Port 容器取实现。
+
+`HostShell` 现位于 `src/fx/presentation/ports/host.py`，用 Protocol 声明主窗口能力。测试 `tests/test_host_shell_protocol.py` 校验 `MainWindow` 具备全部成员。`MainWindow` 不继承该协议。树控制器取工作区事件时仍保留一处 `getattr`。
 
 ---
 
@@ -207,15 +216,18 @@ oar-ocr-json         stdin/stdout JSON 行协议
 - 主菜单与工具栏由 `MainWindowChrome` 直接接线，不走右键动作注册表
 - 窗口几何和分割比例经 Qt Settings Adapter 写入本机配置
 
+`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。`TaskRuntime.start()` 在绑定工作区时向会话询问是否接受新任务。
+
 打开工作空间的顺序：
 
 1. 必要时关闭全部页签并放回导航页
-2. `WorkspaceSession.open` 打开新的 `WorkspaceCatalog`，关闭上一个
-3. 把主窗口持有的 `WorkspaceEvents` 挂到 catalog，并 `clear()` 丢掉旧代次
-4. 树绑定新的 `VirtualFsService`
-5. 任务中心改绑该工作空间的 `task_record`
+2. 若当前会话已打开，先 `begin_quiesce()`，再 `close()` 走到 `CLOSED`
+3. `WorkspaceSession.open` 打开新的 `WorkspaceCatalog`，打开路径会恢复 blob 提交日志
+4. 把主窗口持有的 `QtWorkspaceEventAdapter` 挂到 catalog，并 `clear()` 丢掉旧代次
+5. 树绑定新的 `VirtualFsService`
+6. 任务中心改绑该工作空间的 `task_record`
 
-切换和删除工作空间前，主窗口查询 `ShutdownCoordinator` 里仍绑定当前工作区的任务。批量生成、变量求解、地图出图、导入、证件任务和备份都走同一道检查。仍有任务时拒绝切换，并提示任务名。确认没有旧任务后，先 `DocumentAreaController.reset()`，再关闭旧 Catalog。
+切换和删除工作空间前，主窗口查询 `ShutdownCoordinator` 里仍绑定当前工作区的任务。批量生成、变量求解、地图出图、导入、证件任务和备份都走同一道检查。仍有任务时拒绝切换，并提示任务名。确认没有旧任务后，先进入静默并 `DocumentAreaController.reset()`，再关闭旧 Catalog。旧 generation 的任务即使还握着旧会话参数，也不能写入新工作区。
 
 ---
 
@@ -266,7 +278,9 @@ catalog 连接打开 WAL、`synchronous=NORMAL`、`foreign_keys=ON`，并允许�
 
 写入 blob 采用临时文件、`fsync`、再 `os.replace`。内容相同则复用已有文件。更新文件内容时不原地覆盖 blob，先写新键，再改节点上的 `storage_key`；引用计数为 0 才删除旧 blob。`StoragePort` 拒绝越出工作空间根的键。
 
-blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_journal.jsonl`。提交成功后才把日志标为 committed。回滚或提交失败时，引用计数为 0 的新键会被回收；已被其他节点共用的 Blob 保留。打开工作区时先恢复未完成日志，再扫描磁盘上没有任何 `storage_key` 引用的孤儿文件。扫描可以重复执行。
+blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_journal.jsonl`：完整一行并 `flush`。顺序是 blob 落盘 → `prepared` → SQLite commit → `committed`。提交成功后才把日志标为 committed。回滚或提交失败时，引用计数为 0 的新键会被回收；已被其他节点共用的 Blob 保留。
+
+打开工作区时先恢复未完成日志，再扫描磁盘上没有任何 `storage_key` 引用的孤儿文件。尾行截断会被忽略；中间损坏行记警告后跳过，不阻断打开。若仍是 `prepared` 但节点已引用该 blob，只补记恢复，不删文件。恢复可重复执行；完成后压缩日志，只保留仍 pending 的键。
 
 ### 7.3 回收站
 
@@ -295,13 +309,15 @@ blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_jour
 
 ## 8. VFS 用例与变更通知
 
-`VirtualFsService` 是目录树的用例入口：查询、新建、重命名、移动、排序、读写字节、导入、回收站、冲突命名。地图标注旁路通过 `SidecarHooks` 登记，Core 不导入地图基础设施。`WorkspaceCatalog.vfs()` 每次新建一个服务实例；会话、内容代次和事件总线挂在 catalog 上，这样不同页签看到同一代次。Catalog 打开时把 `PRAGMA user_version` 标成当前 schema 版本。
+`VirtualFsService` 是目录树的用例入口：查询、新建、重命名、移动、排序、读写字节、导入、回收站、冲突命名。地图标注旁路通过 `SidecarHooks` 登记，Core 不导入地图基础设施。钩子只给出计划：`plan_delete` / `plan_rename` / `plan_move` / `plan_clone`，不再自己调用会提交的 VFS API。`VirtualFsService` 在同一次单元工作里改主节点和旁路，一次提交后再发事件。提交失败时主节点和旁路一起回滚。处理旁路节点时不再二次规划旁路。
+
+`WorkspaceCatalog.vfs()` 每次新建一个服务实例；会话、内容代次和事件总线挂在 catalog 上，这样不同页签看到同一代次。Catalog 打开时把 `PRAGMA user_version` 标成当前 schema 版本。
 
 默认每次写入后提交。批量生成把多次写入包在 `unit_of_work` 里一次提交。事件只在提交成功后发布。
 
 ### 8.1 事件总线
 
-`WorkspaceEvents` 自称唯一发布点和唯一订阅入口。事件有三类：
+Core 依赖 `EventPublisherPort`。进程内实现是 `InProcessEventBus`。Qt 投递由 `QtWorkspaceEventAdapter` 承担。事件有三类：
 
 | 主题 | 事件 | 当前生产订阅 |
 |---|---|---|
@@ -373,7 +389,7 @@ blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_jour
 
 ## 10. 业务能力
 
-各能力都遵守同一条接入方式：服务层完成业务，界面用页签或右键进入，需要真实路径时先物化临时文件，重活放 `QThread`。
+各能力都遵守同一条接入方式：Feature Application 用例完成业务，界面用页签或右键进入，需要真实路径时先物化临时文件，重活放接到 `TaskRuntime` 的 `QThread`。
 
 ### 10.1 文档
 
@@ -410,7 +426,7 @@ Word 预览走 `QWebView` 与 `docx-preview`。转 PDF 走 `docx2pdf` 与 Excel 
 
 ### 10.5 CAD
 
-`fx.services.cad` 是唯一集中诊断并适配 `cadcore` / `cad_editor` 的地方。`cadcore` 只接受本地路径，因此加载线程把 VFS 字节写成临时文件并解析，画布在主线程装入。保存时把文档写回临时文件，再写回 VFS 节点。
+`features/cad/infrastructure/service.py` 集中诊断并适配 `cadcore` / `cad_editor`。加载图纸、缓存文档走 CAD Application API。画布创建留在 `features/cad/presentation/canvas.py`。`cadcore` 只接受本地路径，因此加载线程把 VFS 字节写成临时文件并解析，画布在主线程装入。保存时把文档写回临时文件，再写回 VFS 节点。
 
 缺少扩展时不注册预览页。SHX 字体数量不足时仍可看图，但会打警告。
 
@@ -420,11 +436,11 @@ Word 预览走 `QWebView` 与 `docx-preview`。转 PDF 走 `docx2pdf` 与 Excel 
 
 坐标系按数据源处理。WGS84 源与线路直接对齐；GCJ-02 源需要纠偏，否则线路会偏离影像。周边要素优先磁盘缓存，其次本地 OSM，再次在线 Overpass。
 
-地图出图服务目前直接使用界面层的绘制、主题和瓦片定义。这是分层上最明显的反向依赖。
+地图出图的绘制、主题和瓦片定义在 `features/map/drawing/`。界面细节由 Presentation 入口提供，出图不再反向依赖 `fx.ui` Widget。
 
 ### 10.7 跨越封网
 
-领域规则在 `domain/crossing_net.py`，不含 Qt。默认场景目录名为「跨越封网」，其下按档号分为「初始」和「结果」，点位来自工作表「跨越封网」。
+领域规则在 `features/crossing_net/domain/crossing_net.py`，不含 Qt。默认场景目录名为「跨越封网」，其下按档号分为「初始」和「结果」，点位来自工作表「跨越封网」。用例入口是 `features/crossing_net/application/api.py`。
 
 CAD 页在路径命中后挂出点位面板。用户可拾取点位、写回数据表、从初始图生成结果图，并导出「封网示意图.docx」。初始图的工作副本禁止覆盖保存。CAD 拾取写表时带来源 `CAD_PICK`，表格页忽略整本重读，避免把用户正在看的表整页刷新掉。
 
@@ -434,21 +450,13 @@ CAD 页在路径命中后挂出点位面板。用户可拾取点位、写回数�
 
 原则：主线程持有界面主会话；耗时解析、COM、OCR、网络出图进入 `QThread`；工作线程若要写库，自行打开短生命周期会话。
 
-取消并不统一：
+`TaskRuntime` 是统一的任务生命周期：`TaskHandle`、`TaskContext`、`CancellationToken`、`TaskResult`、`TaskState`。合法迁移之外的状态变化会失败。完成只生效一次。取消后的任务不能再通过写守卫提交。`BackgroundTaskBoard` 是 Qt Adapter：登记、取消、进度、结束都回写运行时，并按成功、失败、取消写入真实终态。Worker 以 token 为第一取消协议，`requestInterruption()` 只作为 Adapter 同步手段。
 
-| 任务 | 取消方式 |
-|---|---|
-| 本地导入 | 协作中断；关窗时限时等待，必要时终止线程 |
-| 批量生成 | 协作中断，注释要求不强杀 |
-| 工作空间备份 | 关窗只提示等待 |
-| 转 PDF、双层 PDF | 互斥槽位；`run` 在转换前后检查中断标志，默认停止路径不强杀线程 |
-| 证件扫描 | 扫描循环支持取消；界面控制器目前没有 `stop_for_shutdown` |
+关窗和切库只通过 `ShutdownCoordinator` 看 `TaskRuntime` 快照。本地导入在关窗时仍可协作等待，必要时终止；其余后台任务默认协作取消，不强杀正在写库或走 COM 的线程。转 PDF、双层 PDF 仍占用互斥槽位。证件扫描和信息提取控制器提供 `stop_for_shutdown`。
 
-关窗顺序是：确认取消导入，等待备份空闲，确认外部副本已关，确认后台任务，关闭页签，保存布局，关闭事件总线和工作空间，停止外部编辑监听。
+关窗顺序是：确认取消导入，等待备份空闲，确认外部副本已关，确认后台任务，关闭页签，保存布局，进入静默并关闭事件总线和工作空间，停止外部编辑监听。关窗路径会取消仍在跑的任务；停不下来则拒绝退出。
 
-证件扫描或信息提取进行中且用户选择退出时，关窗代码会调用 `CertScanController.stop_for_shutdown` 与 `CertInfoExtractController.stop_for_shutdown`。这两个方法在当前控制器上不存在。这是关窗路径上的实现缺口，评审时应视为生命周期设计未闭合，而不是已有的优雅停止。
-
-仍留在主线程的工作包括：多数 VFS 读写、树增量更新、Word 完整性检查中的逐文件处理、PDF 文档装入、CAD 画布装入。
+仍留在主线程的工作包括：多数 VFS 读写、树增量更新、Word 完整性检查中的逐文件处理、PDF 文档装入、CAD 画布装入。Office 转换过程本身仍可能要等 COM 返回。
 
 ---
 
@@ -505,10 +513,13 @@ OCR 可执行文件、其 DLL、`poppler-24.02.0` 复制到 exe 同级，不打�
 - 证件扫描与信息提取
 - CAD 加载与拾取、地图预览与出图、跨越封网
 - 授权概况、单实例、分享包
+- 架构门禁：分层导入图、工作区状态机、任务终态、损坏日志恢复、旁路同提交、旧代次拒写、关窗排空路径
 
 `tests/conftest.py` 隔离工作空间目录，并在结束后释放会话与引擎，避免 Windows 下 SQLite 文件被占用。
 
-测试证明的是模块行为和若干集成路径。它不替代对并发写同一 `catalog.db`、关窗生命周期和备份一致性的专项评审。
+`tests/test_architecture_boundaries.py` 覆盖 Application 不导入 Infrastructure、Core 不依赖 Presentation/Feature/旧 services、Feature 不导入其他 Feature 内部实现、Feature Presentation 不直接依赖 Feature Infrastructure，以及上述运行时不变量。真实数据迁移，以及在 Windows 主窗口上手工切库和关窗，仍应作为补充验证。
+
+测试证明的是模块行为和若干集成路径。它不替代对并发写同一 `catalog.db` 和备份一致性的专项评审。
 
 ---
 
@@ -565,8 +576,8 @@ OCR 可执行文件、其 DLL、`poppler-24.02.0` 复制到 exe 同级，不打�
 1. **工作线程与主界面的一致性。** 导入、批量生成和证件扫描已共享代次与事件总线。其他后台写入若漏传 `worker_open_kwargs`，已打开页签仍可能显示旧内容。
 2. **SQLite 多会话写入。** 主会话与工作线程会话同时打开同一 catalog。WAL 允许这种用法，应用层用工作区代次拒绝过期写入，但没有跨会话写锁。
 3. **blob 与数据库不是同一事务。** 提交日志和打开时的孤儿回收覆盖失败与重启。它不是跨系统原子事务。
-4. **关窗与切库。** 关窗和切库查询任务登记表。停止失败则拒绝退出或切换。Office 转换在调用前后检查中断，转换过程本身仍可能要等 COM 返回。
-5. **分层回潮。** `fx.services.workspace_events` 仍作为界面侧兼容出口，真正的 Qt 投递在 Presentation Adapter。主窗口通过 `WorkspaceCatalog.task_record_repository()` 取任务历史。
+4. **关窗与切库。** 关窗和切库查询 `TaskRuntime` 快照。停止失败则拒绝退出或切换。Office 转换在调用前后检查中断，转换过程本身仍可能要等 COM 返回。本地导入在关窗时仍允许必要时终止线程。
+5. **分层回潮。** `fx.services` 已删除。Feature Presentation 仍可使用 `fx.ui` 通用控件和图标；宿主窗口、任务板和偏好实现已收到 Port / Adapter。主窗口通过 `WorkspaceCatalog.task_record_repository()` 取任务历史。
 6. **回收站还原依赖原父节点仍可用。** 原目录已删除或也在回收站里时，项会回到工作区根下。
 7. **数据根绑定启动目录。** 从不同工作目录启动会得到另一套 `.fx`。这对便携使用方便，对「用户以为数据跟着程序走」则容易误解。
 8. **发行对原生 wheel 和本机 Office 的绑定。** CAD、Word 比对、注册码、COM 转换都不能按纯 Python 跨平台理解。`fx-word-diff` 的可重建源码当前不在工作区。
@@ -582,8 +593,8 @@ OCR 可执行文件、其 DLL、`poppler-24.02.0` 复制到 exe 同级，不打�
 
 1. 单用户桌面场景下，VFS「SQLite 元数据 + 内容寻址 blob」是否足够，还是应该把字节也纳入可校验的提交协议？
 2. 工作线程写库后，是否必须共享内容代次和事件总线，而不是由每个调用方补刷新？
-3. 服务层是否应禁止导入 Qt 和 `fx.ui`？地图出图、偏好读取、备份写回配置应落在哪一层？
-4. 关窗、切工作空间、取消后台任务，是否应有统一的任务生命周期，而不是各控制器各自实现？
+3. Application 与 Feature Presentation 现在禁止直接依赖 Infrastructure 和 Qt 宿主实现。地图出图、偏好读取、备份写回配置是否都落在约定层？
+4. 关窗、切工作空间、取消后台任务已经收到 `TaskRuntime` 与 `WorkspaceSession`。本地导入的强制终止是否仍可接受？
 5. 回收站、引用目录、隐藏目录都建立在 `extra` 与展示策略上。这种「一种节点、多种解释」是否还能继续扩展？
 6. 卫星包边界是否清楚：`layer`、`fx-certscan`、`fx-license` 是否仍保持无界面？
 7. 当前发行是否可在一台没有开发工具的 Windows 机器上，仅凭分享包或 PyInstaller 目录复现？
@@ -601,12 +612,12 @@ OCR 可执行文件、其 DLL、`poppler-24.02.0` 复制到 exe 同级，不打�
 | blob 规则 | `src/fx/domain/storage_spec.py`、`src/fx/core/storage/blob_store.py`、`commit_protocol.py` |
 | 目录树用例 | `src/fx/core/vfs/service.py`、`src/fx/core/vfs/` |
 | 工作空间打开 | `src/fx/core/workspace/session.py`、`catalog.py`、`registry.py`、`context.py` |
-| 任务运行时 | `src/fx/core/tasks/runtime.py`、`src/fx/ui/background_tasks.py` |
+| 任务运行时 | `src/fx/core/tasks/runtime.py`、`src/fx/presentation/adapters/qt_task_runtime.py` |
 | 变更总线 | `src/fx/core/events/`、`src/fx/presentation/adapters/qt_workspace_events.py` |
 | 架构门禁 | `tests/test_architecture_boundaries.py`、`docs/adr/` |
 | 页签分派 | `src/fx/ui/tabs/__init__.py`、`tab_registry.py` |
 | 右键动作 | `src/fx/ui/actions/registry.py` |
-| 主窗口契约 | `src/fx/ui/host_shell.py` |
+| 主窗口契约 | `src/fx/presentation/ports/host.py` |
 | CAD 接入 | `docs/cad-preview.md`、`src/fx/features/cad/infrastructure/service.py` |
 | 地图出图 | `docs/地图环境图导出.md`、`src/fx/features/map/infrastructure/map_export/` |
 | 跨越封网 | `src/fx/features/crossing_net/application/api.py` |
