@@ -50,7 +50,7 @@ from fx.core.events.workspace_types import (
 from fx.core.workspace.versions import ContentVersions
 from fx.core.storage.commit_protocol import BlobCommitJournal
 from fx.core.storage.blob_store import StoragePort
-from fx.core.vfs.sidecar_hooks import get_sidecar_hooks
+from fx.core.vfs.sidecar_hooks import SidecarClonePlan, SidecarFollow, get_sidecar_hooks
 
 
 class VirtualFsService:
@@ -93,6 +93,12 @@ class VirtualFsService:
         """单元工作内攒下的待发事件。提交成功后才投递。"""
         self._uow_blobs: list[str] = []
         """单元工作内新写入的 blob 键。回滚后按引用计数回收。"""
+        self._uow_blob_releases: list[str] = []
+        """单元工作内删掉的节点所引用的 blob。提交成功后才按引用计数回收。"""
+        self._uow_forget_ids: list[str] = []
+        """单元工作内删除的节点 id。提交成功后才丢掉内容代次。"""
+        self._applying_sidecar = False
+        """正在落实旁路计划。此时不再二次规划，避免钩子重入。"""
 
     # -- 变更发布 --
     #
@@ -160,6 +166,8 @@ class VirtualFsService:
         pending_events.clear()
         self._uow_blobs.clear()
         self._uow_journal_keys.clear()
+        self._uow_blob_releases.clear()
+        self._uow_forget_ids.clear()
         try:
             yield
         except BaseException:
@@ -167,6 +175,8 @@ class VirtualFsService:
             self._uow_depth = 0
             self._uow_events = []
             self._uow_journal_keys = []
+            self._uow_blob_releases = []
+            self._uow_forget_ids = []
             self._reclaim_uow_blobs()
             raise
         self._uow_depth = 0
@@ -177,10 +187,13 @@ class VirtualFsService:
             self._session.rollback()
             self._uow_events = []
             self._uow_journal_keys = []
+            self._uow_blob_releases = []
+            self._uow_forget_ids = []
             self._reclaim_uow_blobs()
             raise
         self._commit_uow_journal()
         self._uow_blobs.clear()
+        self._flush_uow_deletes()
         events = list(pending_events)
         self._uow_events = []
         for event in events:
@@ -214,6 +227,81 @@ class VirtualFsService:
             return
         if self._events is not None:
             self._events.publish(event)
+
+    def _run_coordinated(self, action: Callable[[], Any]) -> Any:
+        """主节点与旁路的变更放进同一次提交。已在单元工作内时并入外层。"""
+        if self._uow_depth:
+            return action()
+        with self.unit_of_work():
+            return action()
+
+    def _should_plan_sidecar(self, node_id: str) -> bool:
+        """处理旁路节点本身时不再规划旁路，避免钩子重入。"""
+        if self._applying_sidecar:
+            return False
+        node = self._repo.get(node_id)
+        return node is None or not get_sidecar_hooks().is_hidden_sidecar(node)
+
+    def _apply_sidecar_follows(self, follows: tuple[SidecarFollow, ...]) -> None:
+        """按计划改旁路名称和父目录。调用期间关闭二次规划。"""
+        if not follows:
+            return
+        previous = self._applying_sidecar
+        self._applying_sidecar = True
+        try:
+            for item in follows:
+                current = self._repo.get(item.node_id)
+                if current is None:
+                    continue
+                if item.name and item.name != current.name:
+                    self.rename(item.node_id, item.name)
+                if item.parent_id:
+                    latest = self._repo.get(item.node_id)
+                    if latest is not None and latest.parent_id != item.parent_id:
+                        self.move(item.node_id, item.parent_id)
+        finally:
+            self._applying_sidecar = previous
+
+    def _apply_sidecar_clone(self, cloned_id: str, plan: SidecarClonePlan) -> None:
+        """按计划复制旁路，并把副本挂到新的主文件上。"""
+        previous = self._applying_sidecar
+        self._applying_sidecar = True
+        try:
+            cloned = self._repo.get(cloned_id)
+            if cloned is None or cloned.parent_id is None:
+                return
+            copy_id: str | None = None
+            if plan.source_sidecar_id and plan.sidecar_name:
+                source = self._repo.get(plan.source_sidecar_id)
+                if source is not None and source.is_file:
+                    payload = self.read_file_bytes(source.id)
+                    copy = self.create_file(
+                        cloned.parent_id,
+                        plan.sidecar_name,
+                        payload,
+                        extra=dict(plan.sidecar_extra),
+                    )
+                    copy_id = copy.id
+            patch = dict(plan.owner_extra_patch)
+            if copy_id is not None and plan.owner_link_key:
+                patch[plan.owner_link_key] = copy_id
+            if patch:
+                self.merge_node_extra(cloned_id, patch)
+        finally:
+            self._applying_sidecar = previous
+
+    def _flush_uow_deletes(self) -> None:
+        """提交成功后回收已删除节点的 blob 和内容代次。"""
+        keys = list(dict.fromkeys(self._uow_blob_releases))
+        forgotten = list(dict.fromkeys(self._uow_forget_ids))
+        self._uow_blob_releases = []
+        self._uow_forget_ids = []
+        for key in keys:
+            self._release_blob_if_unused(key)
+        if self._versions is None:
+            return
+        for node_id in forgotten:
+            self._versions.forget(node_id)
 
     # -- 查询 --
     def get(self, node_id: str) -> NodeDTO | None:
@@ -426,6 +514,9 @@ class VirtualFsService:
 
     # -- 重命名 --
     def rename(self, node_id: str, new_name: str) -> NodeDTO:
+        return self._run_coordinated(lambda: self._rename_with_sidecar(node_id, new_name))
+
+    def _rename_with_sidecar(self, node_id: str, new_name: str) -> NodeDTO:
         if node_id == ROOT_NODE_ID:
             raise VirtualFsError("禁止重命名根节点")
         if self.is_recycle_bin_root_folder(node_id):
@@ -439,7 +530,8 @@ class VirtualFsService:
         self._repo.rename(node_id, new_name)
         self._flush_if_needed()
         self._refresh_node(node_id)
-        get_sidecar_hooks().after_rename(self, node_id)
+        if self._should_plan_sidecar(node_id):
+            self._apply_sidecar_follows(get_sidecar_hooks().plan_rename(self, node_id))
         node = self._repo.get(node_id)
         self._publish_meta(node_id, ("name",))
         self._publish_structure((current.parent_id,), (node_id,), "renamed")
@@ -447,6 +539,9 @@ class VirtualFsService:
 
     # -- 删除子树（硬删除：删 DB 行与 blob） --
     def delete_subtree(self, node_id: str) -> None:
+        self._run_coordinated(lambda: self._delete_subtree_with_sidecar(node_id))
+
+    def _delete_subtree_with_sidecar(self, node_id: str) -> None:
         if node_id == ROOT_NODE_ID:
             raise VirtualFsError("禁止删除根节点")
         if self.is_recycle_bin_root_folder(node_id):
@@ -454,11 +549,15 @@ class VirtualFsService:
         nodes = {item.id: item for item in self._repo.list_all_nodes()}
         if node_id not in nodes:
             raise VirtualFsError("节点不存在")
-        get_sidecar_hooks().before_delete(self, node_id)
-        nodes = {item.id: item for item in self._repo.list_all_nodes()}
-        if node_id not in nodes:
-            return
         subset = set(self._repo.collect_descendant_ids(node_id))
+        hooks = get_sidecar_hooks()
+        if self._should_plan_sidecar(node_id):
+            for current_id in list(subset):
+                current = nodes.get(current_id)
+                if current is None or hooks.is_hidden_sidecar(current):
+                    continue
+                subset.update(hooks.plan_delete(self, current_id))
+            nodes = {item.id: item for item in self._repo.list_all_nodes()}
         blob_keys = [
             nodes[lid].storage_key
             for lid in subset
@@ -478,12 +577,17 @@ class VirtualFsService:
         except Exception:
             self._session.rollback()
             raise
-        for key in blob_keys:
-            if key:
-                self._release_blob_if_unused(key)
-        for deleted_id in subset:
-            if self._versions is not None:
-                self._versions.forget(deleted_id)
+        # blob 与代次必须等提交成功后再动，否则回滚后主节点还在、字节已经没了。
+        if self._uow_depth:
+            self._uow_blob_releases.extend(key for key in blob_keys if key)
+            self._uow_forget_ids.extend(subset)
+        else:
+            for key in blob_keys:
+                if key:
+                    self._release_blob_if_unused(key)
+            for deleted_id in subset:
+                if self._versions is not None:
+                    self._versions.forget(deleted_id)
         # 只把「被删子树之外」的父节点交给树，子树内部的父节点自己也已经没了。
         parent_ids = {
             nodes[i].parent_id
@@ -509,6 +613,9 @@ class VirtualFsService:
         return False
 
     def move(self, node_id: str, new_parent_id: str) -> NodeDTO:
+        return self._run_coordinated(lambda: self._move_with_sidecar(node_id, new_parent_id))
+
+    def _move_with_sidecar(self, node_id: str, new_parent_id: str) -> NodeDTO:
         if node_id == ROOT_NODE_ID:
             raise VirtualFsError("禁止移动根节点")
         if self.is_recycle_bin_root_folder(node_id):
@@ -530,7 +637,8 @@ class VirtualFsService:
         self._refresh_node(node_id)
         if old_parent_id == ROOT_NODE_ID or new_parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
-        get_sidecar_hooks().after_move(self, node_id)
+        if self._should_plan_sidecar(node_id):
+            self._apply_sidecar_follows(get_sidecar_hooks().plan_move(self, node_id))
         node = self._repo.get(node_id)
         self._publish_structure((old_parent_id, new_parent_id), (node_id,), "moved")
         return node  # type: ignore[return-value]
@@ -550,11 +658,11 @@ class VirtualFsService:
 
     def move_node_to_recycle_bin(self, node_id: str) -> NodeDTO:
         """软删除：把节点（连子树）移入根下回收站，必要时先改名为唯一名称。"""
-        return self._bin.move_to_trash(node_id)
+        return self._run_coordinated(lambda: self._bin.move_to_trash(node_id))
 
     def restore_node_from_recycle_bin(self, node_id: str) -> NodeDTO:
         """把回收站中的项移回原父节点；原位置不可用时还原到工作区根下。"""
-        return self._bin.restore_from_trash(node_id)
+        return self._run_coordinated(lambda: self._bin.restore_from_trash(node_id))
 
     def apply_order_indices(self, ordered_ids: list[str]) -> None:
         """按给定顺序把 ``order_index`` 重写为 ``0..n``；不校验集合，也不触发回收站置末。"""
@@ -738,7 +846,19 @@ class VirtualFsService:
         复制文件或文件夹子树到目标目录。
 
         ``new_name`` 为空时按 ``copy`` 命名规则生成副本名；文件内容与 ``extra`` 元数据一并复制。
+        主文件与旁路副本放进同一次单元工作。
         """
+        return self._run_coordinated(
+            lambda: self._clone_node_to_parent_with_sidecar(node_id, target_parent_id, new_name=new_name)
+        )
+
+    def _clone_node_to_parent_with_sidecar(
+        self,
+        node_id: str,
+        target_parent_id: str,
+        *,
+        new_name: str | None = None,
+    ) -> NodeDTO:
         node = self._repo.get(node_id)
         if node is None:
             raise VirtualFsError("节点不存在")
@@ -755,22 +875,20 @@ class VirtualFsService:
             data = self.read_file_bytes(node_id)
             extra = get_sidecar_hooks().prepare_clone_extra(dict(node.extra))
             cloned = self.create_file(target_parent_id, name, data, extra=extra)
-            get_sidecar_hooks().after_clone_file(self, node_id, cloned.id)
-            return cloned
+            if self._should_plan_sidecar(node_id):
+                self._apply_sidecar_clone(
+                    cloned.id,
+                    get_sidecar_hooks().plan_clone(self, node_id, cloned.id),
+                )
+            cloned_node = self._repo.get(cloned.id)
+            return cloned_node if cloned_node is not None else cloned
         folder = self.create_folder(target_parent_id, name)
         hooks = get_sidecar_hooks()
-        try:
-            for child in self.list_children(node_id):
-                if hooks.is_hidden_sidecar(child):
-                    continue
-                self.clone_node_to_parent(child.id, folder.id, new_name=child.name)
-            hooks.relink_cloned_folder(self, folder.id)
-        except Exception:
-            try:
-                self.delete_subtree(folder.id)
-            except Exception:
-                pass
-            raise
+        for child in self.list_children(node_id):
+            if hooks.is_hidden_sidecar(child):
+                continue
+            self.clone_node_to_parent(child.id, folder.id, new_name=child.name)
+        hooks.relink_cloned_folder(self, folder.id)
         return folder
 
     # -- 从本地路径导入（复制到工作空间内；不保留外部引用） --
