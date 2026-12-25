@@ -68,6 +68,36 @@ def test_reopen_after_quiesce_drain_and_close(registry: WorkspaceRegistryService
         session.close()
 
 
+def test_open_publishes_open_only_after_registry_succeeds(
+    registry: WorkspaceRegistryService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """注册表写入失败时不能先发布 OPEN，活动工作区标记也要回到打开前。"""
+    first = registry.create_workspace("先打开")
+    second = registry.create_workspace("后打开")
+    session = WorkspaceSession(registry)
+    session.open(first.id)
+    session.begin_quiesce()
+    session.close()
+    previous_active = registry.load_active_workspace_id()
+    assert previous_active == first.id
+    seen: list[WorkspaceState] = []
+
+    def _fail_mark(workspace_id: str) -> None:
+        seen.append(session.state)
+        assert not session.acquire_task_lease()
+        raise RuntimeError("注册表打开标记失败")
+
+    monkeypatch.setattr(registry, "mark_opened", _fail_mark)
+    with pytest.raises(RuntimeError, match="注册表打开标记失败"):
+        session.open(second.id)
+    assert seen == [WorkspaceState.OPENING]
+    assert session.state is WorkspaceState.CLOSED
+    assert session.catalog is None
+    assert not session.acquire_task_lease()
+    assert registry.load_active_workspace_id() == previous_active
+
+
 def test_opening_failure_returns_to_closed(
     registry: WorkspaceRegistryService,
     monkeypatch: pytest.MonkeyPatch,
@@ -218,6 +248,45 @@ def test_close_refuses_while_task_lease_is_held(registry: WorkspaceRegistryServi
         if session.state is not WorkspaceState.CLOSED:
             runtime.finish(handle.task_id, TaskState.CANCELLED)
             session.close()
+
+
+def test_finished_task_releases_the_session_that_granted_the_lease(
+    registry: WorkspaceRegistryService,
+) -> None:
+    """换绑会话后，旧任务只能释放当初发给它租约的那个会话。"""
+    first = registry.create_workspace("旧库")
+    second = registry.create_workspace("新库")
+    old_session = WorkspaceSession(registry)
+    new_session = WorkspaceSession(registry)
+    old_session.open(first.id)
+    new_session.open(second.id)
+    old_context = old_session.context
+    new_context = new_session.context
+    assert old_context is not None and new_context is not None
+    runtime = TaskRuntime()
+    runtime.bind_workspace_session(old_session)
+    old_handle = runtime.start_handle("旧任务", workspace=old_context, binds_workspace=True)
+    runtime.bind_workspace_session(new_session)
+    new_handle = runtime.start_handle("新任务", workspace=new_context, binds_workspace=True)
+    try:
+        assert old_session.active_task_leases() == 1
+        assert new_session.active_task_leases() == 1
+        runtime.finish(old_handle.task_id, TaskState.SUCCEEDED)
+        assert old_session.active_task_leases() == 0
+        assert new_session.active_task_leases() == 1
+        with pytest.raises(WorkspaceSessionError, match="任务"):
+            new_session.close()
+        runtime.finish(new_handle.task_id, TaskState.SUCCEEDED)
+        assert new_session.active_task_leases() == 0
+    finally:
+        runtime.finish(old_handle.task_id, TaskState.CANCELLED)
+        runtime.finish(new_handle.task_id, TaskState.CANCELLED)
+        if old_session.state is not WorkspaceState.CLOSED:
+            old_session.begin_quiesce()
+            old_session.close()
+        if new_session.state is not WorkspaceState.CLOSED:
+            new_session.begin_quiesce()
+            new_session.close()
 
 
 def test_quiesce_and_task_admission_are_atomic(registry: WorkspaceRegistryService) -> None:

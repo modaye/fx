@@ -166,7 +166,8 @@ class WorkspaceSession:
         打开注册表中的工作空间。
 
         仅 ``CLOSED`` 可以打开。已打开时调用方必须先完成
-        ``QUIESCING -> DRAINING -> CLOSED``。打开失败时回到 ``CLOSED``。
+        ``QUIESCING -> DRAINING -> CLOSED``。注册表写入成功后才进入 ``OPEN``。
+        打开失败时回到 ``CLOSED``，并恢复打开前的活动工作区标记。
         """
         with self._lock:
             if self._state is not WorkspaceState.CLOSED:
@@ -182,6 +183,8 @@ class WorkspaceSession:
             next_generation = self._generation + 1
 
         new_catalog: WorkspaceCatalog | None = None
+        previous_active = self._registry.load_active_workspace_id()
+        registry_touched = False
         try:
             # 换工作区时内容代次必须重来，否则旧节点的代次会让新工作区的去重判断错位。
             versions = ContentVersions()
@@ -199,21 +202,31 @@ class WorkspaceSession:
             vfs = new_catalog.vfs()
             vfs.recover_blob_commits()
             vfs.reclaim_orphan_blobs()
+            # 注册表写完之前保持 OPENING，避免其他线程在打开尚未完成时拿到租约。
+            registry_touched = True
+            self._registry.save_active_workspace_id(workspace_id)
+            self._registry.mark_opened(workspace_id)
             with self._lock:
                 self._generation = next_generation
                 self._workspace_id = workspace_id
                 self._catalog = new_catalog
                 self._state = WorkspaceState.OPEN
-            self._registry.save_active_workspace_id(workspace_id)
-            self._registry.mark_opened(workspace_id)
             return new_catalog
         except Exception:
             if new_catalog is not None:
                 new_catalog.close()
+            restore_error: Exception | None = None
+            if registry_touched:
+                try:
+                    self._registry.save_active_workspace_id(previous_active)
+                except Exception as exc:  # noqa: BLE001
+                    restore_error = exc
             with self._lock:
                 self._catalog = None
                 self._workspace_id = None
                 self._state = WorkspaceState.CLOSED
+            if restore_error is not None:
+                raise restore_error
             raise
 
     def close(self) -> None:
