@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.excel.service import SpreadsheetService
-from fx.services.excel_metadata import (
+from fx.core.document.excel.service import SpreadsheetService
+from fx.core.document.excel.metadata import (
     excel_import_file_extra,
     is_workbook_filename,
     list_sheet_names_from_path,

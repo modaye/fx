@@ -16,7 +16,7 @@ from loguru import logger
 
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
 from fx.features.document_ops.application.api import DocxIntegrityTaskResult
-from fx.services.template_marker_validation import TemplateMarkerValidationResult
+from fx.features.batch_generation.application.api import TemplateMarkerValidationResult
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.local_output_reveal import collect_local_output_paths, primary_local_reveal_path
 

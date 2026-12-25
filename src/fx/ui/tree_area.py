@@ -15,10 +15,10 @@ from PySide6.QtCore import QItemSelectionModel, QModelIndex, QTimer, Qt
 from PySide6.QtWidgets import QAbstractItemView, QWidget
 
 from fx.domain.dtos import NodeDTO
-from fx.services.directory_visibility import get_directory_visibility_policy
-from fx.services.excel_metadata import is_workbook_filename
+from fx.core.vfs.directory_visibility import get_directory_visibility_policy
+from fx.core.document.excel.metadata import is_workbook_filename
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
-from fx.services.workspace_events import (
+from fx.core.events.workspace_types import (
     NodeContentChanged,
     NodeMetaChanged,
     NodeStructureChanged,

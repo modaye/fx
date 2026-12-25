@@ -6,7 +6,7 @@ from loguru import logger
 
 from fx.features.cad.application.api import CAD_MIME_TYPES, CAD_SUFFIX_SET
 from fx.features.cad.application.api import is_available as cad_available
-from fx.services.image_codec import DEFAULT_IMAGE_CATALOG
+from fx.core.document.image.codec import DEFAULT_IMAGE_CATALOG
 from fx.features.map.application.api import OVITAL_MIME_TYPES, OVITAL_SUFFIX_SET
 from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
 from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab

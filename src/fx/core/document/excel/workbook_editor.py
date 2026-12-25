@@ -2,7 +2,7 @@
 Excel 工作簿就地编辑：与 pandas Tab 对齐的 DataFrame 列、公式元数据、openpyxl 写回及 xlwings 重算。
 
 表结构约定：默认识别第 1 行（1-based）为表头；若存在合并标题行则使用第 2 行。
-数据自表头下一行起，与 :func:`pandas.read_excel` 及 :func:`fx.services.excel.header.detect_excel_header_row_0based` 一致。
+数据自表头下一行起，与 :func:`pandas.read_excel` 及 :func:`fx.core.document.excel.header.detect_excel_header_row_0based` 一致。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import pandas as pd
 from loguru import logger
 from openpyxl.utils import get_column_letter
 
-from fx.services.excel.text import (
+from fx.core.document.excel.text import (
     cell_value_to_display_string,
     coerce_loaded_dataframe_to_strings,
 )
@@ -441,8 +441,8 @@ def load_sheet_display_and_formula_state(
 
     返回的第三项为 DataFrame 列下标到工作表物理列（0-based）的映射，用于写回与公式网格对齐。
     """
-    from fx.services.excel.header import detect_excel_header_layout
-    from fx.services.excel.service import SpreadsheetService
+    from fx.core.document.excel.header import detect_excel_header_layout
+    from fx.core.document.excel.service import SpreadsheetService
 
     ss = SpreadsheetService()
     df = ss.load_sheet_from_bytes(

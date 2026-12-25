@@ -9,7 +9,7 @@ import openpyxl
 import pandas as pd
 import zipfile
 
-from fx.services.excel.ooxml import resolve_worksheet_zip_member, strip_ooxml_local_tag
+from fx.core.document.excel.ooxml import resolve_worksheet_zip_member, strip_ooxml_local_tag
 
 
 def _parse_hidden_cols_from_worksheet_xml(xml_bytes: bytes) -> set[int]:

@@ -32,7 +32,7 @@ from openpyxl.formula.translate import Translator
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.cell_range import CellRange
 
-from fx.services.template_engine.excel.cells import EXPRESSION_RE
+from fx.core.document.templates.excel.cells import EXPRESSION_RE
 
 if TYPE_CHECKING:  # pragma: no cover - 仅用于类型标注
     from openpyxl.worksheet.worksheet import Worksheet

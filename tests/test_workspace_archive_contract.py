@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from fx.persistence.session import init_catalog_db, init_registry_db
-from fx.services.template_library import TemplateLibraryService
+from fx.core.workspace.template_library import TemplateLibraryService
 from fx.core.workspace.registry import (
     WORKSPACE_ARCHIVE_EXTENSION,
     assert_importable_workspace_extract,

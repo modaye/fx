@@ -24,6 +24,7 @@ from fx.features.crossing_net.infrastructure.points_store import (
     save_crossing_point,
     save_crossing_point_bytes,
 )
+from fx.features.crossing_net.infrastructure.scene_rules import has_feature
 from fx.features.crossing_net.infrastructure.scene import (
     find_data_workbook_node,
     find_source_dwg_node,
@@ -43,6 +44,15 @@ class CrossingNetAdapter:
 
     def resolve_scene(self, vfs: VirtualFsService, dwg_node_id: str, prefs: CrossingNetPrefs) -> Any:
         return resolve_crossing_scene(vfs, dwg_node_id, prefs)
+
+    def node_has_feature(
+        self,
+        vfs: VirtualFsService,
+        node_id: str,
+        feature_id: str,
+        rules: Any = None,
+    ) -> bool:
+        return has_feature(vfs, node_id, feature_id, rules)
 
     def find_data_workbook_node(
         self,

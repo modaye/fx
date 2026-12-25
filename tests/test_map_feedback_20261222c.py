@@ -12,7 +12,7 @@ from io import BytesIO
 
 from openpyxl import Workbook
 
-from fx.services.excel_metadata import (
+from fx.core.document.excel.metadata import (
     EXCEL_IMPORTED_SHEETS_KEY,
     EXCEL_VISIBLE_SHEETS_KEY,
     excel_import_file_extra,
@@ -23,7 +23,7 @@ from fx.features.map.infrastructure.map_context.overpass import parse_overpass_p
 from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
 from fx.features.map.infrastructure.map_export.renderer import _context_line_label
 from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
-from fx.services.excel_metadata import is_workbook_filename
+from fx.core.document.excel.metadata import is_workbook_filename
 
 
 def _workbook_with_sheets(names: list[str]) -> bytes:

@@ -15,13 +15,13 @@ from docx import Document
 from docx.enum.section import WD_ORIENT, WD_SECTION
 from docx.enum.text import WD_BREAK
 
-from fx.services.template_engine.postprocess import (
+from fx.core.document.templates.postprocess import (
     apply_postprocess,
     collapse_extra_empty_paragraphs,
     remove_blank_pages,
     remove_empty_headings,
 )
-from fx.services.template_engine.service import TemplateEngineService
+from fx.core.document.templates.service import TemplateEngineService
 
 # 供断言使用的分节特征：(方向, 纸张宽, 纸张高)
 _SectionShape = tuple[str, int, int]

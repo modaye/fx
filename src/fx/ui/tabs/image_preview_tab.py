@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 from loguru import logger
 
-from fx.services.image_codec import (
+from fx.core.document.image.codec import (
     DEFAULT_IMAGE_CODEC,
     ImageCodec,
     ImageFacts,

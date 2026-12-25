@@ -14,6 +14,11 @@ from fx.features.certificates.application.use_cases.certificates import (
     ExtractLocalFolder,
     ScanLocalFolder,
 )
+from fx.features.certificates.domain.validity_row_highlight import (
+    ValidityHighlightSettings,
+    ValidityRowTier,
+    compute_row_validity_tiers,
+)
 
 
 def scan_local_folder(
@@ -47,4 +52,10 @@ def extract_local_folder(
     )
 
 
-__all__ = ["extract_local_folder", "scan_local_folder"]
+__all__ = [
+    "ValidityHighlightSettings",
+    "ValidityRowTier",
+    "compute_row_validity_tiers",
+    "extract_local_folder",
+    "scan_local_folder",
+]

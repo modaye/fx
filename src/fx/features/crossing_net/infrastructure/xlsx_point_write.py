@@ -22,7 +22,7 @@ from fx.features.crossing_net.infrastructure.xlsx_cells import (
     CrossingWorkbookView,
     remember_updated_sheet_view,
 )
-from fx.services.excel.ooxml import resolve_worksheet_zip_member
+from fx.core.document.excel.ooxml import resolve_worksheet_zip_member
 
 def try_write_existing_point_cells(
     data: bytes,

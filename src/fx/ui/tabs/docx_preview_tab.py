@@ -10,7 +10,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QTimer
 from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
 from fx.features.document_ops.application.api import DocxPreviewAssetServer
-from fx.services.external_edit import ExternalEditCommit
+from fx.core.external_edit.types import ExternalEditCommit
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.external_edit_client import ExternalEditClient
 from fx.ui.host_shell import HostShell

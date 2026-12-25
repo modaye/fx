@@ -13,11 +13,11 @@ import pytest
 from docx import Document
 from loguru import logger
 
-from fx.services.template_engine.postprocess import (
+from fx.core.document.templates.postprocess import (
     _is_empty_paragraph,
     collapse_extra_empty_paragraphs,
 )
-from fx.services.template_engine.prepare import TemplatePreparer
+from fx.core.document.templates.prepare import TemplatePreparer
 
 
 @pytest.fixture(autouse=True)

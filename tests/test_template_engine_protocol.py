@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.template_engine import build_default_registry
-from fx.services.template_engine.base import (
+from fx.core.document.templates import build_default_registry
+from fx.core.document.templates.base import (
     DocumentRenderer,
     RendererRegistry,
     TemplateFormat,

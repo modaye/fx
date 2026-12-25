@@ -10,13 +10,13 @@ import pytest
 from fx.domain.storage_spec import blob_rel_key_for, digest_from_blob_key, new_blob_rel_key
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.core.workspace.catalog import WorkspaceCatalog
-from fx.services.workspace_events import (
-    ContentVersions,
+from fx.core.workspace.versions import ContentVersions
+from fx.core.events.workspace_types import (
     NodeContentChanged,
     Topic,
-    WorkspaceEvents,
-    WorkspaceSnapshots,
 )
+from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
+from fx.core.workspace.snapshots import WorkspaceSnapshots
 from fx.core.storage.blob_store import StoragePort
 
 

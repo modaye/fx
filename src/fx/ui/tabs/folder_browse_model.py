@@ -12,8 +12,8 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import spec_from_extra
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.reference_directory import ReferenceDirectoryService
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.vfs.reference_directory import ReferenceDirectoryService
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.file_icon_registry import FileIconRegistry
 from fx.ui.icons import Icons

@@ -7,12 +7,12 @@ from pathlib import Path
 from docx import Document
 from docxtpl import DocxTemplate
 
-from fx.services.template_engine import prepare as template_prepare_module
-from fx.services.template_engine.postprocess import (
+from fx.core.document.templates import prepare as template_prepare_module
+from fx.core.document.templates.postprocess import (
     collapse_extra_empty_paragraphs,
     paragraph_ends_page,
 )
-from fx.services.template_engine.service import TemplateEngineService
+from fx.core.document.templates.service import TemplateEngineService
 
 
 def _doc_with_consecutive_empty_paragraphs(count: int) -> Document:

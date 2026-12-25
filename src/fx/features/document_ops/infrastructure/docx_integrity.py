@@ -42,7 +42,7 @@ def collect_docx_files_in_subtree(vfs: VirtualFsService, folder_id: str) -> list
 
     引用目录没有真实子项，这里改走匹配到的原文件及其子树。
     """
-    from fx.services.reference_directory import ReferenceDirectoryService
+    from fx.core.vfs.reference_directory import ReferenceDirectoryService
 
     out: list[NodeDTO] = []
     for nid in ReferenceDirectoryService(vfs).content_node_ids(folder_id):

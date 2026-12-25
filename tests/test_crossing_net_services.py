@@ -394,7 +394,7 @@ def test_batch_create_and_rename_span(vfs: VirtualFsService) -> None:
 
 def test_resolve_scene_rules_feature(vfs: VirtualFsService) -> None:
     from fx.domain.scene_rules import FEATURE_GENERAL_PLAN_HINT
-    from fx.services.scene_rules import has_feature, resolve_scene_for_node
+    from fx.features.crossing_net.infrastructure.scene_rules import has_feature, resolve_scene_for_node
 
     root = vfs.create_folder(ROOT_NODE_ID, "总平面图")
     folder = vfs.create_folder(root.id, "布置")
@@ -457,7 +457,7 @@ def test_save_existing_point_keeps_other_sheet_xml(vfs: VirtualFsService) -> Non
     """已有档号行时只改点位表，计算表部件保持原字节。"""
     import zipfile
 
-    from fx.services.excel.ooxml import resolve_worksheet_zip_member
+    from fx.core.document.excel.ooxml import resolve_worksheet_zip_member
 
     folder = vfs.create_folder(ROOT_NODE_ID, "数据文件")
     original = _xlsx_bytes_with_formula_sheet()

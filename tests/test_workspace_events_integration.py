@@ -16,14 +16,14 @@ from openpyxl import Workbook
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.core.workspace.catalog import WorkspaceCatalog
-from fx.services.workspace_events import (
-    ContentVersions,
+from fx.core.workspace.versions import ContentVersions
+from fx.core.events.workspace_types import (
     NodeContentChanged,
     Origin,
     Topic,
-    WorkspaceEvents,
     origin,
 )
+from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
 
 
 def _workbook_bytes(*, left_x: float | None = 855.786) -> bytes:
@@ -164,7 +164,7 @@ def test_cad_pick_origin_is_ignored_by_spreadsheet_subscription(bus: WorkspaceEv
 
 def test_origin_context_marks_write_source(bus: WorkspaceEvents) -> None:
     """``origin()`` 上下文让写入方声明来源，不必穿透函数签名。"""
-    from fx.services.workspace_events import current_origin
+    from fx.core.events.workspace_types import current_origin
 
     assert current_origin() is Origin.USER
     with origin(Origin.GOAL_SEEK):

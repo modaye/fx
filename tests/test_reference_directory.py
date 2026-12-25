@@ -18,8 +18,8 @@ from fx.domain.reference_directory import (
 )
 from fx.domain.types import NodeKind
 from fx.domain.windows_filename import windows_filename_problem
-from fx.services.reference_directory import ReferenceDirectoryService
-from fx.services.reference_live_table import live_tables
+from fx.core.vfs.reference_directory import ReferenceDirectoryService
+from fx.core.vfs.reference_live_table import live_tables
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsError, VirtualFsService
 from fx.ui.tree_payload_registry import ReferenceLinkPayload
 

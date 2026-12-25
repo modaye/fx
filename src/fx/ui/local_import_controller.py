@@ -13,8 +13,8 @@ from typing import Protocol
 from PySide6.QtCore import QModelIndex
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
-from fx.services.excel_metadata import is_workbook_filename
-from fx.services.local_import_filters import should_skip_local_import_filename
+from fx.core.document.excel.metadata import is_workbook_filename
+from fx.domain.local_import import should_skip_local_import_filename
 from fx.core.vfs.local_import import is_link_like
 from fx.core.vfs.service import ROOT_NODE_ID
 from fx.core.workspace.catalog import WorkspaceCatalog

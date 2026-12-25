@@ -7,7 +7,7 @@ from pathlib import Path
 from docx import Document
 from docx.enum.text import WD_BREAK
 
-from fx.services.template_engine.postprocess import (
+from fx.core.document.templates.postprocess import (
     is_heading_paragraph,
     is_page_break_only_paragraph,
     is_toc_or_field_paragraph,
@@ -151,7 +151,7 @@ def test_postprocess_keeps_flowchart_under_caption_style(tmp_path: Path) -> None
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
 
-    from fx.services.template_engine.postprocess import (
+    from fx.core.document.templates.postprocess import (
         _is_structurally_blank_paragraph,
         apply_postprocess,
     )
@@ -218,7 +218,7 @@ def test_unknown_run_content_is_never_treated_as_blank() -> None:
     """未知 w: run 子节点必须 fail-closed：宁可留空行，不可当空白删掉。"""
     from docx.oxml import OxmlElement
 
-    from fx.services.template_engine.postprocess import (
+    from fx.core.document.templates.postprocess import (
         _is_structurally_blank_paragraph,
         collapse_extra_empty_paragraphs,
     )

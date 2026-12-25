@@ -1,6 +1,6 @@
 """单元格值还原：把数据表中的文本按目标单元格的格式写回正确类型。
 
-数据表经 :func:`~fx.services.excel.text.coerce_loaded_dataframe_to_strings` 后**全是字符串**。
+数据表经 :func:`~fx.core.document.excel.text.coerce_loaded_dataframe_to_strings` 后**全是字符串**。
 直接写进 Excel 会让金额变成文本（无法求和）、日期变成字符串（无法按日期排序），
 所以写回前必须按目标单元格的期望类型还原。
 

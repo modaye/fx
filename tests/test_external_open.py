@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from fx.services.external_edit import ExternalEditService, ExternalEditWatch
+from fx.presentation.adapters.qt_external_edit import ExternalEditService
+from fx.presentation.adapters.qt_external_edit_watch import ExternalEditWatch
 from fx.ui import external_open as external_open_module
 from fx.ui.external_open import NodeSystemOpener, NodeSystemOpenerDeps
 

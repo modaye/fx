@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.office_live_copy import (
+from fx.core.external_edit.office_live_copy import (
     is_file_locked,
     is_open_in_external_app,
     load_external_edit_bytes,
@@ -60,7 +60,7 @@ def test_load_uses_open_document_when_file_is_locked(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(Path, "read_bytes", locked)
     monkeypatch.setattr(
-        "fx.services.office_live_copy.read_locked_office_document",
+        "fx.core.external_edit.office_live_copy.read_locked_office_document",
         lambda _path, **_kwargs: payload,
     )
     assert load_external_edit_bytes(path) == payload
@@ -116,11 +116,11 @@ def test_other_open_workbook_does_not_mark_this_file(
     other.write_bytes(b"live")
 
     monkeypatch.setattr(
-        "fx.services.office_live_copy._documents_from_running_object_table",
+        "fx.core.external_edit.office_live_copy._documents_from_running_object_table",
         lambda path: [],
     )
     monkeypatch.setattr(
-        "fx.services.office_live_copy._documents_from_active_app",
+        "fx.core.external_edit.office_live_copy._documents_from_active_app",
         lambda prog_id, collection_name: [_NamedDocument(str(other.resolve()))],
     )
 
@@ -137,9 +137,9 @@ def test_snapshot_keeps_only_the_open_workbook_path(
     open_book.write_bytes(b"live")
     closed_book.write_bytes(b"idle")
 
-    monkeypatch.setattr("fx.services.office_live_copy._rot_file_display_names", lambda: ["Book1"])
+    monkeypatch.setattr("fx.core.external_edit.office_live_copy._rot_file_display_names", lambda: ["Book1"])
     monkeypatch.setattr(
-        "fx.services.office_live_copy._documents_from_active_app",
+        "fx.core.external_edit.office_live_copy._documents_from_active_app",
         lambda prog_id, collection_name: [_NamedDocument(str(open_book.resolve()))],
     )
 

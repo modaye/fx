@@ -14,8 +14,8 @@ from fx.features.batch_generation.application.api import (
     BatchDocxGenerationService,
     rows_for_template_format,
 )
-from fx.services.excel.service import SpreadsheetService
-from fx.services.template_engine.base import TemplateFormat
+from fx.core.document.excel.service import SpreadsheetService
+from fx.core.document.templates.base import TemplateFormat
 from fx.core.vfs.service import VirtualFsService
 from fx.core.workspace.catalog import open_workspace_vfs
 from fx.ui.task_worker import TaskBoundMixin

@@ -8,15 +8,15 @@ import time
 import pytest
 from PySide6.QtCore import QObject
 
-from fx.services.workspace_events import (
-    ContentVersions,
+from fx.core.workspace.versions import ContentVersions
+from fx.core.events.workspace_types import (
     NodeContentChanged,
     NodeMetaChanged,
     NodeStructureChanged,
     Origin,
     Topic,
-    WorkspaceEvents,
 )
+from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
 
 
 class _Recorder(QObject):

@@ -14,7 +14,7 @@ import pytest
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from fx.domain.generation_rules import DocumentGenerationRule, default_generation_rules
-from fx.services.template_engine.base import TemplateFormat
+from fx.core.document.templates.base import TemplateFormat
 from fx.features.batch_generation.presentation.batch_generation import SpreadsheetBatchGenerationController
 
 _COLUMN = "模板文件"

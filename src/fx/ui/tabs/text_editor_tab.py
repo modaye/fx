@@ -4,9 +4,14 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
 
-from fx.services.external_edit import ExternalEditCommit
+from fx.core.external_edit.types import ExternalEditCommit
 from fx.core.vfs.service import VirtualFsService
-from fx.services.workspace_events import NodeContentChanged, Origin, Topic, origin
+from fx.core.events.workspace_types import (
+    NodeContentChanged,
+    Origin,
+    Topic,
+    origin,
+)
 from fx.ui.external_edit_client import ExternalEditClient
 
 __all__ = ["TextEditorTab"]

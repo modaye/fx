@@ -10,7 +10,7 @@ import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt
 from PySide6.QtGui import QColor
 
-from fx.services.validity_row_highlight import (
+from fx.features.certificates.application.api import (
     ValidityHighlightSettings,
     ValidityRowTier,
     compute_row_validity_tiers,

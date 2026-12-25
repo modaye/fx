@@ -23,8 +23,8 @@ from fx.features.batch_generation.infrastructure.batch_docx.output import (
 )
 from fx.features.batch_generation.infrastructure.batch_docx.paths import workspace_cache_dir
 from fx.features.batch_generation.infrastructure.batch_docx.renderer import BatchDocxRowRenderer
-from fx.services.template_engine import build_default_registry
-from fx.services.template_engine.base import RendererRegistry
+from fx.core.document.templates import build_default_registry
+from fx.core.document.templates.base import RendererRegistry
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 _BOTTOM_LAYER_ERR_RE = re.compile(r"底层错误:\s*.+$", re.DOTALL)

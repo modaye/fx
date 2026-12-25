@@ -1,9 +1,9 @@
 """Word 模板引擎门面：把预备缓存、子文档嵌套与生成后清洗编排成一次渲染。
 
 职责已拆到本包其余模块：
-- :mod:`~fx.services.template_engine.prepare` 读取并缓存模板 XML，每行复制一份文档；
-- :mod:`~fx.services.template_engine.subdocuments` 嵌套数据表列指向的子文档；
-- :mod:`~fx.services.template_engine.postprocess` 清洗空标题、空白行与空白页。
+- :mod:`~fx.core.document.templates.prepare` 读取并缓存模板 XML，每行复制一份文档；
+- :mod:`~fx.core.document.templates.subdocuments` 嵌套数据表列指向的子文档；
+- :mod:`~fx.core.document.templates.postprocess` 清洗空标题、空白行与空白页。
 
 本模块只保留渲染编排与阶段日志，行为与 py-tplx 对齐。
 """
@@ -17,9 +17,9 @@ from docx.shared import Mm
 from docxtpl import InlineImage
 from loguru import logger
 
-from fx.services.template_engine.postprocess import apply_postprocess
-from fx.services.template_engine.prepare import TemplatePreparer
-from fx.services.template_engine.subdocuments import apply_subdocuments
+from fx.core.document.templates.postprocess import apply_postprocess
+from fx.core.document.templates.prepare import TemplatePreparer
+from fx.core.document.templates.subdocuments import apply_subdocuments
 
 
 class TemplateEngineService:

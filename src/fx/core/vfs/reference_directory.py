@@ -18,8 +18,8 @@ from fx.domain.reference_directory import (
     spec_from_extra,
     suggested_directory_name,
 )
-from fx.services.excel.service import SpreadsheetService
-from fx.services.reference_live_table import cell_text, live_tables
+from fx.core.document.excel.service import SpreadsheetService
+from fx.core.vfs.reference_live_table import cell_text, live_tables
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsError, VirtualFsService
 
 

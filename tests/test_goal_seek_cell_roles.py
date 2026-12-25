@@ -14,7 +14,7 @@ import pytest
 from openpyxl import Workbook
 
 from fx.domain.goal_seek import GoalSeekCellRole, GoalSeekPreset, MatchedGoalSeek
-from fx.services.excel_goal_seek_service import (
+from fx.core.document.excel.goal_seek import (
     inspect_goal_seek_cell_roles,
     run_matched_goal_seek,
 )

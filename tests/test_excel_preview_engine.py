@@ -8,10 +8,10 @@ import pandas as pd
 import pytest
 from openpyxl import Workbook
 
-from fx.services.excel import reader as excel_reader
-from fx.services.excel.header import clear_excel_header_layout_cache
-from fx.services.excel.ooxml import chunk_has_dimension_before_sheet_data
-from fx.services.excel.service import SpreadsheetService
+from fx.core.document.excel import reader as excel_reader
+from fx.core.document.excel.header import clear_excel_header_layout_cache
+from fx.core.document.excel.ooxml import chunk_has_dimension_before_sheet_data
+from fx.core.document.excel.service import SpreadsheetService
 
 
 def _workbook_bytes(*, write_only: bool) -> bytes:

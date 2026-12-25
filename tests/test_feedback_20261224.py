@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
 from fx.features.crossing_net.infrastructure.points_store import build_crossing_point_bytes
-from fx.services.excel.service import SpreadsheetService
+from fx.core.document.excel.service import SpreadsheetService
 from fx.features.map.infrastructure.map_annotations.model import PinAnnotation
 from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
 from fx.features.map.infrastructure.map_context.overpass import fetch_context

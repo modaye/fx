@@ -9,7 +9,8 @@ import pandas as pd
 from docx import Document
 
 from fx.features.batch_generation.infrastructure.batch_docx.service import BatchDocxGenerationService
-from fx.services.external_edit import ExternalEditService, ExternalEditWatch
+from fx.presentation.adapters.qt_external_edit import ExternalEditService
+from fx.presentation.adapters.qt_external_edit_watch import ExternalEditWatch
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.core.workspace.catalog import open_workspace_vfs
 

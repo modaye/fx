@@ -11,7 +11,7 @@ from PySide6.QtCore import QSettings
 
 from fx.domain.generation_rules import DocumentGenerationRule
 from fx.persistence.session import init_catalog_db, init_registry_db
-from fx.services.portable_app_settings import (
+from fx.core.settings.portable_app_settings import (
     PORTABLE_APP_DATA_FILES,
     SNAPSHOT_DIR_NAME,
     empty_portable_app_settings,

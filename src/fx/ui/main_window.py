@@ -32,13 +32,13 @@ from fx.paths import get_app_data_dir
 from fx.presentation.adapters.qt_settings import user_settings
 from fx.ui.signals import AppSignals
 from fx.core.workspace.catalog import WorkspaceCatalog
-from fx.services.workspace_events import (
+from fx.core.events.workspace_types import (
     NodeMetaChanged,
     Origin,
     Topic,
-    WorkspaceEvents,
     origin,
 )
+from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
 from fx.core.workspace.context import WorkspaceState
 from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.core.workspace.session import WorkspaceSession
@@ -48,7 +48,8 @@ from fx.features.certificates.presentation.info_extract_ui import (
     run_cert_info_extract_for_local_folder,
 )
 from fx.features.certificates.presentation.scan_ui import CertScanController, run_cert_scan_for_local_folder
-from fx.services.external_edit import ExternalEditCommit, ExternalEditService
+from fx.core.external_edit.types import ExternalEditCommit
+from fx.presentation.adapters.qt_external_edit import ExternalEditService
 from fx.ui.background_tasks import BackgroundTaskBoard
 from fx.ui.dialogs.cert_profile_settings_dialog import load_cert_extract_rules
 from fx.ui.dialogs.cert_rule_settings_dialog import load_cert_rules

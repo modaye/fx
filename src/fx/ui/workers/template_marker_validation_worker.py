@@ -8,9 +8,9 @@ import pandas as pd
 from PySide6.QtCore import QThread, Signal
 
 from fx.domain.template_generation import template_cell_suffix
-from fx.services.template_marker_validation import (
+from fx.features.batch_generation.application.api import (
     TemplateMarkerValidationResult,
-    TemplateMarkerValidationService,
+    create_template_marker_validation_service,
 )
 from fx.core.vfs.service import VirtualFsService
 from fx.core.workspace.catalog import open_workspace_vfs
@@ -18,11 +18,11 @@ from fx.ui.task_worker import TaskBoundMixin
 
 
 class TemplateMarkerValidationWorker(QThread, TaskBoundMixin):
-    """在独立 catalog 会话中执行 :class:`TemplateMarkerValidationService`。"""
+    """在独立 catalog 会话中执行模板标记校验。"""
 
     progress = Signal(int, int, str)
     finished_ok = Signal(object)
-    """成功完成时携带 :class:`~fx.services.template_marker_validation.TemplateMarkerValidationResult`。"""
+    """成功完成时携带 :class:`~fx.features.batch_generation.application.api.TemplateMarkerValidationResult`。"""
     failed = Signal(str)
 
     def __init__(
@@ -67,7 +67,7 @@ class TemplateMarkerValidationWorker(QThread, TaskBoundMixin):
         )
 
     def _run_with_vfs(self, vfs: VirtualFsService) -> None:
-        svc = TemplateMarkerValidationService(self._root)
+        svc = create_template_marker_validation_service(self._root)
         if len(self._tpl_cols) <= 1:
             column = self._tpl_cols[0] if self._tpl_cols else ""
             result = svc.run(
@@ -99,7 +99,7 @@ class TemplateMarkerValidationWorker(QThread, TaskBoundMixin):
     def _run_many_columns(
         self,
         vfs: VirtualFsService,
-        svc: TemplateMarkerValidationService,
+        svc: object,
     ) -> TemplateMarkerValidationResult:
         """每个勾选行校验所有已对上、且单元格里有模板的列，再合并成一行结果。"""
         grouped: dict[str, list[int]] = {column: [] for column in self._tpl_cols}

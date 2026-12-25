@@ -10,7 +10,7 @@ from __future__ import annotations
 import pandas as pd
 
 from fx.domain.template_generation import template_cell_suffix
-from fx.services.template_engine.base import TemplateFormat
+from fx.core.document.templates.base import TemplateFormat
 
 
 def template_suffix_series(df: pd.DataFrame, template_column: str) -> pd.Series:

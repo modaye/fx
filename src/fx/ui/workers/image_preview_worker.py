@@ -1,7 +1,7 @@
 """图片解码与格式转换的后台线程。
 
 像素解码和重新编码都可能碰到大图，放在界面线程里会把窗口卡住。
-线程只碰字节和 :class:`~fx.services.image_codec.ImageCodec`，写回工作区仍在主线程。
+线程只碰字节和 :class:`~fx.core.document.image.codec.ImageCodec`，写回工作区仍在主线程。
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, QThread, Signal
 from loguru import logger
 
-from fx.services.image_codec import ImageCodec, ImageCodecError, ImageFormat
+from fx.core.document.image.codec import ImageCodec, ImageCodecError, ImageFormat
 from fx.ui.task_worker import TaskBoundMixin
 
 
@@ -17,7 +17,7 @@ class ImageDecodeWorker(QThread, TaskBoundMixin):
     """把图片字节解码成第一帧 RGBA。"""
 
     finished_ok = Signal(object)
-    """参数为 :class:`~fx.services.image_codec.RenderedFrame`。"""
+    """参数为 :class:`~fx.core.document.image.codec.RenderedFrame`。"""
 
     failed = Signal(str)
 

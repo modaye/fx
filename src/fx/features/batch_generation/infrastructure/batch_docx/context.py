@@ -79,7 +79,7 @@ def collect_subdoc_paths(
     """
     扫描上下文中可能指向 .doc/.docx 的列，物化到工作空间缓存目录下的本机路径。
 
-    :func:`fx.services.template_engine.subdocuments.apply_subdocuments` 仅用
+    :func:`fx.core.document.templates.subdocuments.apply_subdocuments` 仅用
     ``workspace_root`` 解析字符串，无法识别纯 VFS 路径；
     故此处返回的 Path 由调用方写回 ``context``（绝对路径字符串）后再渲染。
 
