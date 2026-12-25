@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.excel_metadata import list_sheet_names_from_path
+from fx.core.document.excel.metadata import list_sheet_names_from_path
 
 
 def pick_excel_visible_sheets(parent: QWidget | None, source: Path) -> list[str] | None:

@@ -93,6 +93,21 @@ def test_core_does_not_import_legacy_services() -> None:
     assert offenders == []
 
 
+def test_features_ui_and_presentation_do_not_import_legacy_services() -> None:
+    """Feature、界面与 Presentation 不得再导入旧 ``fx.services``。"""
+    offenders: list[str] = []
+    roots = [SRC / "features", SRC / "ui", SRC / "presentation"]
+    for root in roots:
+        if not root.exists():
+            continue
+        for path in root.rglob("*.py"):
+            for module in _imports(path):
+                if module == "fx.services" or module.startswith("fx.services."):
+                    offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+    assert not (SRC / "services").exists()
+
+
 def test_core_does_not_import_features() -> None:
     offenders: list[str] = []
     core = SRC / "core"

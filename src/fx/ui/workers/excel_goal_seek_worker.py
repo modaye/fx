@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from fx.domain.goal_seek import MatchedGoalSeek
-from fx.services.excel_goal_seek_service import run_matched_goal_seek
+from fx.core.document.excel.goal_seek import run_matched_goal_seek
 from fx.ui.task_worker import TaskBoundMixin
 
 

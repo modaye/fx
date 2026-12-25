@@ -1,6 +1,6 @@
 """Word（.docx）渲染器：把 :class:`TemplateEngineService` 适配成格式无关的渲染协议。
 
-批量生成只通过 :class:`~fx.services.template_engine.base.DocumentRenderer` 调用渲染，
+批量生成只通过 :class:`~fx.core.document.templates.base.DocumentRenderer` 调用渲染，
 Word 专属的子文档、内嵌图片、表格空白行清理等参数在这里收拢，不污染上层编排。
 """
 
@@ -9,8 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fx.services.template_engine.base import TemplateFormat
-from fx.services.template_engine.service import TemplateEngineService
+from fx.core.document.templates.base import TemplateFormat
+from fx.core.document.templates.service import TemplateEngineService
 
 
 class WordRenderer:

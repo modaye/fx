@@ -23,7 +23,7 @@ class AppSignals(QObject):
     """``node_id``：请打开中的预览从工作区重新读取这一节点。
 
     用于批量生成等「内容已在工作区、但不是外部程序保存」的刷新。
-    外部程序保存由 :class:`~fx.services.external_edit.ExternalEditService` 的
+    外部程序保存由 :class:`~fx.presentation.adapters.qt_external_edit.ExternalEditService` 的
     ``committed`` 直接带上字节和代次，不要再转发到这个信号。
     """
 

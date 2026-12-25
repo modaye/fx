@@ -8,8 +8,8 @@ from threading import Event
 from PySide6.QtCore import QThread, Signal
 
 from fx.domain.file_conflict import normalize_file_conflict_strategy
-from fx.services.excel_metadata import excel_import_file_extra, list_sheet_names_from_path
-from fx.services.local_import_filters import should_skip_local_import_filename
+from fx.core.document.excel.metadata import excel_import_file_extra, list_sheet_names_from_path
+from fx.domain.local_import import should_skip_local_import_filename
 from fx.core.vfs.local_import import is_link_like, iter_import_files
 from fx.core.vfs.service import ImportCancelled
 from fx.core.workspace.catalog import open_workspace_vfs

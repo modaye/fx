@@ -6,7 +6,8 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QObject
 
-from fx.services.external_edit import ExternalEditCommit, ExternalEditService
+from fx.core.external_edit.types import ExternalEditCommit
+from fx.presentation.adapters.qt_external_edit import ExternalEditService
 from fx.ui.signals import AppSignals
 
 __all__ = ["ExternalEditClient"]

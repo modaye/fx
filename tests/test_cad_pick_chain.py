@@ -10,9 +10,9 @@ from openpyxl import Workbook
 from cad_editor.osnap import ObjectSnap
 from cad_editor.view_transform import ViewTransform
 from fx.features.crossing_net.infrastructure import scene as crossing_scene
-from fx.services.excel import reader as excel_reader
-from fx.services.excel.ooxml import worksheet_declared_row_count
-from fx.services.excel.service import SpreadsheetService
+from fx.core.document.excel import reader as excel_reader
+from fx.core.document.excel.ooxml import worksheet_declared_row_count
+from fx.core.document.excel.service import SpreadsheetService
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
@@ -52,7 +52,7 @@ def test_declared_row_count_reads_dimension() -> None:
 
 def test_short_sheet_preview_prefers_calamine(monkeypatch: pytest.MonkeyPatch) -> None:
     """宽而短的表没有可截掉的行，预览不该走 openpyxl。"""
-    from fx.services.excel.header import clear_excel_header_layout_cache
+    from fx.core.document.excel.header import clear_excel_header_layout_cache
 
     clear_excel_header_layout_cache()
     engines: list[str] = []
@@ -74,7 +74,7 @@ def test_short_sheet_preview_prefers_calamine(monkeypatch: pytest.MonkeyPatch) -
 
 def test_tall_sheet_preview_prefers_openpyxl(monkeypatch: pytest.MonkeyPatch) -> None:
     """很长的表截行时要用能提前停的引擎。"""
-    from fx.services.excel.header import clear_excel_header_layout_cache
+    from fx.core.document.excel.header import clear_excel_header_layout_cache
 
     clear_excel_header_layout_cache()
     engines: list[str] = []

@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 
 from fx.domain.vfs_node_extra import DOCX_INTEGRITY_CORRUPT, FX_DOCX_INTEGRITY_KEY
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
 from fx.core.vfs.service import ROOT_NODE_ID
 from fx.settings import FxAppSettings
 from fx.ui.file_icon_registry import build_default_file_icon_registry

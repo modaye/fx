@@ -33,6 +33,14 @@ class CrossingNetPort(Protocol):
         prefs: CrossingNetPrefs,
     ) -> Any: ...
 
+    def node_has_feature(
+        self,
+        vfs: VirtualFsService,
+        node_id: str,
+        feature_id: str,
+        rules: Any = None,
+    ) -> bool: ...
+
     def find_data_workbook_node(
         self,
         vfs: VirtualFsService,

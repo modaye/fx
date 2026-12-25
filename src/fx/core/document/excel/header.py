@@ -15,7 +15,7 @@ import hashlib
 import openpyxl
 import pandas as pd
 
-from fx.services.excel.text import excel_cell_text
+from fx.core.document.excel.text import excel_cell_text
 
 
 @dataclass(frozen=True, slots=True)

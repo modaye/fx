@@ -68,6 +68,9 @@ class _CrossingNetFake:
     def resolve_scene(self, vfs, dwg_node_id, prefs):  # noqa: ANN001
         return ("resolve", vfs, dwg_node_id, prefs)
 
+    def node_has_feature(self, vfs, node_id, feature_id, rules=None):  # noqa: ANN001
+        return True
+
     def find_data_workbook_node(self, vfs, prefs, scene_folder_id):  # noqa: ANN001
         return ("workbook", vfs, prefs, scene_folder_id)
 
@@ -210,6 +213,9 @@ class _BatchFake:
 
     def create_service(self, workspace_root, registry=None):  # noqa: ANN001
         return ("svc", workspace_root, registry)
+
+    def create_marker_validation_service(self, workspace_root):  # noqa: ANN001
+        return ("validate", workspace_root)
 
     def rows_for_format(self, df, row_indices, template_column, template_format):  # noqa: ANN001
         return [0]

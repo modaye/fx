@@ -4,7 +4,7 @@
 ``<workspace_root>/.fx-cache/batch-docx``，由调用方登记并在用完后删除。
 
 可接受的模板后缀由 :data:`TEMPLATE_SUFFIXES_TUPLE` 统一给出（Word 与 Excel 模板同权），
-新增格式时只需在 :class:`~fx.services.template_engine.base.TemplateFormat` 中登记。
+新增格式时只需在 :class:`~fx.core.document.templates.base.TemplateFormat` 中登记。
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from fx.services.template_engine.base import TemplateFormat
+from fx.core.document.templates.base import TemplateFormat
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 # 相对工作空间根目录；用于 VFS 模板/子文档物化与渲染中间文件，避免使用系统 %TEMP%。

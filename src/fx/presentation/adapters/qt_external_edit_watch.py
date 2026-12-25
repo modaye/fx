@@ -1,72 +1,32 @@
 """已登记临时文件的变更发现。
 
 只报告「这一代签名变了」。读到完整内容并写入工作区之前，调用方不得把它当成已同步。
+路径键与前缀白名单在 :mod:`fx.core.external_edit.temp_paths`。
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from fx.core.external_edit.temp_paths import (
+    ALLOWED_TEMP_PREFIXES,
+    filename_matches_registered_prefix,
+    is_allowed_temp_prefix,
+    normalize_watch_key,
+    watch_key,
+)
+
 __all__ = ["ALLOWED_TEMP_PREFIXES", "ExternalEditWatch", "is_allowed_temp_prefix"]
 
 _LOG = logging.getLogger(__name__)
 
-# 与 system_open.write_temp_copy 及各调用方 ``prefix=`` 对齐
-ALLOWED_TEMP_PREFIXES: tuple[str, ...] = (
-    "fx_open_",
-    "fx_docx_",
-    "fx_pdf_",
-    "fx_docact_",
-    "fx_layer_double_",
-    "fx_docx2pdf_",
-    "fx_xlsx_open_",
-)
-
-
-def is_allowed_temp_prefix(prefix: str) -> bool:
-    """打开外部编辑时，临时文件前缀必须属于监听白名单。"""
-    return prefix in ALLOWED_TEMP_PREFIXES
-
-
-def _normalize_watch_key(path: str | Path) -> str:
-    """
-    Windows 下用 normcase 统一键，避免登记和轮询的大小写不一致。
-
-    同时去掉 ``\\\\?\\`` 长路径前缀。
-    """
-    try:
-        text = str(Path(path).resolve())
-    except OSError:
-        text = str(path)
-    if os.name == "nt":
-        if text.startswith("\\\\?\\"):
-            text = text[4:]
-            if text.upper().startswith("UNC\\"):
-                text = "\\" + text[3:]
-        text = os.path.normcase(text)
-    return text
-
-
-def _watch_key(path: str | Path) -> str:
-    """登记表使用的路径键。文件暂时不存在时仍按原字符串归一化。"""
-    try:
-        return _normalize_watch_key(Path(path).resolve())
-    except OSError:
-        return _normalize_watch_key(path)
-
-
-def watch_key(path: str | Path) -> str:
-    """公开的路径归一化键：调用方比对「同一文件」时使用，保证与监听器一致。"""
-    return _watch_key(path)
-
-
-def _filename_matches_registered_prefix(name: str) -> bool:
-    return any(name.startswith(prefix) for prefix in ALLOWED_TEMP_PREFIXES)
+_filename_matches_registered_prefix = filename_matches_registered_prefix
+_normalize_watch_key = normalize_watch_key
+_watch_key = watch_key
 
 
 class ExternalEditWatch(QObject):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fx.services.template_marker_validation import TemplateMarkerValidationResult
+from fx.features.batch_generation.application.api import TemplateMarkerValidationResult
 from fx.ui.generation_task_center import GenerationTaskCenter
 
 

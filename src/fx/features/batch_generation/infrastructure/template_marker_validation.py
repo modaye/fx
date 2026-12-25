@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -11,67 +10,12 @@ import pandas as pd
 from docx.opc.exceptions import PackageNotFoundError
 from loguru import logger
 
+from fx.core.document.templates import build_default_registry
+from fx.core.document.templates.base import DocumentRenderer, RendererRegistry
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.features.batch_generation.application.dtos import TemplateMarkerValidationResult
 from fx.features.batch_generation.infrastructure.batch_docx.context import row_context
 from fx.features.batch_generation.infrastructure.batch_docx.paths import materialize_template_path_outcome
-from fx.services.template_engine import build_default_registry
-from fx.services.template_engine.base import DocumentRenderer, RendererRegistry
-from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
-
-
-@dataclass(slots=True)
-class TemplateMarkerValidationResult:
-    """
-    模板标记校验任务结果，供任务中心展示。
-
-    ``row_details``：每项为 ``(数据表行号 0-based, 状态, 说明)``。
-    """
-
-    data_source_name: str
-    total: int
-    processed: int
-    ok_count: int
-    bad_count: int
-    cancelled: bool = False
-    row_details: list[tuple[int, str, str]] = field(default_factory=list)
-    errors: list[tuple[int, str]] = field(default_factory=list)
-
-    def summary_text(self) -> str:
-        """一行摘要，供状态栏 / 对话框标题区使用。"""
-        text = f"通过 {self.ok_count}，不匹配或失败 {self.bad_count}"
-        if self.cancelled:
-            return f"已取消 — {text}"
-        return text
-
-    def format_report(self) -> str:
-        """
-        生成便于阅读与复制的多行报告。
-
-        每行结果单独成块，缺失占位符已在说明内分行列出。
-        """
-        lines: list[str] = [
-            self.summary_text(),
-            f"数据源：{self.data_source_name or '—'}",
-            f"已处理：{self.processed}/{self.total}",
-            "",
-        ]
-        if not self.row_details:
-            lines.append("（无逐行结果）")
-            return "\n".join(lines).rstrip() + "\n"
-
-        if self.errors:
-            lines.append("—— 问题明细 ——")
-            for row_index, err in self.errors:
-                lines.append("")
-                lines.append(f"【数据行 {row_index + 1}】")
-                lines.append(err)
-            lines.append("")
-
-        lines.append("—— 全部逐行结果 ——")
-        for row_index, status, detail in self.row_details:
-            lines.append("")
-            lines.append(f"【数据行 {row_index + 1}】{status}")
-            lines.append(detail)
-        return "\n".join(lines).rstrip() + "\n"
 
 
 class TemplateMarkerValidationService:
@@ -216,6 +160,5 @@ class TemplateMarkerValidationService:
 
 
 __all__ = [
-    "TemplateMarkerValidationResult",
     "TemplateMarkerValidationService",
 ]

@@ -41,15 +41,14 @@ from fx.features.cad.application.api import (
     remember_cad_document,
 )
 from fx.features.cad.presentation.canvas import create_cad_canvas, release_cad_canvas
-from fx.features.crossing_net.application.api import inspect_crossing_scene, resolve_crossing_scene
-from fx.services.scene_rules import has_feature
+from fx.features.crossing_net.application.api import has_feature, inspect_crossing_scene, resolve_crossing_scene
 from fx.core.vfs.service import VirtualFsService
-from fx.services.workspace_events import (
+from fx.core.events.workspace_types import (
     NodeContentChanged,
     Origin,
-    SubscriptionHandle,
     Topic,
 )
+from fx.presentation.adapters.qt_workspace_events import SubscriptionHandle
 from fx.features.crossing_net.presentation.prefs import read_crossing_net_prefs, read_scene_rules
 from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals

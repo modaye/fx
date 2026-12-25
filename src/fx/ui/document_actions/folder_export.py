@@ -104,7 +104,7 @@ def _projection_relative_path(vfs: Any, file_id: str, match_ids: set[str]) -> Pa
 def collect_files_for_folder_export(vfs: Any, folder_root: NodeDTO) -> list[tuple[NodeDTO, Path]]:
     """收集文件夹子树内全部文件及相对路径。引用目录导出匹配到的原文件。"""
     from fx.domain.reference_directory import spec_from_extra
-    from fx.services.reference_directory import ReferenceDirectoryService
+    from fx.core.vfs.reference_directory import ReferenceDirectoryService
 
     service = ReferenceDirectoryService(vfs)
     spec = spec_from_extra(folder_root.extra)

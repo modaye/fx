@@ -14,7 +14,7 @@ from typing import Protocol, runtime_checkable
 from PySide6.QtWidgets import QMessageBox, QTabWidget, QWidget
 from loguru import logger
 
-from fx.services.excel_metadata import is_workbook_extension
+from fx.core.document.excel.metadata import is_workbook_extension
 from fx.ui.document_area_deps import DocumentAreaDeps
 from fx.ui.document_area_keys import (
     TAB_KEY_NAVIGATION,

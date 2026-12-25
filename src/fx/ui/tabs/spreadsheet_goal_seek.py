@@ -10,10 +10,13 @@ from typing import Protocol
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QPushButton, QWidget
 
 from fx.domain.goal_seek import MatchedGoalSeek, match_presets_to_headers
-from fx.services.excel.header import detect_excel_header_layout
-from fx.services.excel_goal_seek_service import model_row_indices_to_excel_rows
-from fx.services.excel_metadata import is_workbook_extension
-from fx.services.workspace_events import Origin, origin
+from fx.core.document.excel.header import detect_excel_header_layout
+from fx.core.document.excel.goal_seek import model_row_indices_to_excel_rows
+from fx.core.document.excel.metadata import is_workbook_extension
+from fx.core.events.workspace_types import (
+    Origin,
+    origin,
+)
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.host_shell import HostShell

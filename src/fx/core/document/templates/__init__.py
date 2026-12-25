@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from fx.services.template_engine.base import (
+from fx.core.document.templates.base import (
     DocumentRenderer,
     RendererRegistry,
     TemplateFormat,
@@ -16,14 +16,14 @@ from fx.services.template_engine.base import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - 仅用于类型检查
-    from fx.services.template_engine.excel.service import ExcelTemplateEngine
-    from fx.services.template_engine.service import TemplateEngineService
-    from fx.services.template_engine.word_renderer import WordRenderer
+    from fx.core.document.templates.excel.service import ExcelTemplateEngine
+    from fx.core.document.templates.service import TemplateEngineService
+    from fx.core.document.templates.word_renderer import WordRenderer
 
 _LAZY_EXPORTS: dict[str, str] = {
-    "ExcelTemplateEngine": "fx.services.template_engine.excel.service",
-    "TemplateEngineService": "fx.services.template_engine.service",
-    "WordRenderer": "fx.services.template_engine.word_renderer",
+    "ExcelTemplateEngine": "fx.core.document.templates.excel.service",
+    "TemplateEngineService": "fx.core.document.templates.service",
+    "WordRenderer": "fx.core.document.templates.word_renderer",
 }
 
 
@@ -47,8 +47,8 @@ def __dir__() -> list[str]:
 
 def build_default_registry() -> RendererRegistry:
     """构造内置渲染器注册表：Word 与 Excel。"""
-    from fx.services.template_engine.excel.service import ExcelTemplateEngine
-    from fx.services.template_engine.word_renderer import WordRenderer
+    from fx.core.document.templates.excel.service import ExcelTemplateEngine
+    from fx.core.document.templates.word_renderer import WordRenderer
 
     return RendererRegistry((WordRenderer(), ExcelTemplateEngine()))
 

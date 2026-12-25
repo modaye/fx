@@ -24,7 +24,7 @@ from fx.features.crossing_net.infrastructure.sheet_layout import (
     normalize_header_text,
     normalize_span_name,
 )
-from fx.services.excel.ooxml import resolve_worksheet_zip_member
+from fx.core.document.excel.ooxml import resolve_worksheet_zip_member
 
 _CELL_REF_RE = re.compile(r"^\$?([A-Za-z]+)\$?(\d+)$")
 _EMPTY_SPAN_STOP = 40

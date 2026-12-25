@@ -7,7 +7,7 @@ from datetime import date, timedelta
 import pandas as pd
 import pytest
 
-from fx.services.validity_row_highlight import (
+from fx.features.certificates.domain.validity_row_highlight import (
     ValidityHighlightSettings,
     ValidityRowTier,
     classify_days_until_expiry,

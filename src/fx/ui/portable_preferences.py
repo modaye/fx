@@ -1,7 +1,7 @@
 """把 QSettings 里的「设置」偏好收进 / 还原自工作空间备份。
 
 只处理 ``preferences/`` 前缀。窗口几何（``main_window/``）留在本机。
-JSON 配置文件的名单见 :data:`fx.services.portable_app_settings.PORTABLE_APP_DATA_FILES`。
+JSON 配置文件的名单见 :data:`fx.core.settings.portable_app_settings.PORTABLE_APP_DATA_FILES`。
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Any
 
 from fx.paths import get_app_data_dir
 from fx.presentation.adapters.qt_settings import user_settings
-from fx.services.portable_app_settings import (
+from fx.core.settings.portable_app_settings import (
     PORTABLE_APP_DATA_FILES,
     PREFERENCES_PREFIX,
     PortableAppSettings,

@@ -6,8 +6,8 @@ from pathlib import Path
 
 from docx import Document
 
-from fx.services.template_engine.postprocess import postprocess_document
-from fx.services.template_engine.subdocuments import (
+from fx.core.document.templates.postprocess import postprocess_document
+from fx.core.document.templates.subdocuments import (
     format_subdoc_section_mismatch_detail,
     subdoc_user_facing_reference,
 )

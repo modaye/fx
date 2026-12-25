@@ -10,7 +10,7 @@ from openpyxl import Workbook
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
 from fx.features.crossing_net.infrastructure.points_store import read_points_from_bytes, build_crossing_point_bytes
-from fx.services.excel.reader import load_excel_sheet_for_display
+from fx.core.document.excel.reader import load_excel_sheet_for_display
 from fx.features.map.infrastructure.map_annotations.model import LineAnnotation
 from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
 from fx.features.map.infrastructure.map_context.overpass import refine_context_bundle
@@ -244,7 +244,7 @@ def test_spreadsheet_preview_cache_reuses_same_bytes() -> None:
     """同一份未改动的表关掉再打开，直接用上次解析结果。"""
     import pandas as pd
 
-    from fx.services.excel.preview_cache import cached_sheet, clear_preview_cache, remember_sheet
+    from fx.core.document.excel.preview_cache import cached_sheet, clear_preview_cache, remember_sheet
 
     clear_preview_cache()
     frame = pd.DataFrame({"档号": ["N159-N160"], "左承锚点X坐标": [849.602]})

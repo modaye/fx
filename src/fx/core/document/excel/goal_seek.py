@@ -18,7 +18,7 @@ from fx.domain.goal_seek import (
     MatchedGoalSeek,
     match_presets_to_headers,
 )
-from fx.services.excel.header import detect_excel_header_layout
+from fx.core.document.excel.header import detect_excel_header_layout
 
 
 def model_row_indices_to_excel_rows(

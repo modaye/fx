@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 import openpyxl
 import pandas as pd
 
-from fx.services.excel_workbook_editor import (
+from fx.core.document.excel.workbook_editor import (
     apply_sheet_edits_to_workbook_bytes,
     apply_sheet_patch_edits_to_workbook_bytes,
     excel_column_indices_aligned_with_dataframe,
@@ -131,7 +131,7 @@ def test_merge_data_only_fills_formula_cells_with_cached_values() -> None:
     mock_wb = MagicMock()
     mock_wb.__getitem__.return_value = mock_ws
 
-    with patch("fx.services.excel_workbook_editor.openpyxl.load_workbook", return_value=mock_wb):
+    with patch("fx.core.document.excel.workbook_editor.openpyxl.load_workbook", return_value=mock_wb):
         out = merge_data_only_cached_values_into_dataframe(df, b"x", "S1", vis, formula_grid)
 
     assert out.iat[0, 0] == "10"
@@ -161,7 +161,7 @@ def test_merge_data_only_keeps_formula_text_when_cache_missing() -> None:
     mock_wb = MagicMock()
     mock_wb.__getitem__.return_value = mock_ws
 
-    with patch("fx.services.excel_workbook_editor.openpyxl.load_workbook", return_value=mock_wb):
+    with patch("fx.core.document.excel.workbook_editor.openpyxl.load_workbook", return_value=mock_wb):
         out = merge_data_only_cached_values_into_dataframe(df, b"x", "S1", vis, formula_grid)
 
     assert out.iat[0, 1] == "=A2*2"
@@ -190,7 +190,7 @@ def test_merge_data_only_treats_empty_string_as_missing_for_formula_cells() -> N
     mock_wb = MagicMock()
     mock_wb.__getitem__.return_value = mock_ws
 
-    with patch("fx.services.excel_workbook_editor.openpyxl.load_workbook", return_value=mock_wb):
+    with patch("fx.core.document.excel.workbook_editor.openpyxl.load_workbook", return_value=mock_wb):
         out = merge_data_only_cached_values_into_dataframe(df, b"x", "S1", vis, formula_grid)
 
     assert out.iat[0, 1] == "=A2*2"

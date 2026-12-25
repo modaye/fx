@@ -18,7 +18,7 @@ from fx.features.batch_generation.infrastructure.batch_docx.output import (
 )
 from fx.features.batch_generation.infrastructure.batch_docx.paths import materialize_template_path_outcome, workspace_cache_dir
 from fx.features.batch_generation.infrastructure.batch_docx.service import BatchDocxGenerationService, user_facing_row_error
-from fx.services.template_engine.base import RendererRegistry, TemplateFormat
+from fx.core.document.templates.base import RendererRegistry, TemplateFormat
 from fx.core.vfs.service import ROOT_NODE_ID
 
 
@@ -185,7 +185,7 @@ def test_build_output_name_rule() -> None:
 
 
 def test_coerce_loaded_dataframe_to_strings() -> None:
-    from fx.services.excel.text import coerce_loaded_dataframe_to_strings
+    from fx.core.document.excel.text import coerce_loaded_dataframe_to_strings
 
     df = pd.DataFrame(
         {

@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 from fx.domain.reference_directory import projection_parent_id, spec_from_extra
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.reference_directory import ReferenceDirectoryService
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.vfs.reference_directory import ReferenceDirectoryService
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 __all__ = [

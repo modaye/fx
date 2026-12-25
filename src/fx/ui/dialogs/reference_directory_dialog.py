@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import TARGET_KIND_ANY, ReferenceDirSpec
-from fx.services.reference_directory import (
+from fx.core.vfs.reference_directory import (
     ColumnOption,
     FolderOption,
     ReferenceBindingPlan,

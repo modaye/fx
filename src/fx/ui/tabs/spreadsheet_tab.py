@@ -16,10 +16,14 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QMessageBox, QTabWidget, QWidget
 
-from fx.services.excel.service import SpreadsheetService
-from fx.services.excel_metadata import is_workbook_extension
-from fx.services.external_edit import ExternalEditCommit
-from fx.services.workspace_events import NodeContentChanged, Origin, Topic
+from fx.core.document.excel.service import SpreadsheetService
+from fx.core.document.excel.metadata import is_workbook_extension
+from fx.core.external_edit.types import ExternalEditCommit
+from fx.core.events.workspace_types import (
+    NodeContentChanged,
+    Origin,
+    Topic,
+)
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.external_edit_client import ExternalEditClient

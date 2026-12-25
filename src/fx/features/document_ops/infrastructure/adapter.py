@@ -1,6 +1,6 @@
 """文档操作 Port 的 Adapter。
 
-``DocumentScopeAdapter`` 过渡期仍调用 ``fx.services.reference_directory``。
+``DocumentScopeAdapter`` 过渡期仍调用 ``fx.core.vfs.reference_directory``。
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ class DocumentScopeAdapter:
     """用引用目录服务列出子树内容节点。"""
 
     def content_node_ids(self, vfs: VirtualFsService, folder_id: str) -> frozenset[str]:
-        from fx.services.reference_directory import ReferenceDirectoryService
+        from fx.core.vfs.reference_directory import ReferenceDirectoryService
 
         return ReferenceDirectoryService(vfs).content_node_ids(folder_id)
 

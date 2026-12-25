@@ -27,19 +27,19 @@ from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.worksheet.worksheet import Worksheet
 
-from fx.services.template_engine.base import TemplateFormat
-from fx.services.template_engine.excel.cells import (
+from fx.core.document.templates.base import TemplateFormat
+from fx.core.document.templates.excel.cells import (
     EXPRESSION_RE,
     build_variable_source,
     extract_jinja_variables,
     iter_cell_expressions,
 )
-from fx.services.template_engine.excel.regions import (
+from fx.core.document.templates.excel.regions import (
     LoopRegion,
     expand_regions,
     find_loop_regions,
 )
-from fx.services.template_engine.excel.values import (
+from fx.core.document.templates.excel.values import (
     CellTypeHint,
     CellValueCoercer,
     parse_cell_reference,

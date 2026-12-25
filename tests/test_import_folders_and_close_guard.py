@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.external_edit import ExternalEditService
-from fx.services.office_live_copy import is_open_in_external_app
+from fx.presentation.adapters.qt_external_edit import ExternalEditService
+from fx.core.external_edit.office_live_copy import is_open_in_external_app
 from fx.ui.dialogs.local_path_picker import _dedupe_paths
 
 _HOLDER_SCRIPT = r"""
@@ -340,9 +340,9 @@ def test_one_open_workbook_does_not_list_closed_copies(
     open_path.write_bytes(b"still-open")
     closed_path.write_bytes(b"already-closed")
 
-    monkeypatch.setattr("fx.services.office_live_copy._rot_file_display_names", lambda: [])
+    monkeypatch.setattr("fx.core.external_edit.office_live_copy._rot_file_display_names", lambda: [])
     monkeypatch.setattr(
-        "fx.services.office_live_copy._documents_from_active_app",
+        "fx.core.external_edit.office_live_copy._documents_from_active_app",
         lambda prog_id, collection_name: [_NamedWorkbook(str(open_path.resolve()))],
     )
 
@@ -367,9 +367,9 @@ def test_closed_copy_still_flushes_while_another_workbook_is_open(
     closed_path.write_bytes(b"v1")
     written: list[tuple[str, bytes]] = []
 
-    monkeypatch.setattr("fx.services.office_live_copy._rot_file_display_names", lambda: [])
+    monkeypatch.setattr("fx.core.external_edit.office_live_copy._rot_file_display_names", lambda: [])
     monkeypatch.setattr(
-        "fx.services.office_live_copy._documents_from_active_app",
+        "fx.core.external_edit.office_live_copy._documents_from_active_app",
         lambda prog_id, collection_name: [_NamedWorkbook(str(open_path.resolve()))],
     )
 

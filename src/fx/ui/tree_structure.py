@@ -12,7 +12,7 @@ from typing import Protocol
 from loguru import logger
 from PySide6.QtCore import QModelIndex, Qt
 
-from fx.services.excel_metadata import is_workbook_node
+from fx.core.document.excel.metadata import is_workbook_node
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.tree_node_cache import TreeNodeCache
 from fx.ui.tree_payload_registry import TreePayloadRegistry

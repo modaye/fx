@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from fx.core.vfs.service import VirtualFsService
-from fx.features.batch_generation.application.dtos import BatchDocxBatchResult
+from fx.features.batch_generation.application.dtos import (
+    BatchDocxBatchResult,
+    TemplateMarkerValidationResult,
+)
 from fx.features.batch_generation.application.ports.batch import BatchGenerationPort
 from fx.features.batch_generation.application.use_cases.batch import (
     CheckOutputConflict,
@@ -53,9 +56,16 @@ def planned_output_collides_existing_file(
     return CheckOutputConflict(_port()).execute(vfs, workspace_root, **kwargs)
 
 
+def create_template_marker_validation_service(workspace_root: Path) -> Any:
+    """构造模板标记校验服务。界面与 Worker 只通过这里取得实现。"""
+    return _port().create_marker_validation_service(workspace_root)
+
+
 __all__ = [
     "BatchDocxBatchResult",
     "BatchDocxGenerationService",
+    "TemplateMarkerValidationResult",
+    "create_template_marker_validation_service",
     "planned_output_collides_existing_file",
     "rows_for_template_format",
 ]

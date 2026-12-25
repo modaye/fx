@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from fx.services.portable_app_settings import PortableAppSettings
+from fx.core.settings.portable_app_settings import PortableAppSettings
 from fx.core.workspace.registry import import_workspace_from_zip, export_workspace_to_zip
 from fx.ui.task_worker import TaskBoundMixin
 

@@ -18,9 +18,9 @@ from PySide6.QtWidgets import QWidget
 if TYPE_CHECKING:
     from fx.domain.dtos import NodeDTO
     from fx.features.document_ops.application.api import DocxIntegrityTaskResult
-    from fx.services.external_edit import ExternalEditService
+    from fx.presentation.adapters.qt_external_edit import ExternalEditService
     from fx.core.workspace.catalog import WorkspaceCatalog
-    from fx.services.workspace_events import WorkspaceEvents
+    from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
     from fx.ui.background_tasks import BackgroundTaskBoard
     from fx.ui.components.status_bar import AppStatusBar
     from fx.ui.generation_task_center import GenerationTaskCenter

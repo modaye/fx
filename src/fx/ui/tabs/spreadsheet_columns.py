@@ -12,7 +12,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHeaderView
 from loguru import logger
 
-from fx.services.excel_metadata import is_workbook_extension
+from fx.core.document.excel.metadata import is_workbook_extension
 from fx.ui.qt_lifetime import is_alive
 
 if TYPE_CHECKING:

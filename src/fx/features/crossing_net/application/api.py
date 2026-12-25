@@ -47,6 +47,16 @@ def resolve_crossing_scene(vfs: Any, dwg_node_id: str, prefs: CrossingNetPrefs) 
     return InspectScene(_port()).resolve(vfs, dwg_node_id, prefs)
 
 
+def has_feature(
+    vfs: Any,
+    node_id: str,
+    feature_id: str,
+    rules: Any = None,
+) -> bool:
+    """节点祖先路径是否激活某场景功能开关。"""
+    return InspectScene(_port()).has_feature(vfs, node_id, feature_id, rules)
+
+
 def find_data_workbook_node(vfs: Any, prefs: CrossingNetPrefs, scene_folder_id: str | None) -> Any:
     """查找含跨越封网表的数据工作簿。"""
     return InspectScene(_port()).find_workbook(vfs, prefs, scene_folder_id)
@@ -178,6 +188,7 @@ __all__ = [
     "ensure_rope_tension_headers",
     "find_data_workbook_node",
     "find_source_dwg_node",
+    "has_feature",
     "inspect_crossing_scene",
     "load_crossing_points",
     "read_points_from_bytes",

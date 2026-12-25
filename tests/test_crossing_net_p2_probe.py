@@ -20,7 +20,7 @@ from fx.features.crossing_net.infrastructure.batch_spans import (
 )
 from fx.features.crossing_net.infrastructure.draw import draw_crossing_net
 from fx.features.crossing_net.infrastructure.points_store import CrossingPointsTable
-from fx.services.scene_rules import has_feature
+from fx.features.crossing_net.infrastructure.scene_rules import has_feature
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.features.crossing_net.presentation.prefs import (
     read_crossing_net_prefs,

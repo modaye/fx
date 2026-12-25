@@ -15,7 +15,7 @@ from fx.features.crossing_net.infrastructure.points_store import (
     _load_workbook_pair,
 )
 from fx.features.crossing_net.infrastructure.scene import find_data_workbook_node
-from fx.services.excel_workbook_editor import restore_untouched_formula_caches_after_openpyxl_save
+from fx.core.document.excel.workbook_editor import restore_untouched_formula_caches_after_openpyxl_save
 from fx.features.crossing_net.infrastructure.sheet_layout import (
     find_sheet_name,
     find_span_row,

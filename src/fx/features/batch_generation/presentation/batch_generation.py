@@ -34,12 +34,12 @@ from fx.domain.generation_rules import (
 from fx.domain.template_generation import OUTPUT_FILENAME_COLUMN
 from fx.features.batch_generation.application.api import (
     BatchDocxBatchResult,
+    TemplateMarkerValidationResult,
     planned_output_collides_existing_file,
     rows_for_template_format,
 )
-from fx.services.external_edit import format_external_copy_notice
-from fx.services.template_engine.base import TemplateFormat
-from fx.services.template_marker_validation import TemplateMarkerValidationResult
+from fx.core.external_edit.types import format_external_copy_notice
+from fx.core.document.templates.base import TemplateFormat
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog

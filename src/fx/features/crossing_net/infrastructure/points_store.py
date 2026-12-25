@@ -38,7 +38,7 @@ from fx.features.crossing_net.infrastructure.xlsx_cells import (
     CrossingWorkbookView,
 )
 from fx.features.crossing_net.infrastructure.xlsx_point_write import try_write_existing_point_cells
-from fx.services.excel_workbook_editor import restore_untouched_formula_caches_after_openpyxl_save
+from fx.core.document.excel.workbook_editor import restore_untouched_formula_caches_after_openpyxl_save
 from fx.core.vfs.service import VirtualFsService
 
 _LOG = "[crossing-net]"

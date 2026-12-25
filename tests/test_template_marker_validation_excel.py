@@ -8,7 +8,7 @@ from pathlib import Path
 import openpyxl
 import pandas as pd
 
-from fx.services.template_marker_validation import TemplateMarkerValidationService
+from fx.features.batch_generation.infrastructure.template_marker_validation import TemplateMarkerValidationService
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 

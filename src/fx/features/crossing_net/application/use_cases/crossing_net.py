@@ -36,6 +36,15 @@ class InspectScene:
     ) -> Any:
         return self._port.resolve_scene(vfs, dwg_node_id, prefs)
 
+    def has_feature(
+        self,
+        vfs: VirtualFsService,
+        node_id: str,
+        feature_id: str,
+        rules: Any = None,
+    ) -> bool:
+        return self._port.node_has_feature(vfs, node_id, feature_id, rules)
+
     def find_workbook(
         self,
         vfs: VirtualFsService,

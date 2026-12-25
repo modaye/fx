@@ -28,7 +28,7 @@ from fx.features.batch_generation.infrastructure.batch_docx.paths import (
     TemplateMaterialization,
     materialize_template_path_outcome,
 )
-from fx.services.template_engine.base import (
+from fx.core.document.templates.base import (
     DocumentRenderer,
     RendererRegistry,
     TemplateFormat,

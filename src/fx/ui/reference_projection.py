@@ -10,8 +10,8 @@ from collections.abc import Callable, Collection
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import ReferenceDirSpec, spec_from_extra
-from fx.services.reference_directory import ReferenceDirectoryService
-from fx.services.reference_live_table import live_tables
+from fx.core.vfs.reference_directory import ReferenceDirectoryService
+from fx.core.vfs.reference_live_table import live_tables
 from fx.core.vfs.service import VirtualFsService
 
 

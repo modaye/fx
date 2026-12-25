@@ -7,7 +7,7 @@ from loguru import logger
 from typing import Any
 import pandas as pd
 
-from fx.services.excel.header import (
+from fx.core.document.excel.header import (
     ExcelHeaderLayout,
     cached_header_layout,
     detect_excel_header_layout,
@@ -16,12 +16,12 @@ from fx.services.excel.header import (
     layout_from_string_frame,
     remember_header_layout,
 )
-from fx.services.excel.ooxml import (
+from fx.core.document.excel.ooxml import (
     ooxml_merged_ranges_0based,
     worksheet_declared_row_count,
     worksheet_declares_dimension_before_sheet_data,
 )
-from fx.services.excel.text import column_is_blank
+from fx.core.document.excel.text import column_is_blank
 
 
 # 预览先交给界面的数据行数。QTableView 只绘制可见行，这一屏足够先滚动。

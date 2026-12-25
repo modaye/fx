@@ -15,7 +15,7 @@ from openpyxl.cell.cell import MergedCell
 from openpyxl.worksheet.worksheet import Worksheet
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs
-from fx.services.excel.text import excel_cell_text
+from fx.core.document.excel.text import excel_cell_text
 
 #: 表头向下扫描的最大行数，覆盖标题行 + 多行合并表头。
 HEADER_SCAN_ROWS = 15

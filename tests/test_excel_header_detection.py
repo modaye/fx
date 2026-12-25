@@ -6,12 +6,12 @@ from io import BytesIO
 
 import openpyxl
 
-from fx.services.excel.header import (
+from fx.core.document.excel.header import (
     clear_excel_header_layout_cache,
     detect_excel_header_layout,
     detect_excel_header_row_0based,
 )
-from fx.services.excel.service import SpreadsheetService
+from fx.core.document.excel.service import SpreadsheetService
 
 
 def _workbook_bytes_with_vertical_title_block() -> bytes:

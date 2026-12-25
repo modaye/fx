@@ -10,8 +10,8 @@ import json
 import openpyxl
 import pandas as pd
 
-from fx.services.excel.reader import load_excel_sheet_for_display
-from fx.services.excel.text import coerce_loaded_dataframe_to_strings
+from fx.core.document.excel.reader import load_excel_sheet_for_display
+from fx.core.document.excel.text import coerce_loaded_dataframe_to_strings
 
 
 class SpreadsheetService:

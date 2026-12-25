@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-from fx.services.template_engine.excel.service import ExcelTemplateEngine
+from fx.core.document.templates.excel.service import ExcelTemplateEngine
 
 __all__ = ["ExcelTemplateEngine"]

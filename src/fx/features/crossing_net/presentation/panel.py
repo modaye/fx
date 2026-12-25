@@ -42,7 +42,10 @@ from fx.features.crossing_net.application.api import (
     save_result_docx,
     save_result_dwg,
 )
-from fx.services.workspace_events import Origin, origin
+from fx.core.events.workspace_types import (
+    Origin,
+    origin,
+)
 from fx.features.crossing_net.presentation.pick_dialog import (
     CrossingNetPickDialog,
     CrossingNetPointPicker,

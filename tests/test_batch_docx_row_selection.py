@@ -14,7 +14,7 @@ from fx.features.batch_generation.infrastructure.batch_docx.row_selection import
     rows_for_template_format,
     template_suffix_series,
 )
-from fx.services.template_engine.base import TemplateFormat
+from fx.core.document.templates.base import TemplateFormat
 
 _COLUMN = "模板文件"
 

@@ -7,9 +7,9 @@ import hashlib
 import pandas as pd
 from PySide6.QtCore import QThread, Signal
 
-from fx.services.excel.preview_cache import cached_sheet, remember_sheet
-from fx.services.excel.reader import EXCEL_PREVIEW_DATA_ROWS
-from fx.services.excel.service import SpreadsheetService
+from fx.core.document.excel.preview_cache import cached_sheet, remember_sheet
+from fx.core.document.excel.reader import EXCEL_PREVIEW_DATA_ROWS
+from fx.core.document.excel.service import SpreadsheetService
 from fx.ui.task_worker import TaskBoundMixin
 
 

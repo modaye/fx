@@ -16,7 +16,7 @@ from fx.domain.goal_seek import (
     preset_from_dict,
     preset_to_dict,
 )
-from fx.services.excel_goal_seek_service import (
+from fx.core.document.excel.goal_seek import (
     list_sheet_header_names_from_bytes,
     match_presets_on_sheet,
     model_row_indices_to_excel_rows,
@@ -46,8 +46,8 @@ def test_resolve_goal_seek_range_uses_flat_header_names(tmp_path) -> None:
 
     from openpyxl.utils import get_column_letter
 
-    from fx.services.excel.header import clear_excel_header_layout_cache
-    from fx.services.excel_goal_seek_service import resolve_goal_seek_range
+    from fx.core.document.excel.header import clear_excel_header_layout_cache
+    from fx.core.document.excel.goal_seek import resolve_goal_seek_range
 
     wb = Workbook()
     ws = wb.active

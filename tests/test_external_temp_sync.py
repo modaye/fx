@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fx.services.external_edit import ExternalEditCommit, ExternalEditService, ExternalEditWatch
-from fx.services.external_edit.service import SYNC_PENDING_TIMEOUT_MS, SYNC_SAVED_TIMEOUT_MS
+from fx.core.external_edit.types import ExternalEditCommit
+from fx.presentation.adapters.qt_external_edit import ExternalEditService
+from fx.presentation.adapters.qt_external_edit_watch import ExternalEditWatch
+from fx.core.external_edit.types import SYNC_PENDING_TIMEOUT_MS, SYNC_SAVED_TIMEOUT_MS
 
 
 def test_find_existing_path_for_node_reuses_same_temp(tmp_path: Path) -> None:
@@ -218,7 +220,7 @@ def test_refresh_after_overwrite_is_not_a_user_save(tmp_path: Path) -> None:
 
 
 def test_external_copy_notice_names_locked_and_pending_files() -> None:
-    from fx.services.external_edit import format_external_copy_notice
+    from fx.core.external_edit.types import format_external_copy_notice
 
     text = format_external_copy_notice(["结果.docx"], ["附录.docx"])
     assert "「结果.docx」工作区已是新内容" in text

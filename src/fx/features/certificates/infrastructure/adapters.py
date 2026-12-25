@@ -1,7 +1,6 @@
 """证件 Port 的 Adapter。
 
-``ReferenceDirectoryScopeAdapter`` 过渡期仍调用 ``fx.services.reference_directory``，
-完整 services 迁移留给后续任务。
+``ReferenceDirectoryScopeAdapter`` 通过 Core 引用目录查询列出扫描范围。
 """
 
 from __future__ import annotations
@@ -28,12 +27,12 @@ class ReferenceDirectoryScopeAdapter:
     """用引用目录服务列出扫描范围内的内容节点。"""
 
     def content_node_ids(self, vfs: VirtualFsService, folder_id: str) -> frozenset[str]:
-        from fx.services.reference_directory import ReferenceDirectoryService
+        from fx.core.vfs.reference_directory import ReferenceDirectoryService
 
         return ReferenceDirectoryService(vfs).content_node_ids(folder_id)
 
     def operation_stop_id(self, vfs: VirtualFsService, folder_id: str) -> str:
-        from fx.services.reference_directory import ReferenceDirectoryService
+        from fx.core.vfs.reference_directory import ReferenceDirectoryService
 
         return ReferenceDirectoryService(vfs).operation_stop_id(folder_id)
 
