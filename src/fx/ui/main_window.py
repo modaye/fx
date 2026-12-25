@@ -833,9 +833,9 @@ def _explain_ocr_startup_failure() -> None:
     OCR 引擎起不来时，把最可能的原因写进日志。
 
     实测现场：``oar-ocr-json.exe`` 静态依赖 ``DirectML.dll``，
-    而该文件是 0 字节（下载中断或被杀软清空），子进程一启动就以
-    0xC0000135（缺 DLL）退出，终端只剩引擎自己 print 的一行关闭提示。
-    这里主动检查一次，省去下次翻目录找原因。
+    而 exe 旁的 ``DirectML.dll`` 是断开的符号链接或 0 字节文件，
+    子进程一启动就以 0xC0000135（缺 DLL）退出，终端只剩引擎自己 print 的一行关闭提示。
+    ``resolve_oarocr_exe`` 已经会尝试修复；这里只在修复后仍不可用时记一条日志。
     """
     try:
         from layer.paths import resolve_oarocr_exe
@@ -846,12 +846,15 @@ def _explain_ocr_startup_failure() -> None:
     if exe is None:
         return
     dll = exe.parent / "DirectML.dll"
-    if not dll.exists():
+    if dll.is_symlink() and not dll.exists():
         logger.warning(
-            "OCR 引擎缺少 DirectML.dll：{}。证书扫描与证书信息提取会不可用，"
-            "其它功能不受影响。",
+            "DirectML.dll 是断开的符号链接：{}。OCR 子进程会以缺 DLL 退出，"
+            "证书扫描与证书信息提取不可用，其它功能不受影响。",
             dll,
         )
+        return
+    if not dll.exists():
+        # 目录里没有该文件时，Windows 会加载 System32 自带的 DirectML.dll。
         return
     size = dll.stat().st_size
     if size == 0:
