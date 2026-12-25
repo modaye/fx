@@ -12,7 +12,7 @@ from typing import Protocol
 
 from PySide6.QtCore import QThread
 
-from fx.core.tasks.runtime import ShutdownCoordinator, TaskRuntime, TaskState
+from fx.core.tasks.runtime import ShutdownCoordinator, TaskRuntime, TaskState, WorkspaceTaskGate
 from fx.core.workspace.context import WorkspaceContext
 from fx.ui.worker_lifecycle import stop_qthread
 
@@ -153,6 +153,10 @@ class BackgroundTaskBoard:
     def bind_workspace_context(self, getter: Callable[[], WorkspaceContext | None]) -> None:
         """登记任务时读取当前工作区身份。"""
         self._context_getter = getter
+
+    def bind_workspace_session(self, session: WorkspaceTaskGate | None) -> None:
+        """把工作区会话交给任务运行时，由会话决定能否启动新任务。"""
+        self.runtime.bind_workspace_session(session)
 
     def _sync_runtime(self) -> None:
         """线程已经跑过又停了、但调用方还没摘除时，把运行时标成结束。"""

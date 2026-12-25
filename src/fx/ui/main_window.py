@@ -39,6 +39,7 @@ from fx.services.workspace_events import (
     WorkspaceEvents,
     origin,
 )
+from fx.core.workspace.context import WorkspaceState
 from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.core.workspace.session import WorkspaceSession
 from fx.ui.actions.registry import build_default_action_registry
@@ -129,6 +130,7 @@ class MainWindow(QMainWindow):
         )
         self.background_tasks = BackgroundTaskBoard()
         self.background_tasks.bind_workspace_context(lambda: self._workspace.context)
+        self.background_tasks.bind_workspace_session(self._workspace)
         self._workspace_actions.bind_task_board(self.background_tasks)
         self._cert_scan = CertScanController(
             status_bar=self._status_bar,
@@ -423,6 +425,8 @@ class MainWindow(QMainWindow):
         if not self._docs.reset():
             self._workspace.abort_quiesce()
             return
+        if self._workspace.state is not WorkspaceState.CLOSED:
+            self._workspace.close()
         catalog = self._workspace.open(workspace_id)
         catalog.events = self._workspace_events
         self._workspace_events.clear()

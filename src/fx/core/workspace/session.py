@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from fx.core.workspace.context import WorkspaceContext, WorkspaceState
@@ -13,9 +14,12 @@ from fx.core.events.publisher import EventPublisher
 from fx.core.workspace.registry import WorkspaceRegistryService
 from fx.core.workspace.versions import ContentVersions
 
+_WRITE_ALLOWED_STATES = frozenset({WorkspaceState.OPEN, WorkspaceState.QUIESCING})
+"""``OPEN`` 允许新写入；``QUIESCING`` 仍允许同代次在跑任务写完，以便排空。"""
+
 
 class WorkspaceSessionError(RuntimeError):
-    """工作空间不存在或尚未打开。"""
+    """工作空间不存在、尚未打开，或当前状态不允许该操作。"""
 
 
 class WorkspaceSession:
@@ -24,6 +28,10 @@ class WorkspaceSession:
 
     UI 层只依赖本类提供的 ``catalog`` / ``vfs`` / ``workspace_root``，
     不再自行创建数据库会话或拼装工作区路径。
+
+    生命周期由本类强制：``CLOSED`` 才能 ``open()``；再次打开必须先
+    ``QUIESCING -> DRAINING -> CLOSED``。``write_guard_for()`` 同时检查
+    身份、代次和状态。
     """
 
     def __init__(self, registry: WorkspaceRegistryService) -> None:
@@ -61,27 +69,38 @@ class WorkspaceSession:
     def accepts(self, context: WorkspaceContext) -> bool:
         """当前打开是否仍是任务启动时复制的那一次。"""
         with self._lock:
-            current = self.context
+            current = self._current_context_unlocked()
             return current is not None and current.matches(context.workspace_id, context.generation)
 
-    def write_guard_for(self, context: WorkspaceContext):
-        """返回写入前检查。工作区已切换或重新打开时拒绝旧任务。"""
+    def accepts_new_tasks(self) -> bool:
+        """仅 ``OPEN`` 接受新的 workspace-scoped 任务。"""
+        with self._lock:
+            return self._state is WorkspaceState.OPEN
+
+    def write_guard_for(self, context: WorkspaceContext) -> Callable[[], None]:
+        """返回写入前检查。同时校验身份、代次和会话状态。"""
 
         def _guard() -> None:
-            if not self.accepts(context):
-                raise VirtualFsError("工作区已重新打开，拒绝旧任务写入")
+            with self._lock:
+                if self._state not in _WRITE_ALLOWED_STATES:
+                    raise VirtualFsError("工作区当前状态不允许写入")
+                current = self._current_context_unlocked()
+                if current is None or not current.matches(context.workspace_id, context.generation):
+                    raise VirtualFsError("工作区已重新打开，拒绝旧任务写入")
 
         return _guard
 
     def begin_quiesce(self) -> None:
         """切库或关窗前进入静默。已关闭时保持关闭。"""
-        if self._state is WorkspaceState.OPEN:
-            self._state = WorkspaceState.QUIESCING
+        with self._lock:
+            if self._state is WorkspaceState.OPEN:
+                self._state = WorkspaceState.QUIESCING
 
     def abort_quiesce(self) -> None:
         """静默被取消，回到打开态。"""
-        if self._state is WorkspaceState.QUIESCING and self._catalog is not None:
-            self._state = WorkspaceState.OPEN
+        with self._lock:
+            if self._state is WorkspaceState.QUIESCING and self._catalog is not None:
+                self._state = WorkspaceState.OPEN
 
     @property
     def catalog(self) -> WorkspaceCatalog | None:
@@ -118,45 +137,90 @@ class WorkspaceSession:
         return self.require_catalog().vfs()
 
     def open(self, workspace_id: str) -> WorkspaceCatalog:
-        """打开注册表中的工作空间；成功后关闭上一个 catalog。"""
+        """
+        打开注册表中的工作空间。
+
+        仅 ``CLOSED`` 可以打开。已打开时调用方必须先完成
+        ``QUIESCING -> DRAINING -> CLOSED``。打开失败时回到 ``CLOSED``。
+        """
+        with self._lock:
+            if self._state is not WorkspaceState.CLOSED:
+                raise WorkspaceSessionError("打开工作空间前必须先关闭当前会话")
         summary = self._registry.get(workspace_id)
         if summary is None:
             raise WorkspaceSessionError(f"工作空间不存在: {workspace_id}")
-        previous = self._catalog
-        self._state = WorkspaceState.OPENING
-        # 换工作区时内容代次必须重来，否则旧节点的代次会让新工作区的去重判断错位。
-        versions = ContentVersions()
-        new_catalog = WorkspaceCatalog(Path(summary.root_path), versions=versions)
-        self._generation += 1
-        opened = WorkspaceContext(
-            workspace_id=workspace_id,
-            generation=self._generation,
-            root_path=Path(summary.root_path),
-        )
-        new_catalog.bind_identity(
-            workspace_id,
-            self._generation,
-            write_guard=self.write_guard_for(opened),
-        )
-        vfs = new_catalog.vfs()
-        vfs.recover_blob_commits()
-        vfs.reclaim_orphan_blobs()
-        self._workspace_id = workspace_id
-        self._catalog = new_catalog
-        self._state = WorkspaceState.OPEN
-        self._registry.save_active_workspace_id(workspace_id)
-        self._registry.mark_opened(workspace_id)
-        if previous is not None:
-            previous.close()
-        return new_catalog
+
+        with self._lock:
+            if self._state is not WorkspaceState.CLOSED:
+                raise WorkspaceSessionError("打开工作空间前必须先关闭当前会话")
+            self._state = WorkspaceState.OPENING
+            next_generation = self._generation + 1
+
+        new_catalog: WorkspaceCatalog | None = None
+        try:
+            # 换工作区时内容代次必须重来，否则旧节点的代次会让新工作区的去重判断错位。
+            versions = ContentVersions()
+            new_catalog = WorkspaceCatalog(Path(summary.root_path), versions=versions)
+            opened = WorkspaceContext(
+                workspace_id=workspace_id,
+                generation=next_generation,
+                root_path=Path(summary.root_path),
+            )
+            new_catalog.bind_identity(
+                workspace_id,
+                next_generation,
+                write_guard=self.write_guard_for(opened),
+            )
+            vfs = new_catalog.vfs()
+            vfs.recover_blob_commits()
+            vfs.reclaim_orphan_blobs()
+            with self._lock:
+                self._generation = next_generation
+                self._workspace_id = workspace_id
+                self._catalog = new_catalog
+                self._state = WorkspaceState.OPEN
+            self._registry.save_active_workspace_id(workspace_id)
+            self._registry.mark_opened(workspace_id)
+            return new_catalog
+        except Exception:
+            if new_catalog is not None:
+                new_catalog.close()
+            with self._lock:
+                self._catalog = None
+                self._workspace_id = None
+                self._state = WorkspaceState.CLOSED
+            raise
 
     def close(self) -> None:
-        catalog = self._catalog
-        self._state = WorkspaceState.DRAINING
-        self._catalog = None
-        self._workspace_id = None
-        self._state = WorkspaceState.CLOSED
+        """
+        关闭当前 catalog 并回到 ``CLOSED``。
+
+        ``OPEN`` 会先进入 ``QUIESCING``，再 ``DRAINING`` 释放资源。
+        排空期间拒绝新写入。
+        """
+        with self._lock:
+            if self._state is WorkspaceState.CLOSED:
+                return
+            if self._state is WorkspaceState.OPEN:
+                self._state = WorkspaceState.QUIESCING
+            self._state = WorkspaceState.DRAINING
+            catalog = self._catalog
         if catalog is not None:
             catalog.close()
+        with self._lock:
+            self._catalog = None
+            self._workspace_id = None
+            self._state = WorkspaceState.CLOSED
+
+    def _current_context_unlocked(self) -> WorkspaceContext | None:
+        """在已持有 ``_lock`` 时读取当前身份。"""
+        if self._workspace_id is None or self._catalog is None:
+            return None
+        return WorkspaceContext(
+            workspace_id=self._workspace_id,
+            generation=self._generation,
+            root_path=self._catalog.workspace_root,
+        )
+
 
 __all__ = ["WorkspaceSession", "WorkspaceSessionError"]

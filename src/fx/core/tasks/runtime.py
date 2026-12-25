@@ -6,9 +6,17 @@ import threading
 import uuid
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 
 from fx.core.tasks.cancellation import CancellationToken
 from fx.core.workspace.context import WorkspaceContext
+
+
+class WorkspaceTaskGate(Protocol):
+    """工作区会话向任务运行时提供的新任务准入。"""
+
+    def accepts_new_tasks(self) -> bool:
+        """当前是否允许启动新的 workspace-scoped 任务。"""
 
 
 class TaskState(StrEnum):
@@ -53,9 +61,14 @@ class _TaskRecord:
 class TaskRuntime:
     """进程内任务登记表。界面通过快照观察，不在这里刷新控件。"""
 
-    def __init__(self) -> None:
+    def __init__(self, workspace_session: WorkspaceTaskGate | None = None) -> None:
         self._lock = threading.Lock()
         self._tasks: dict[str, _TaskRecord] = {}
+        self._workspace_session = workspace_session
+
+    def bind_workspace_session(self, workspace_session: WorkspaceTaskGate | None) -> None:
+        """绑定工作区会话。绑定后，workspace-scoped 任务须经会话准入。"""
+        self._workspace_session = workspace_session
 
     def start(
         self,
@@ -69,6 +82,10 @@ class TaskRuntime:
         """登记并立即进入运行态。返回任务 id 与取消令牌。"""
         assigned = task_id or uuid.uuid4().hex
         token = CancellationToken()
+        scoped = workspace is not None if binds_workspace is None else binds_workspace
+        session = self._workspace_session
+        if scoped and session is not None and not session.accepts_new_tasks():
+            raise RuntimeError("工作区未处于打开状态，拒绝新任务")
         with self._lock:
             if assigned in self._tasks and self._tasks[assigned].state not in _TERMINAL:
                 raise RuntimeError(f"任务仍在运行: {assigned}")
@@ -79,7 +96,7 @@ class TaskRuntime:
                 workspace_id=None if workspace is None else workspace.workspace_id,
                 workspace_generation=None if workspace is None else workspace.generation,
                 cancellable=cancellable,
-                binds_workspace=workspace is not None if binds_workspace is None else binds_workspace,
+                binds_workspace=scoped,
             )
         return assigned, token
 
