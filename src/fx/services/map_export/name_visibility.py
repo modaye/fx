@@ -13,6 +13,7 @@ from fx.services.ovital.model import GeometryKind, MapFeature
 __all__ = [
     "KEY_LINE_NAMES",
     "KEY_MASTER",
+    "KEY_DRAWN_LINES",
     "KEY_PINS",
     "KEY_PLACE_NAMES",
     "KEY_PROJECT",
@@ -27,6 +28,7 @@ __all__ = [
     "line_name_choices",
     "line_name_key",
     "migrated_hidden_name_keys",
+    "drawn_line_key",
     "pin_key",
     "place_name_key",
     "project_feature_key",
@@ -46,6 +48,9 @@ KEY_PROJECT_LINES = "project-lines"
 
 KEY_PINS = "pins"
 """设施图钉名称。具体某一枚仍看图钉自己的 ``show_label``。"""
+
+KEY_DRAWN_LINES = "drawn-lines"
+"""用户手绘的直线、折线和曲线。"""
 
 KEY_LINE_NAMES = "line-names"
 """周边公路、河流、铁路的名称。"""
@@ -67,6 +72,11 @@ def project_feature_key(feature_id: str) -> str:
 def pin_key(pin_id: str) -> str:
     """单个设施图钉的名称键。"""
     return f"pin:{pin_id}"
+
+
+def drawn_line_key(line_id: str) -> str:
+    """一条手绘线的图层键。"""
+    return f"drawn-line:{line_id}"
 
 
 def line_name_key(style_key: str) -> str:
@@ -112,8 +122,8 @@ def line_name_choices() -> tuple[tuple[str, str], ...]:
 
 
 def construction_hidden_name_keys() -> tuple[str, ...]:
-    """施工平面图默认关掉的名称：塔号，以及村庄名。"""
-    return (KEY_TOWERS, place_name_key("village"))
+    """施工平面图默认关掉的名称：塔号、村庄名、设施名和乡村路名。"""
+    return (KEY_TOWERS, place_name_key("village"), KEY_PINS, line_name_key("track"))
 
 
 def migrated_hidden_name_keys(

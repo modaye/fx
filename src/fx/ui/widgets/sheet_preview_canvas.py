@@ -1368,7 +1368,7 @@ class ExportPreviewCanvas(QGraphicsView):
             note_x=self._note_item.pos().x(),
             note_y=self._note_item.pos().y(),
             note_width=self._note_item.content_width(),
-            note_height=self._note_item.boundingRect().height() - 12.0,
+            note_height=self._note_item.boundingRect().height(),
             legend_left=legend_left,
             sheet_width=width,
             sheet_height=height,
@@ -1382,7 +1382,7 @@ class ExportPreviewCanvas(QGraphicsView):
                 note_x=fitted_x,
                 note_y=fitted_y,
                 note_width=self._note_item.content_width(),
-                note_height=self._note_item.boundingRect().height() - 12.0,
+                note_height=self._note_item.boundingRect().height(),
                 legend_left=legend_left,
                 sheet_width=width,
                 sheet_height=height,
@@ -1571,7 +1571,7 @@ class ExportPreviewCanvas(QGraphicsView):
         left, top, content_width, content_height = self._facts.content
         clip = (left, top, left + content_width, top + content_height)
         for raw in self._annotation_line_source:
-            if not isinstance(raw, LineAnnotation) or not raw.is_valid:
+            if not isinstance(raw, LineAnnotation) or not raw.is_valid or not raw.visible:
                 continue
             pixels = [
                 self._facts.view.lonlat_to_pixel(float(lon), float(lat))

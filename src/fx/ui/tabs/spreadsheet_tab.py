@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QMessageBox, QTabWidget, QWidget
 from fx.services.excel.service import SpreadsheetService
 from fx.services.excel_metadata import is_workbook_extension
 from fx.services.external_edit import ExternalEditCommit
+from fx.services.workspace_events import NodeContentChanged, Origin, Topic
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.external_edit_client import ExternalEditClient
@@ -83,6 +84,8 @@ class SpreadsheetTab(QWidget):
         self._reload_timer.setSingleShot(True)
         self._reload_timer.setInterval(180)
         self._reload_timer.timeout.connect(self._reload_from_vfs_now)
+        self._content_subscription = None
+        """工作区内容订阅。页签销毁时随 owner 一起断开。"""
 
         self._setup_ui()
         self._chrome = SpreadsheetTableChrome(self._table, self._model, self._proxy, self)
@@ -113,7 +116,24 @@ class SpreadsheetTab(QWidget):
             signals=self._signals,
             reload_from_vfs=self.reload_from_vfs,
         )
+        host_events = getattr(host, "workspace_events", None)
+        if host_events is not None:
+            # 外部保存走 ExternalEditClient 的提交字节；CAD 写点已就地改格子。
+            # 两者都不该再触发整本重读，否则 1600 列的大表会重新解析一遍。
+            self._content_subscription = host_events.subscribe(
+                owner=self,
+                slot=self._on_content_changed,
+                topics={Topic.CONTENT},
+                node_ids={self._node_id},
+                ignore_origins={Origin.CAD_PICK, Origin.EXTERNAL_EXCEL},
+                coalesce_ms=180,
+            )
         QTimer.singleShot(0, self._load_file)
+
+    def _on_content_changed(self, event: object) -> None:
+        """工作区里这一节点被别的路径改写：重新读入表格。"""
+        if isinstance(event, NodeContentChanged):
+            self.reload_from_vfs()
 
     @property
     def destroyed_for_reload(self) -> bool:
@@ -466,10 +486,10 @@ class SpreadsheetTab(QWidget):
         frame = self._model.dataframe
         if frame.empty or "档号" not in frame.columns:
             return
-        matched = frame.index[frame["档号"].astype(str) == table.span_name]
-        if len(matched) == 0:
+        matched = list(frame.index[frame["档号"].astype(str) == table.span_name])
+        if not matched:
             return
-        row = matched[0]
+        row = _crossing_preview_row(frame, matched, table)
         updated = frame.copy()
         for field in POINT_FIELDS:
             point = table.points.get(field.kind)
@@ -480,6 +500,10 @@ class SpreadsheetTab(QWidget):
             if field.header_y in updated.columns:
                 updated.at[row, field.header_y] = f"{point.y:.3f}".rstrip("0").rstrip(".")
         self._model.set_dataframe(updated, preserve_checked_rows=self._model.checked_rows())
+        try:
+            self._raw = self._vfs.read_file_bytes(self._node_id)
+        except Exception:  # noqa: BLE001
+            pass
         self._emit_status("点位已写入数据表", 3500)
 
     def reload_from_vfs(self) -> None:
@@ -570,6 +594,9 @@ class SpreadsheetTab(QWidget):
         if self._prepare_spreadsheet_destroy_done:
             return
         self._prepare_spreadsheet_destroy_done = True
+        if self._content_subscription is not None:
+            self._content_subscription.close()
+            self._content_subscription = None
         with contextlib.suppress(Exception):
             self._signals.cancel_generation_task.disconnect(self._on_cancel_generation_task)
         self._loader.shutdown()
@@ -580,6 +607,22 @@ class SpreadsheetTab(QWidget):
         """取消挂起的表格加载任务后再销毁。"""
         self.prepare_destroy()
         super().closeEvent(event)
+
+
+def _crossing_preview_row(frame, matched: list, table) -> object:
+    """
+    预览表上要改的那一行。
+
+    同名档号占两行时，不能总改第一行。写入落在 ``row_1based``，
+    表头占一行时预览下标是 Excel 行号减 2。
+    """
+    if table.row_1based is not None:
+        guess = table.row_1based - 2
+        if guess in frame.index and guess in matched:
+            return guess
+        if table.row_1based in frame.index and table.row_1based in matched:
+            return table.row_1based
+    return matched[0]
 
 
 __all__ = ["SpreadsheetTab"]

@@ -13,6 +13,7 @@ from fx.domain.goal_seek import MatchedGoalSeek, match_presets_to_headers
 from fx.services.excel.header import detect_excel_header_layout
 from fx.services.excel_goal_seek_service import model_row_indices_to_excel_rows
 from fx.services.excel_metadata import is_workbook_extension
+from fx.services.workspace_events import Origin, origin
 from fx.services.virtual_fs import VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.host_shell import HostShell
@@ -221,7 +222,8 @@ class SpreadsheetGoalSeekController:
             if not self._alive:
                 return
             try:
-                sheet.vfs.write_file_bytes(sheet.node_id, new_bytes)
+                with origin(Origin.GOAL_SEEK):
+                    sheet.vfs.write_file_bytes(sheet.node_id, new_bytes)
                 host = sheet.feature_host()
                 if external_path is None:
                     host.push_bytes_to_external_temp(sheet.node_id, new_bytes)

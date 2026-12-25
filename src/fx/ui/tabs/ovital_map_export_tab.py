@@ -18,7 +18,7 @@ from fx.domain.windows_filename import sanitize_windows_filename
 from fx.services.map_context import ContextBundle
 from fx.services.map_export import ImageFormat
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.ui.dialogs.map_export_preview_dialog import MapExportPreviewPane, preview_pixel_size
+from fx.ui.dialogs.map_export_preview_dialog import MapExportPreviewPane
 from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings
 from fx.ui.document_actions.common import notify_vfs_file_created
 from fx.ui.host_shell import HostShell
@@ -109,9 +109,12 @@ class OvitalMapExportTab(QWidget):
             return
         self._pane.legend.bind(self._session, tab.symbol_library)
         self._pane.set_name_tree_document(tab.document, tab.annotations.document.pins)
+        self._pane.set_name_tree_lines(tab.annotations.document.lines)
         self._pane.name_tree.pin_label_changed.connect(self._on_export_pin_label)
         self._pane.name_tree.pin_group_changed.connect(self._on_export_pin_group)
         self._pane.name_tree.pin_delete_requested.connect(self._on_export_pin_delete)
+        self._pane.name_tree.line_visible_changed.connect(self._on_export_line_visible)
+        self._pane.name_tree.line_group_changed.connect(self._on_export_line_group)
         self._pane.legend.set_editable(tab.map_tools_enabled)
         self._pane.legend.edit_line_requested.connect(tab._on_legend_edit_line)
         self._pane.legend.edit_symbol_requested.connect(tab._on_legend_edit_symbol)
@@ -161,6 +164,25 @@ class OvitalMapExportTab(QWidget):
         self._pane.canvas.overlay_annotation_pins(list(tab.annotations.document.pins))
         self._pane.canvas.overlay_annotation_lines(list(tab.annotations.document.lines))
         self._pane.name_tree.set_pins(tab.annotations.document.pins)
+        self._pane.name_tree.set_lines(tab.annotations.document.lines)
+
+    def _on_export_line_visible(self, line_id: str, visible: bool) -> None:
+        """出图页名称树开关手绘线，写回地图页同一份标注。"""
+        tab = self._map_tab()
+        if tab is None or tab.annotations is None:
+            return
+        tab.annotations.set_line_visible(line_id, visible)
+        self._pane.canvas.overlay_annotation_lines(list(tab.annotations.document.lines))
+        self._pane.name_tree.set_lines(tab.annotations.document.lines)
+
+    def _on_export_line_group(self, visible: bool) -> None:
+        """出图页整组开关手绘线。"""
+        tab = self._map_tab()
+        if tab is None or tab.annotations is None:
+            return
+        tab.annotations.set_lines_visible(visible)
+        self._pane.canvas.overlay_annotation_lines(list(tab.annotations.document.lines))
+        self._pane.name_tree.set_lines(tab.annotations.document.lines)
 
     def _place_at_sheet_center(self, symbol_key: str) -> None:
         """双击图例：在当前图幅中心落一个图钉。"""
@@ -241,7 +263,8 @@ class OvitalMapExportTab(QWidget):
             worker.requestInterruption()
         self._preview_seq += 1
         seq = self._preview_seq
-        width, height = preview_pixel_size(settings.width, settings.height)
+        # 预览按保存尺寸排版。缩到 960 长边时，最小边距和固定字号会改掉比例和名称疏密。
+        width, height = max(int(settings.width), 64), max(int(settings.height), 64)
         options = replace(
             self._export_options(tab, settings, width=width, height=height, image_format=ImageFormat.PNG),
             sheet_chrome=False,
@@ -427,6 +450,7 @@ class OvitalMapExportTab(QWidget):
             self._pane.canvas.overlay_annotation_pins(list(tab.annotations.document.pins))
             self._pane.canvas.overlay_annotation_lines(list(tab.annotations.document.lines))
             self._pane.name_tree.set_pins(tab.annotations.document.pins)
+            self._pane.name_tree.set_lines(tab.annotations.document.lines)
         self._retry_missing_surroundings(seq)
 
     def _retry_missing_surroundings(self, seq: int) -> None:

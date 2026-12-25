@@ -33,6 +33,13 @@ from fx.paths import get_app_data_dir
 from fx.persistence.task_records import TaskRecordRepository
 from fx.ui.signals import AppSignals
 from fx.services.workspace_catalog import WorkspaceCatalog
+from fx.services.workspace_events import (
+    NodeMetaChanged,
+    Origin,
+    Topic,
+    WorkspaceEvents,
+    origin,
+)
 from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
 from fx.services.workspace_session import WorkspaceSession
 from fx.ui.actions.registry import build_default_action_registry
@@ -93,6 +100,8 @@ class MainWindow(QMainWindow):
         self.resize(1200, 700)
         registry = WorkspaceRegistryService(app_paths)
         self._workspace = WorkspaceSession(registry)
+        self._workspace_events = WorkspaceEvents(self)
+        """工作区变更总线。页签订阅它，而不是各自连专用信号。"""
         self._action_registry = build_default_action_registry()
         self._file_icons = build_default_file_icon_registry()
         self._special_tabs: SpecialTabRegistry = build_default_special_tab_registry()
@@ -276,6 +285,26 @@ class MainWindow(QMainWindow):
         self._signals.generation_task_finished.connect(self._on_generation_task_finished_navigate)
         self._signals.generation_task_failed.connect(self._on_generation_task_failed_navigate)
         self._status_bar.task_cancel_requested.connect(self._on_task_cancel_requested)
+        # 旧信号仍被个别页签直接连接，保留它，但统一转成总线事件。
+        # 订阅方按 (节点, 代次) 去重，因此不会与 VFS 发布的那一次重复刷新。
+        self._signals.external_content_changed.connect(self._on_legacy_content_changed)
+
+    def _on_legacy_content_changed(self, node_id: str) -> None:
+        """
+        把旧的 ``external_content_changed`` 桥接进总线。
+
+        正常路径下 VFS 已经推进过代次，这里沿用当前代次，订阅方按代次去重后不会重复刷新。
+        若代次仍是 0，说明这次改动来自没有接总线的写入方（例如工作线程的临时 catalog），
+        此时补推进一代，否则订阅方会把它当成“没有变化”丢掉。
+        """
+        versions = self._workspace.versions
+        if versions is None:
+            self._workspace_events.publish_content(node_id, 1, Origin.USER)
+            return
+        generation = versions.current(node_id)
+        if generation == 0:
+            generation = versions.bump(node_id)
+        self._workspace_events.publish_content(node_id, generation, Origin.USER)
 
     def _on_task_cancel_requested(self, task_id: str) -> None:
         """状态栏「取消」。已登记的任务自己停止；其余交给批量生成等订阅方。"""
@@ -290,6 +319,11 @@ class MainWindow(QMainWindow):
     def workspace_catalog(self) -> WorkspaceCatalog | None:
         """当前打开的工作区目录。未打开时为 None。"""
         return self._workspace.catalog
+
+    @property
+    def workspace_events(self) -> WorkspaceEvents:
+        """工作区变更总线。订阅文件内容变化统一走它。"""
+        return self._workspace_events
 
     def workspace_root(self) -> Path | None:
         """当前工作区的磁盘根目录；未打开时为 ``None``（供后台线程重建会话）。"""
@@ -382,6 +416,8 @@ class MainWindow(QMainWindow):
         if not self._docs.reset():
             return
         catalog = self._workspace.open(workspace_id)
+        catalog.events = self._workspace_events
+        self._workspace_events.clear()
         self._tree_area.bind_workspace(catalog.vfs())
         self._bind_task_history(catalog)
         display = self._workspace_display_name()
@@ -427,6 +463,7 @@ class MainWindow(QMainWindow):
     def notify_file_decoration_refresh(self, node_id: str) -> None:
         """节点 ``extra`` 等影响图标的数据变更后，刷新目录树与已打开的文件夹浏览 Tab。"""
         self._tree_area.notify_file_decoration_refresh(node_id)
+        self._workspace_events.publish(NodeMetaChanged(node_id, frozenset(), Origin.USER))
 
     def on_tree_node_created(self, parent_id: str, child_id: str) -> None:
         """VFS 已新建子节点后的增量更新。"""
@@ -675,7 +712,8 @@ class MainWindow(QMainWindow):
         if self._workspace.catalog is None:
             msg = "工作区未打开"
             raise RuntimeError(msg)
-        self._workspace.require_vfs().write_file_bytes(node_id, data)
+        with origin(Origin.EXTERNAL_EXCEL):
+            self._workspace.require_vfs().write_file_bytes(node_id, data)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._imports.is_running():
@@ -714,6 +752,7 @@ class MainWindow(QMainWindow):
         s = QSettings()
         s.setValue("main_window/geometry", self.saveGeometry())
         s.setValue("main_window/splitter_state", self._splitter.saveState())
+        self._workspace_events.close_all()
         self._workspace.close()
         self._external_edits.shutdown()
         super().closeEvent(event)

@@ -41,6 +41,7 @@ from fx.services.crossing_net import (
     save_result_dwg,
 )
 from fx.services.crossing_net.scene import find_source_dwg_node
+from fx.services.workspace_events import Origin, origin
 from fx.services.crossing_net.points_store import (
     CrossingPointsTable,
     ensure_rope_tension_headers,
@@ -52,6 +53,7 @@ from fx.ui.dialogs.crossing_net_pick_dialog import (
 from fx.ui.dialogs.crossing_net_span_rename_dialog import CrossingNetSpanRenameDialog
 from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.crossing_point_save_worker import CrossingPointSaveWorker
+from fx.ui.workers.crossing_points_reload_worker import CrossingPointsReloadWorker
 
 if TYPE_CHECKING:
     from fx.services.virtual_fs import VirtualFsService
@@ -103,6 +105,12 @@ class CrossingNetPanel(QWidget):
         self._workbook_bytes: bytes | None = None
         #: 正在后台算点位写入的线程。同一时刻只留一个。
         self._save_worker: CrossingPointSaveWorker | None = None
+        #: 正在后台重读点位表的线程。同一时刻只留一个，新的请求合并到它之后。
+        self._reload_worker: CrossingPointsReloadWorker | None = None
+        #: 最近一次已应用的代次。后台结果回来时比它旧就丢掉。
+        self._applied_generation = 0
+        #: 后台重读期间又来了新事件：当前线程结束后再补一次。
+        self._reload_pending = False
         #: 后台线程完成前又点的点，按拾取顺序全部留下，落盘后接着写。
         self._pending_saves: list[tuple[CrossingPointField, XY]] = []
 
@@ -167,13 +175,19 @@ class CrossingNetPanel(QWidget):
             return
         self._apply_table(self._table)
 
-    def on_workbook_changed_externally(self) -> None:
+    def on_workbook_changed_externally(self, generation: int | None = None) -> None:
         """工作簿被外部程序改过：丢掉缓存字节，按新内容刷新按钮。
 
         外部编辑（Excel 里删坐标、改表头）不会经过本面板。继续用缓存字节写盘，
         会把外部改动整份覆盖回去。本面板刚写回的同一份字节不算外部改动，
         否则每次拾取都会把刚写好的缓存丢掉再整本重读。
+
+        带 ``generation`` 时走后台线程：真实点位表约 11MB，冷读约 1.4 秒，
+        放在界面线程会让窗口明显卡住。不带代次的直接调用（旧接线、测试）
+        仍同步读取，行为与以前一致。
         """
+        if generation is not None and generation <= getattr(self, "_applied_generation", 0):
+            return
         wb = self._context.data_workbook
         if wb is not None and self._workbook_bytes is not None:
             try:
@@ -183,7 +197,64 @@ class CrossingNetPanel(QWidget):
             if current == self._workbook_bytes:
                 return
         self._workbook_bytes = None
-        self.reload_points()
+        if generation is None:
+            self.reload_points()
+            return
+        self._reload_points_async(generation)
+
+    def _reload_points_async(self, generation: int | None) -> None:
+        """在后台线程解析点位表；已有线程在跑时合并成一次补读。
+
+        读字节留在界面线程：``VirtualFsService`` 背后是主线程的 SQLAlchemy 会话，
+        不能在工作线程里调用。11MB 读盘约几十毫秒，耗时的整本解析才进线程。
+        """
+        wb = self._context.data_workbook
+        span = self._context.match.span_name
+        if wb is None or not span:
+            return
+        if getattr(self, "_reload_worker", None) is not None:
+            self._reload_pending = True
+            return
+        try:
+            data = self._vfs.read_file_bytes(wb.id)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("{} 读取点位工作簿失败", _LOG)
+            self.status.emit(f"读取点位失败：{exc}")
+            return
+        target = generation if generation is not None else getattr(self, "_applied_generation", 0) + 1
+        worker = CrossingPointsReloadWorker(
+            data,
+            wb.name,
+            span,
+            self._context.prefs,
+            target,
+            self,
+        )
+        self._reload_worker = worker
+        worker.finished_ok.connect(self._on_reload_finished)
+        worker.failed.connect(self._on_reload_failed)
+        worker.finished.connect(self._on_reload_worker_finished)
+        worker.start()
+
+    def _on_reload_finished(self, table: object, generation: int) -> None:
+        """后台读完：代次没过期就刷新按钮。"""
+        if not isinstance(table, CrossingPointsTable):
+            return
+        if generation < getattr(self, "_applied_generation", 0):
+            return
+        self._applied_generation = generation
+        self._apply_table(table)
+
+    def _on_reload_failed(self, message: str) -> None:
+        self.status.emit(f"读取点位失败：{message}")
+
+    def _on_reload_worker_finished(self) -> None:
+        worker, self._reload_worker = getattr(self, "_reload_worker", None), None
+        if worker is not None:
+            worker.deleteLater()
+        if getattr(self, "_reload_pending", False):
+            self._reload_pending = False
+            self._reload_points_async(None)
 
     def _apply_table(self, table: CrossingPointsTable) -> None:
         """把已读到的点位写到按钮上，避免保存后再整本重开工作簿。"""
@@ -443,17 +514,28 @@ class CrossingNetPanel(QWidget):
         if not isinstance(table, CrossingPointsTable):
             return
         try:
-            self._vfs.write_file_bytes(wb.id, saved)
+            with origin(Origin.CAD_PICK):
+                self._vfs.write_file_bytes(wb.id, saved)
+            persisted = load_crossing_points(self._vfs, wb, table.span_name, self._context.prefs)
         except Exception as exc:  # noqa: BLE001
             logger.exception("{} 写回点位失败", _LOG)
             QMessageBox.critical(self, "保存失败", str(exc))
             return
+        expected = table.points.get(field_def.kind)
+        actual = persisted.points.get(field_def.kind)
+        if expected is None or actual is None or abs(actual.x - expected.x) > 1e-6 or abs(actual.y - expected.y) > 1e-6:
+            QMessageBox.critical(self, "保存失败", f"「{field_def.label}」没有写进 {wb.name}。")
+            self.reload_points()
+            return
         self._workbook_bytes = saved
-        self._apply_table(table)
+        self._apply_table(persisted)
         self._reapply_pending_points()
-        self.points_saved.emit(wb.id, table)
+        self.points_saved.emit(wb.id, persisted)
+        # 通知接线方：点位表已变。有总线的宿主会按 cad_pick 去重，
+        # 表格走就地改格子；没有总线的旧宿主仍靠这条信号刷新表格。
         self.workbook_changed.emit(wb.id)
-        saved_point = table.points.get(field_def.kind)
+        # 点位已经由表格页就地改格子。再整本重读 1600 列大表，界面会像没同步，也会卡住。
+        saved_point = persisted.points.get(field_def.kind)
         if saved_point is None:
             self.status.emit(f"已写入 {field_def.label}，但回读未看到坐标")
         else:
@@ -492,6 +574,14 @@ class CrossingNetPanel(QWidget):
             release_qthread(
                 worker,
                 disconnect=(worker.finished_ok, worker.failed, worker.finished),
+            )
+        reload_worker = getattr(self, "_reload_worker", None)
+        self._reload_worker = None
+        self._reload_pending = False
+        if reload_worker is not None:
+            release_qthread(
+                reload_worker,
+                disconnect=(reload_worker.finished_ok, reload_worker.failed, reload_worker.finished),
             )
 
     def _prepare_working_document(self) -> Any | None:

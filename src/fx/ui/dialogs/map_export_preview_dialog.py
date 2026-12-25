@@ -42,7 +42,7 @@ __all__ = [
 ]
 
 PREVIEW_LONG_EDGE = 960
-"""预览长边像素。保存仍用用户选的输出尺寸。"""
+"""旧预览长边。出图页现在按保存尺寸排版，这个值只留给仍按长边缩放的调用。"""
 
 PREVIEW_MIN_EDGE = 64
 """渲染器拒绝更小的图。"""
@@ -275,13 +275,17 @@ class MapExportPreviewPane(QWidget):
 
     @property
     def name_tree(self) -> MapNameTree:
-        """右侧名称树。只列项目对象和设施，和地图页共用会话。"""
+        """右侧名称树。列项目对象、设施和手绘线条，和地图页共用会话。"""
         return self._name_tree
 
     def set_name_tree_document(self, document, pins=None) -> None:  # noqa: ANN001
         """出图页拿到地图对象和图钉后，填进同一棵名称树。"""
         self._name_tree.set_document(document)
         self._name_tree.set_pins(pins)
+
+    def set_name_tree_lines(self, lines) -> None:  # noqa: ANN001
+        """出图页名称树同步手绘线。"""
+        self._name_tree.set_lines(lines)
 
     def settings(self) -> MapExportSettings:
         """当前参数。拖过的位置、线条样式和自由文字一并带上。设施走标注，不再另存一份。"""
@@ -543,7 +547,7 @@ class MapExportPreviewPane(QWidget):
                 hidden_name_keys=(
                     self._session.hidden_name_keys if self._session is not None else panel.hidden_name_keys
                 ),
-                name_visibility_rev=1,
+                name_visibility_rev=2,
                 show_annotation_lengths=(
                     True if self._session is None else self._session.show_annotation_lengths
                 ),

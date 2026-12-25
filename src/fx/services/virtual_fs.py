@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import mimetypes
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -38,19 +38,79 @@ from fx.services.vfs.spec import (
     ImportCancelled,
     VirtualFsError,
 )
+from fx.services.workspace_events import (
+    ContentVersions,
+    NodeContentChanged,
+    NodeMetaChanged,
+    NodeStructureChanged,
+    Origin,
+    WorkspaceEvents,
+    current_origin,
+)
 from fx.storage.port import StoragePort
 
 
 class VirtualFsService:
-    """协调元数据（SQLModel）与字节（StoragePort）。"""
+    """
+    协调元数据（SQLModel）与字节（StoragePort）。
 
-    def __init__(self, session: Session, storage: StoragePort) -> None:
+    ``versions`` 与 ``events`` 由 :class:`~fx.services.workspace_catalog.WorkspaceCatalog`
+    注入，整个工作区共享：每次 ``catalog.vfs()`` 都会新建一个本类实例，
+    代次若挂在实例上，另一个页签读到的代次就对不上，去重会失效。
+    """
+
+    def __init__(
+        self,
+        session: Session,
+        storage: StoragePort,
+        *,
+        versions: ContentVersions | None = None,
+        events: WorkspaceEvents | None = None,
+    ) -> None:
         self._session = session
         self._storage = storage
+        self._versions = versions
+        self._events = events
         self._repo = NodeRepository(session)
         self._bin = RecycleBinService(self)
         self._conflicts = ConflictResolver(self)
         self._importer = LocalImporter(self)
+
+    # -- 变更发布 --
+    #
+    # 发布点一律放在写库成功之后：commit 抛异常会走 rollback 分支并 raise，
+    # 永远到不了发布那一行，因此回滚不会产生事件。
+
+    def _publish_content(self, node_id: str) -> None:
+        """文件字节变了。代次由共享的 ``ContentVersions`` 分配。"""
+        if self._events is None or self._versions is None:
+            return
+        generation = self._versions.bump(node_id)
+        self._events.publish(NodeContentChanged(node_id, generation, current_origin()))
+
+    def _publish_meta(self, node_id: str, keys: Iterable[str] = ()) -> None:
+        """元数据变了。``keys`` 为空表示整份都当作变了。"""
+        if self._events is None:
+            return
+        self._events.publish(NodeMetaChanged(node_id, frozenset(keys), current_origin()))
+
+    def _publish_structure(
+        self,
+        parent_ids: Iterable[str],
+        node_ids: Iterable[str],
+        kind: str,
+    ) -> None:
+        """节点增删改移。带受影响父节点，树可以只刷新这些行。"""
+        if self._events is None:
+            return
+        self._events.publish(
+            NodeStructureChanged(
+                frozenset(parent_ids),
+                frozenset(node_ids),
+                kind,
+                current_origin(),
+            )
+        )
 
     # -- 查询 --
     def get(self, node_id: str) -> NodeDTO | None:
@@ -156,7 +216,9 @@ class VirtualFsService:
         self._session.refresh(row)
         if parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
-        return self._repo.get(row.id)  # type: ignore[return-value]
+        node = self._repo.get(row.id)
+        self._publish_structure((parent_id,), (row.id,), "created")
+        return node  # type: ignore[return-value]
 
     def create_file(
         self,
@@ -200,7 +262,10 @@ class VirtualFsService:
         self._session.refresh(row)
         if parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
-        return self._repo.get(row.id)  # type: ignore[return-value]
+        node = self._repo.get(row.id)
+        self._publish_content(row.id)
+        self._publish_structure((parent_id,), (row.id,), "created")
+        return node  # type: ignore[return-value]
 
     def create_folder_resolving_name_conflict(
         self,
@@ -270,7 +335,10 @@ class VirtualFsService:
         from fx.services.map_annotations.sidecar import relocate_sidecar_for
 
         relocate_sidecar_for(self, node_id)
-        return self._repo.get(node_id)  # type: ignore[return-value]
+        node = self._repo.get(node_id)
+        self._publish_meta(node_id, ("name",))
+        self._publish_structure((row.parent_id,), (node_id,), "renamed")
+        return node  # type: ignore[return-value]
 
     # -- 删除子树（硬删除：删 DB 行与 blob） --
     def _delete_blob_if_file(self, row: VfsNodeRow) -> None:
@@ -318,6 +386,16 @@ class VirtualFsService:
         for key in blob_keys:
             if key:
                 self._storage.remove_file(key)
+        for deleted_id in subset:
+            if self._versions is not None:
+                self._versions.forget(deleted_id)
+        # 只把「被删子树之外」的父节点交给树，子树内部的父节点自己也已经没了。
+        parent_ids = {
+            rows[i].parent_id
+            for i in subset
+            if i in rows and rows[i].parent_id and rows[i].parent_id not in subset
+        }
+        self._publish_structure(parent_ids, subset, "deleted")
 
     # -- 移动 --
     def is_descendant(self, ancestor_id: str, node_id: str) -> bool:
@@ -362,7 +440,9 @@ class VirtualFsService:
         from fx.services.map_annotations.sidecar import relocate_sidecar_for
 
         relocate_sidecar_for(self, node_id)
-        return self._repo.get(node_id)  # type: ignore[return-value]
+        node = self._repo.get(node_id)
+        self._publish_structure((old_parent_id, new_parent_id), (node_id,), "moved")
+        return node  # type: ignore[return-value]
 
     # -- 回收站（策略实现在 :class:`fx.services.vfs.recycle_bin.RecycleBinService`） --
     def find_recycle_bin_folder(self) -> NodeDTO | None:
@@ -428,6 +508,7 @@ class VirtualFsService:
                 self._session.rollback()
                 self._storage.write_bytes(node.storage_key, previous)
                 raise
+        self._publish_content(node_id)
 
     def _reject_reference_directory_parent(self, parent: NodeDTO) -> None:
         """引用目录的子项是算出来的，不能往里面新建、导入或移入真实节点。"""
@@ -449,7 +530,9 @@ class VirtualFsService:
         self._repo.save(row)
         self._session.commit()
         self._session.refresh(row)
-        return self._repo.get(node_id)  # type: ignore[return-value]
+        node = self._repo.get(node_id)
+        self._publish_meta(node_id, patch.keys())
+        return node  # type: ignore[return-value]
 
     def suggest_unique_file_name(self, parent_id: str, desired: str) -> str:
         """在指定文件夹下生成不与现有子节点冲突的文件名。"""

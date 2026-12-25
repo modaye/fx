@@ -219,6 +219,9 @@ class LineAnnotation:
     curve: bool = False
     """是否按曲线补画。顶点已经是平滑后的点列，绘制仍按折线连。"""
 
+    visible: bool = True
+    """是否画在图上。名称树关掉这一条时，预览和成品都不再画。"""
+
     @property
     def is_valid(self) -> bool:
         """至少两个不同顶点才可画。"""

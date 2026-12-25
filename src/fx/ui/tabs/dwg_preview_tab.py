@@ -34,10 +34,23 @@ from PySide6.QtWidgets import (
 from loguru import logger
 
 from fx.domain.scene_rules import FEATURE_GENERAL_PLAN_HINT
-from fx.services.cad.service import CadDocumentLoader, create_cad_canvas, release_cad_canvas
+from fx.services.cad.service import (
+    CadDocumentLoader,
+    cad_bytes_digest,
+    create_cad_canvas,
+    drop_cached_cad_document,
+    release_cad_canvas,
+    remember_cad_document,
+)
 from fx.services.crossing_net import inspect_crossing_scene, resolve_crossing_scene
 from fx.services.scene_rules import has_feature
 from fx.services.virtual_fs import VirtualFsService
+from fx.services.workspace_events import (
+    NodeContentChanged,
+    Origin,
+    SubscriptionHandle,
+    Topic,
+)
 from fx.ui.crossing_net_prefs import read_crossing_net_prefs, read_scene_rules
 from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
@@ -76,8 +89,11 @@ class DwgPreviewTab(QWidget):
         self._worker: CadDocumentLoadWorker | None = None
         self._canvas: QWidget | None = None
         self._crossing_panel: CrossingNetPanel | None = None
+        self._workbook_subscription: SubscriptionHandle | None = None
+        """点位工作簿的内容订阅。页签销毁时随 owner 一起断开。"""
         self._scene_hint: QLabel | None = None
         self._dirty = False
+        self._source_digest = ""
         self._load_seq = 0
         self._disposed = False
         """已 cleanup；用于拦截 ``QTimer.singleShot`` 延迟触发的加载。"""
@@ -154,17 +170,38 @@ class DwgPreviewTab(QWidget):
         panel.points_saved.connect(self._on_crossing_points_saved)
         self._crossing_panel = panel
         layout.addWidget(panel)
-        # 外部（Excel）改了点位工作簿：面板要丢掉缓存字节并按新内容刷新，
+        # 外部（Excel）或其它页签改了点位工作簿：面板要丢掉缓存字节并按新内容刷新，
         # 否则下次拾取会把用户在 Excel 里的删除写回去。
-        signal = getattr(self._signals, "external_content_changed", None)
         workbook = getattr(context, "data_workbook", None)
-        if signal is not None and workbook is not None:
-            signal.connect(
-                lambda node_id, wb_id=workbook.id: self._on_external_workbook_touched(node_id, wb_id)
-            )
+        if workbook is not None:
+            host_events = getattr(self._host, "workspace_events", None)
+            if host_events is not None:
+                self._workbook_subscription = host_events.subscribe(
+                    owner=self,
+                    slot=self._on_workbook_content_changed,
+                    topics={Topic.CONTENT},
+                    node_ids={workbook.id},
+                    ignore_origins={Origin.CAD_PICK},
+                    coalesce_ms=250,
+                )
+            else:
+                # 没有总线的宿主（旧接线、精简测试宿主）退回旧信号，行为不变。
+                signal = getattr(self._signals, "external_content_changed", None)
+                if signal is not None:
+                    signal.connect(
+                        lambda node_id, wb_id=workbook.id: self._on_legacy_workbook_touched(node_id, wb_id)
+                    )
 
-    def _on_external_workbook_touched(self, node_id: str, workbook_id: str) -> None:
-        """点位工作簿被外部改动时刷新面板。其它节点的改动不处理。"""
+    def _on_workbook_content_changed(self, event: object) -> None:
+        """点位工作簿内容变了：让面板丢掉缓存字节并按新内容刷新。"""
+        panel = self._crossing_panel
+        if panel is None or not isinstance(event, NodeContentChanged):
+            return
+        with contextlib.suppress(Exception):
+            panel.on_workbook_changed_externally(event.generation)
+
+    def _on_legacy_workbook_touched(self, node_id: str, workbook_id: str) -> None:
+        """没有总线时的旧路径：只处理点位工作簿自己的改动。"""
         if node_id != workbook_id:
             return
         panel = self._crossing_panel
@@ -253,12 +290,20 @@ class DwgPreviewTab(QWidget):
             refresh(lambda tab: tab.apply_crossing_points(node_id, table))
 
     def _on_crossing_workbook_changed(self, node_id: str) -> None:
-        """点位写入后让已打开的表格预览重新读取工作区字节。"""
-        signal = getattr(self._signals, "external_content_changed", None)
-        if signal is None:
+        """点位写入后刷新已打开的表格页。
+
+        有总线时由总线发布，表格订阅方按 ``cad_pick`` 忽略并走就地改格子；
+        没有总线的宿主退回旧信号，保持原行为。
+        """
+        host_events = getattr(self._host, "workspace_events", None)
+        if host_events is None:
+            signal = getattr(self._signals, "external_content_changed", None)
+            if signal is not None:
+                with contextlib.suppress(Exception):
+                    signal.emit(node_id)
             return
         with contextlib.suppress(Exception):
-            signal.emit(node_id)
+            self._host.notify_file_decoration_refresh(node_id)
 
     # ------------------------------------------------------------ 加载流程
 
@@ -282,16 +327,17 @@ class DwgPreviewTab(QWidget):
             data=payload,
         )
         self._worker = worker
-        worker.finished_ok.connect(lambda doc, path, s=seq: self._on_loaded(doc, path, s))
+        worker.finished_ok.connect(lambda doc, path, s=seq, w=worker: self._on_loaded(doc, path, s, w.source_digest))
         worker.failed.connect(lambda msg, s=seq: self._on_failed(msg, s))
         worker.finished.connect(self._on_worker_finished)
         worker.start()
 
-    def _on_loaded(self, document: Any, local_path: str, seq: int) -> None:
+    def _on_loaded(self, document: Any, local_path: str, seq: int, digest: str = "") -> None:
         """后台解析完成：在主线程把文档装进画布。"""
         if seq != self._load_seq or document is None:
             return
         del local_path  # 临时文件由 loader 统一管理，这里只需要文档句柄
+        self._source_digest = digest
 
         canvas = self._create_canvas()
         if canvas is None:
@@ -386,6 +432,9 @@ class DwgPreviewTab(QWidget):
             document.save(str(path))
             data = path.read_bytes()
             self._vfs.write_file_bytes(self._node_id, data)
+            if self._source_digest:
+                drop_cached_cad_document(self._source_digest)
+            self._source_digest = cad_bytes_digest(data)
         except Exception as exc:  # noqa: BLE001
             logger.exception("CAD 图纸写回失败: node_id={}", self._node_id)
             QMessageBox.critical(
@@ -437,7 +486,11 @@ class DwgPreviewTab(QWidget):
     def cleanup(self) -> None:
         """释放资源：停后台线程、卸载文档、删临时文件。可重复调用。"""
         self._disposed = True
+        if self._workbook_subscription is not None:
+            self._workbook_subscription.close()
+            self._workbook_subscription = None
         panel = self._crossing_panel
+        cloned = bool(panel is not None and getattr(panel, "working_from_clone", False))
         if panel is not None:
             panel.shutdown()
         worker = self._worker
@@ -460,9 +513,12 @@ class DwgPreviewTab(QWidget):
 
         canvas = self._canvas
         self._canvas = None
+        document = getattr(canvas, "document", None) if canvas is not None else None
         # 画布内部持有渲染缓存、命令状态机和视口事件过滤器；必须先卸过滤器再删除，
         # 否则关页后浮动条仍会收到 Resize/Show，事件循环里会 AttributeError。
         release_cad_canvas(canvas)
+        if document is not None and self._source_digest and not self._dirty and not cloned:
+            remember_cad_document(self._source_digest, document)
 
 
 __all__ = ["DwgPreviewTab"]

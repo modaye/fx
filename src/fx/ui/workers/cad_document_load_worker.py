@@ -14,7 +14,12 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from loguru import logger
 
-from fx.services.cad.service import CadDocumentLoader
+from fx.services.cad.service import (
+    CadDocumentLoader,
+    cad_bytes_digest,
+    remember_cad_document,
+    take_cached_cad_document,
+)
 from fx.services.virtual_fs import VirtualFsService
 
 
@@ -42,16 +47,25 @@ class CadDocumentLoadWorker(QThread):
         self._filename = filename
         self._loader = loader
         self._data = data
+        self.source_digest = ""
 
     def run(self) -> None:  # type: ignore[override]
         try:
             if self._data is not None:
                 path = self._loader.materialize_bytes(self._node_id, self._filename, self._data)
+                payload = self._data
             else:
                 path = self._loader.materialize(self._node_id, self._filename)
-            document = self._open_document(path)
+                payload = path.read_bytes()
+            digest = cad_bytes_digest(payload)
+            self.source_digest = digest
+            document = take_cached_cad_document(digest)
+            if document is None:
+                document = self._open_document(path)
             if self.isInterruptionRequested():
                 # 用户已关闭页签：不交付结果，让 Tab 自行清理临时文件。
+                if document is not None:
+                    remember_cad_document(digest, document)
                 return
             self.finished_ok.emit(document, str(path))
         except Exception as exc:  # noqa: BLE001

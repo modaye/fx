@@ -18,6 +18,7 @@ from fx.domain.dtos import NodeDTO
 from fx.services.directory_visibility import get_directory_visibility_policy
 from fx.services.excel_metadata import is_workbook_filename
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.services.workspace_events import NodeStructureChanged, Origin
 from fx.services.workspace_session import WorkspaceSession
 from fx.ui.action_registry import ActionRegistry
 from fx.ui.components.status_bar import AppStatusBar
@@ -167,18 +168,32 @@ class TreeAreaController:
     def apply_batch_created_nodes(self, node_ids: list[str]) -> None:
         """
         批量生成等场景下：按 VFS 中各新文件的 ``parent_id`` 增量插入树，避免整树重建。
+
+        批量写入是在工作线程用另一个 catalog 完成的，主工作区的代次没有推进过，
+        因此这里统一补发一次结构事件和每个文件的内容事件，让已打开的页签知道内容变了。
         """
         if self._workspace.catalog is None or self._model is None or not node_ids:
             return
         vfs = self._workspace.require_vfs()
+        parent_ids: set[str] = set()
+        inserted: list[str] = []
         for nid in node_ids:
             node = vfs.get(nid)
             if node is None:
                 continue
             parent_id = node.parent_id or ROOT_NODE_ID
+            parent_ids.add(parent_id)
+            inserted.append(nid)
             self._model.notify_node_inserted(parent_id, nid)
-            self._host.signals.external_content_changed.emit(nid)
         self._docs.refresh_folder_listings()
+        events = self._host.workspace_events
+        versions = self._workspace.versions
+        for nid in inserted:
+            events.publish_content(nid, versions.bump(nid) if versions is not None else 1, Origin.BATCH_GENERATE)
+        if parent_ids:
+            events.publish(
+                NodeStructureChanged(frozenset(parent_ids), frozenset(inserted), "created", Origin.BATCH_GENERATE)
+            )
 
     def resync_folders(self, folder_ids: Iterable[str]) -> None:
         """
@@ -248,7 +263,11 @@ class TreeAreaController:
         self._docs.refresh_folder_listings()
 
     def notify_workbook_saved(self, node_id: str) -> None:
-        """保存文件后若节点为 Excel 工作簿，刷新树中虚拟 sheet 列表缓存。"""
+        """保存文件后若节点为 Excel 工作簿，刷新树中虚拟 sheet 列表缓存。
+
+        目前没有调用方：工作簿字节变化已由 :attr:`workspace_events` 统一发布，
+        树在订阅 ``CONTENT`` 后自行刷新。保留此方法仅为兼容旧接线。
+        """
         if self._model is None or self._workspace.catalog is None:
             return
         node = self._workspace.require_vfs().get(node_id)

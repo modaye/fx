@@ -40,6 +40,7 @@ from fx.services.map_annotations.symbols import default_symbol_library
 from fx.services.ovital.model import MapDocument, SourceCrs
 from fx.services.scene_rules import has_feature
 from fx.services.virtual_fs import VirtualFsService
+from fx.services.workspace_events import Origin, origin
 from fx.ui.crossing_net_prefs import read_scene_rules
 from fx.ui.host_shell import HostShell
 from fx.ui.map_legend_sync import sync_library_from_session
@@ -240,6 +241,8 @@ class OvitalMapPreviewTab(QWidget):
         self._name_tree.pin_label_changed.connect(self._on_pin_label_changed)
         self._name_tree.pin_group_changed.connect(self._on_pin_group_changed)
         self._name_tree.pin_delete_requested.connect(self._on_pin_delete_requested)
+        self._name_tree.line_visible_changed.connect(self._on_line_visible_changed)
+        self._name_tree.line_group_changed.connect(self._on_line_group_changed)
         self._tree = self._name_tree.tree
         self._session.name_visibility_changed.connect(self._on_name_visibility_changed)
         self._session.visibility_changed.connect(self._on_visibility_changed)
@@ -438,6 +441,7 @@ class OvitalMapPreviewTab(QWidget):
         self._annotations.set_show_lengths(self._session.show_annotation_lengths)
         self._annotations.changed.connect(self._refresh_name_tree_pins)
         self._name_tree.set_pins(self._annotations.document.pins)
+        self._name_tree.set_lines(self._annotations.document.lines)
         self._canvas.set_name_visibility(self._session.name_visibility())
         self._canvas.set_visible_line_keys(self._session.visible_line_keys)
         tools_on = self._map_tools_enabled
@@ -496,6 +500,19 @@ class OvitalMapPreviewTab(QWidget):
         if self._annotations is None:
             return
         self._name_tree.set_pins(self._annotations.document.pins)
+        self._name_tree.set_lines(self._annotations.document.lines)
+
+    def _on_line_visible_changed(self, line_id: str, visible: bool) -> None:
+        """名称树开关一条手绘线。"""
+        if self._annotations is None:
+            return
+        self._annotations.set_line_visible(line_id, visible)
+
+    def _on_line_group_changed(self, visible: bool) -> None:
+        """名称树整组开关手绘线。"""
+        if self._annotations is None:
+            return
+        self._annotations.set_lines_visible(visible)
 
     def _on_name_visibility_changed(self) -> None:
         """名称树或出图页改了名称勾选，画布按同一份状态重画。"""
@@ -563,7 +580,8 @@ class OvitalMapPreviewTab(QWidget):
                 restored = read_sidecar_annotations(self._vfs, node)
             else:
                 merged = merge_annotations_into_kml(self._raw_bytes, self._annotations.document)
-                self._vfs.write_file_bytes(self._node_id, merged)
+                with origin(Origin.MAP_ANNOTATION):
+                    self._vfs.write_file_bytes(self._node_id, merged)
                 self._raw_bytes = merged
                 restored = load_annotations_for_map(self._vfs, node, merged)
         except ValueError as exc:

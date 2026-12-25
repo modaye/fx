@@ -400,7 +400,7 @@ def persist_session_sheet(session: MapSheetSession) -> None:
             legend_cells=cells,
             hidden_name_keys=session.hidden_name_keys,
             show_labels=session.name_visibility().any_line_name_visible(),
-            name_visibility_rev=1,
+            name_visibility_rev=2,
             show_annotation_lengths=session.show_annotation_lengths,
         )
     )
@@ -423,11 +423,15 @@ def _prefs_hidden_name_keys(prefs: MapExportPreviewPrefs) -> tuple[str, ...]:
     读偏好里的名称隐藏键。
 
     旧配置没写过版本号、隐藏键又是空的，按施工图默认关掉塔号和村庄名。
-    用户后来自己打开全部名称并保存后，版本号已是 1，空隐藏键就表示全部显示。
+    版本号小于 2 时，再补上设施名和乡村路名。用户按新版本保存后，以当时的勾选为准。
     """
     if prefs.name_visibility_rev < 1 and not prefs.hidden_name_keys and prefs.show_labels:
         return construction_hidden_name_keys()
-    return migrated_hidden_name_keys(
+    hidden = migrated_hidden_name_keys(
         prefs.hidden_name_keys,
         show_labels=prefs.show_labels,
     )
+    if prefs.name_visibility_rev < 2:
+        extra = construction_hidden_name_keys()
+        return tuple(sorted(set(hidden) | set(extra)))
+    return hidden

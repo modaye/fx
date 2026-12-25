@@ -70,12 +70,14 @@ def test_old_show_labels_false_hides_line_names() -> None:
 
 
 def test_construction_preset_hides_tower_and_village_names() -> None:
-    """施工平面图默认不写塔号和村庄名。"""
+    """施工平面图默认不写塔号、村庄名、设施名和乡村路名。"""
     visibility = NameVisibility(construction_hidden_name_keys())
     assert visibility.feature_name_visible(_point("p1", "N1")) is False
     assert visibility.place_name_visible("village") is False
     assert visibility.place_name_visible("city") is True
     assert visibility.line_name_visible("highway") is True
+    assert visibility.line_name_visible("track") is False
+    assert visibility.visible("pins") is False
 
 
 def test_renderer_keeps_place_mark_when_name_hidden(qapp) -> None:  # noqa: ARG001

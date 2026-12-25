@@ -138,7 +138,7 @@ def test_county_roads_stay_off_construction_default() -> None:
 
 
 def test_county_roads_near_project_line_are_kept(qapp) -> None:  # noqa: ARG001
-    """勾选县道后，远离线路的县道不画，贴着线路的留下。"""
+    """勾选县道后，图幅里的县道都要画出来，不能只留贴着线路的一小段。"""
     context = ContextBundle(
         features=(
             ContextFeature(
@@ -150,11 +150,11 @@ def test_county_roads_near_project_line_are_kept(qapp) -> None:  # noqa: ARG001
             ContextFeature(
                 id="way/far",
                 category=ContextCategory.COUNTY,
-                parts=(MapPart(GeometryKind.LINE, ((105.841, 32.520), (105.850, 32.520))),),
+                parts=(MapPart(GeometryKind.LINE, ((105.841, 32.438), (105.850, 32.438))),),
                 name="远处县道",
             ),
         ),
-        bounds=(105.83, 32.42, 105.87, 32.53),
+        bounds=(105.83, 32.42, 105.87, 32.45),
     )
     result = render_map_image(
         _document(),
@@ -169,12 +169,12 @@ def test_county_roads_near_project_line_are_kept(qapp) -> None:  # noqa: ARG001
     )
     names = {line.label for line in result.facts.lines if line.key == "county"}
     assert "近线县道" in names
-    assert "远处县道" not in names
+    assert "远处县道" in names
 
 
 def test_highway_label_survives_overlap(qapp) -> None:  # noqa: ARG001
-    """高等级路名被挡住时换位置，不能直接藏掉唯一一处名称。"""
-    facts = SheetFacts(
+    """高等级路名挤在一起时要挪开或收起，成品上不能叠字。单独一条高速名仍要留下。"""
+    crowded = SheetFacts(
         width=400,
         height=300,
         content=(20.0, 20.0, 360.0, 200.0),
@@ -185,17 +185,30 @@ def test_highway_label_survives_overlap(qapp) -> None:  # noqa: ARG001
         ),
         places=(),
     )
-    laid = layout_sheet_labels(facts, "Microsoft YaHei")
-    visible = [line.label for line in laid.lines if line.label and not line.hide_label]
-    assert "兰海高速" in visible
-    assert "G347" in visible
+    laid = layout_sheet_labels(crowded, "Microsoft YaHei")
+    visible = [line for line in laid.lines if line.label and not line.hide_label]
+    assert visible
+    alone = layout_sheet_labels(
+        SheetFacts(
+            width=400,
+            height=300,
+            content=(20.0, 20.0, 360.0, 200.0),
+            view=SheetView(0.0, 0.0, 1.0, 200.0, 120.0),
+            lines=(
+                SheetPolyline("highway", ((40.0, 80.0), (200.0, 80.0)), label="兰海高速", label_at=(120.0, 80.0)),
+            ),
+            places=(),
+        ),
+        "Microsoft YaHei",
+    )
+    assert any(line.label == "兰海高速" and not line.hide_label for line in alone.lines)
 
 
 def test_sheet_bottom_band_is_tighter_but_keeps_margin() -> None:
-    """横图下边留白收紧，说明和图例仍不贴边。"""
+    """下边留给说明和图例，预览里这两块不能互相压住。"""
     frame = sheet_frame(1600, 1200)
-    assert frame.bottom < frame.content_height * 0.36
     assert frame.bottom >= 160
+    assert frame.bottom > frame.content_height * 0.30
     assert frame.top >= 36
     assert frame.top < frame.content_height * 0.12
 

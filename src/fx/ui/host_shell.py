@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from fx.services.docx_integrity import DocxIntegrityTaskResult
     from fx.services.external_edit import ExternalEditService
     from fx.services.workspace_catalog import WorkspaceCatalog
+    from fx.services.workspace_events import WorkspaceEvents
     from fx.ui.background_tasks import BackgroundTaskBoard
     from fx.ui.components.status_bar import AppStatusBar
     from fx.ui.generation_task_center import GenerationTaskCenter
@@ -62,6 +63,10 @@ class WorkspaceHost(Protocol):
 
     def workspace_catalog(self) -> WorkspaceCatalog | None:
         """当前工作区目录；未打开时为 None。"""
+
+    @property
+    def workspace_events(self) -> WorkspaceEvents:
+        """工作区变更总线。页签用它订阅文件内容变化，不要再各自连专用信号。"""
 
     @property
     def external_edits(self) -> ExternalEditService:

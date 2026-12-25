@@ -92,6 +92,7 @@ _KEY_LINE_COLOR = "fx:lineColor"
 _KEY_LINE_WIDTH = "fx:lineWidth"
 _KEY_LINE_SHOW_LENGTH = "fx:showLength"
 _KEY_LINE_CURVE = "fx:curve"
+_KEY_LINE_VISIBLE = "fx:lineVisible"
 
 _KIND_PIN = "pin"
 _KIND_TEXT = "text"
@@ -299,6 +300,7 @@ def _write_line(folder: Element, line: LineAnnotation) -> None:
     _set_data(data, _KEY_LINE_WIDTH, f"{line.width_px:.2f}")
     _set_data(data, _KEY_LINE_SHOW_LENGTH, "1" if line.show_length else "0")
     _set_data(data, _KEY_LINE_CURVE, "1" if line.curve else "0")
+    _set_data(data, _KEY_LINE_VISIBLE, "1" if line.visible else "0")
     line_string = ET.SubElement(placemark, f"{_TAG}LineString")
     coords = " ".join(f"{lon:.8f},{lat:.8f},0" for lon, lat in line.vertices)
     ET.SubElement(line_string, f"{_TAG}coordinates").text = coords
@@ -503,6 +505,7 @@ def _read_line(placemark: Element, data: dict[str, str]) -> LineAnnotation | Non
         width_px=_read_float(data, _KEY_LINE_WIDTH, 2.0),
         show_length=data.get(_KEY_LINE_SHOW_LENGTH, "1") != "0",
         curve=data.get(_KEY_LINE_CURVE, "0") == "1",
+        visible=data.get(_KEY_LINE_VISIBLE, "1") != "0",
     )
 
 

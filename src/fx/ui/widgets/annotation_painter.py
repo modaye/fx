@@ -814,7 +814,7 @@ def paint_lines(
     """
     painter.save()
     for line in lines:
-        if not line.is_valid:
+        if not line.is_valid or not line.visible:
             continue
         points = [project(lon, lat) for lon, lat in line.vertices]
         pts = [p for p in points if p is not None]

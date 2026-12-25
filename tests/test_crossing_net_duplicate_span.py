@@ -12,7 +12,7 @@ from io import BytesIO
 from openpyxl import Workbook
 
 from fx.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.crossing_net.points_store import _read_points_from_bytes
+from fx.services.crossing_net.points_store import _read_points_from_bytes, build_crossing_point_bytes
 from fx.services.crossing_net.xlsx_cells import CrossingWorkbookView
 
 
@@ -90,6 +90,23 @@ def test_view_exposes_all_matching_rows() -> None:
     assert span_col is not None
     rows = view.find_span_rows(layout, span_col, "N159-N160")
     assert rows == [2, 3]
+
+
+def test_write_lands_on_the_row_that_already_has_points() -> None:
+    """首行同名档号是空的时，新坐标要写进已有数据的那一行。"""
+    data = _book([("N159-N160", None, None), ("N159-N160", 855.79, 256.35)])
+    table, saved = build_crossing_point_bytes(
+        data,
+        "date.xlsx",
+        "N159-N160",
+        CrossingPointKind.LEFT_TOWER,
+        XY(869.447, 201.004),
+        CrossingNetPrefs(),
+    )
+    assert table.row_1based == 3
+    assert table.points[CrossingPointKind.LEFT_TOWER] == XY(869.447, 201.004)
+    reread = _read_points_from_bytes(saved, "date.xlsx", "N159-N160", CrossingNetPrefs())
+    assert reread.points[CrossingPointKind.LEFT_TOWER] == XY(869.447, 201.004)
 
 
 def test_row_with_only_tension_counts_as_data() -> None:

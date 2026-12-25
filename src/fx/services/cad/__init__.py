@@ -8,12 +8,17 @@ from fx.services.cad.service import (
     CAD_SUFFIXES,
     CadAvailability,
     CadDocumentLoader,
+    cad_bytes_digest,
     canvas_available,
+    clear_cad_document_cache,
     create_cad_canvas,
     diagnose,
+    drop_cached_cad_document,
     harden_canvas_chrome,
     is_available,
     release_cad_canvas,
+    remember_cad_document,
+    take_cached_cad_document,
 )
 
 __all__ = [
@@ -22,10 +27,15 @@ __all__ = [
     "CAD_SUFFIXES",
     "CadAvailability",
     "CadDocumentLoader",
+    "cad_bytes_digest",
     "canvas_available",
+    "clear_cad_document_cache",
     "create_cad_canvas",
     "diagnose",
+    "drop_cached_cad_document",
     "harden_canvas_chrome",
     "is_available",
     "release_cad_canvas",
+    "remember_cad_document",
+    "take_cached_cad_document",
 ]

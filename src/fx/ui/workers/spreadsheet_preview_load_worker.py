@@ -7,6 +7,7 @@ import hashlib
 import pandas as pd
 from PySide6.QtCore import QThread, Signal
 
+from fx.services.excel.preview_cache import cached_sheet, remember_sheet
 from fx.services.excel.reader import EXCEL_PREVIEW_DATA_ROWS
 from fx.services.excel.service import SpreadsheetService
 
@@ -67,19 +68,30 @@ class SpreadsheetPreviewLoadWorker(QThread):
             "sheet_name": self._sheet_name,
             "file_format_hint": self._file_format,
         }
+        digest = hashlib.sha256(self._raw).hexdigest()
+        cached = cached_sheet(digest, self._sheet_name or "")
+        if cached is not None:
+            return cached
         if not self._is_workbook():
-            return service.load_sheet_from_bytes(self._raw, **kwargs)
+            frame = service.load_sheet_from_bytes(self._raw, **kwargs)
+            remember_sheet(digest, self._sheet_name or "", frame)
+            return frame
         preview = service.load_sheet_from_bytes(
             self._raw,
             max_data_rows=EXCEL_PREVIEW_DATA_ROWS,
             **kwargs,
         )
-        if len(preview) < EXCEL_PREVIEW_DATA_ROWS or self.isInterruptionRequested():
+        if self.isInterruptionRequested():
+            return preview
+        if len(preview) < EXCEL_PREVIEW_DATA_ROWS:
+            remember_sheet(digest, self._sheet_name or "", preview)
             return preview
         self.preview_ready.emit(preview)
         if self.isInterruptionRequested():
             return preview
-        return service.load_sheet_from_bytes(self._raw, **kwargs)
+        frame = service.load_sheet_from_bytes(self._raw, **kwargs)
+        remember_sheet(digest, self._sheet_name or "", frame)
+        return frame
 
 
 __all__ = ["SpreadsheetPreviewLoadWorker"]

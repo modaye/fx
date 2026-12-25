@@ -425,6 +425,28 @@ class AnnotationController(QObject):
         self._repaint()
         return True
 
+    def set_line_visible(self, line_id: str, visible: bool) -> bool:
+        """名称树开关一条手绘线。工具关掉时仍允许改图层显隐。"""
+        line = self._document.find_line(line_id)
+        if line is None or line.visible is visible:
+            return False
+        self._document.replace_line(replace(line, visible=visible))
+        self.changed.emit()
+        self._repaint()
+        return True
+
+    def set_lines_visible(self, visible: bool) -> None:
+        """整组打开或关掉手绘线。"""
+        changed = False
+        for line in list(self._document.lines):
+            if line.visible is visible:
+                continue
+            self._document.replace_line(replace(line, visible=visible))
+            changed = True
+        if changed:
+            self.changed.emit()
+            self._repaint()
+
     def remove_annotation(self, annotation_id: str) -> bool:
         """按 id 删除图钉、折线或说明框。"""
         if not self._tools_enabled or not annotation_id:

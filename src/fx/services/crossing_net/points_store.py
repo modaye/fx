@@ -28,7 +28,6 @@ from fx.services.crossing_net.sheet_layout import (
     CrossingSheetLayout,
     cell_display_value,
     find_sheet_name,
-    find_span_row,
     iter_span_rows,
     next_append_row,
     normalize_header_text,
@@ -384,7 +383,7 @@ def _rewrite_workbook_with_point(
         headers = _ensure_headers(ws, prefs, layout)
         layout = resolve_sheet_layout(ws, prefs)
         span_col = headers[normalize_header_text(prefs.span_column_header)]
-        row_idx = find_span_row(ws, layout, span_col, span_name, cached_ws)
+        row_idx = _workbook_write_span_row(ws, layout, span_col, span_name, prefs, cached_ws)
         if row_idx is None:
             row_idx = next_append_row(ws, layout, span_col, cached_ws)
             ws.cell(row=row_idx, column=span_col, value=span_name)
@@ -503,6 +502,8 @@ def _read_span_table_from_view(
         y_col = layout.column(field_def.header_y)
         if x_col is None or y_col is None:
             continue
+        if view.is_formula(row_idx, x_col) or view.is_formula(row_idx, y_col):
+            continue
         x = _as_float(view.value(row_idx, x_col))
         y = _as_float(view.value(row_idx, y_col))
         if x is not None and y is not None:
@@ -559,6 +560,32 @@ def _workbook_row_has_point(
     return False
 
 
+def _workbook_write_span_row(
+    ws: Worksheet,
+    layout: CrossingSheetLayout,
+    span_col: int,
+    span_name: str,
+    prefs: CrossingNetPrefs,
+    cached_ws: Worksheet | None,
+) -> int | None:
+    """
+    整本写回时落到回读会用的那一行。
+
+    同名档号有空行时，不能把新坐标写进空行，否则界面回读仍看到另一行的旧值。
+    """
+    from fx.services.crossing_net.sheet_layout import normalize_span_name
+
+    target = normalize_span_name(span_name)
+    rows = [row for row, name in iter_span_rows(ws, layout, span_col, cached_ws) if name == target]
+    if not rows:
+        return None
+    data_row = _first_row_with_data(
+        rows,
+        lambda row: _workbook_row_has_point(ws, cached_ws, row, layout, prefs),
+    )
+    return data_row if data_row is not None else rows[0]
+
+
 def _first_row_with_data(rows: list[int], has_data: Callable[[int], bool]) -> int | None:
     """
     同名档号占多行时，取第一个真正有数据的行。
@@ -584,6 +611,8 @@ def _row_has_point(
         x_col = layout.column(field_def.header_x)
         y_col = layout.column(field_def.header_y)
         if x_col is None or y_col is None:
+            continue
+        if view.is_formula(row, x_col) or view.is_formula(row, y_col):
             continue
         x = _as_float(view.value(row, x_col))
         y = _as_float(view.value(row, y_col))

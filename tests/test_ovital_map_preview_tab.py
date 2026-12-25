@@ -282,6 +282,10 @@ def test_name_tree_pin_group_uncheck_does_not_crash(qapp, vfs: VirtualFsService)
         for index in range(tree.topLevelItemCount()):
             walk(tree.topLevelItem(index))
         assert group is not None
+        # 施工图默认关掉设施名，所以先整组打开、再整组关掉，才真正走到“重填后旧节点失效”的路径。
+        group.setCheckState(0, Qt.CheckState.Checked)
+        qapp.processEvents()
+        assert tab.annotations.document.pins[0].show_label is True
         group.setCheckState(0, Qt.CheckState.Unchecked)
         qapp.processEvents()
         assert tab.annotations.document.pins[0].show_label is False

@@ -1,15 +1,15 @@
-"""读点位表只解析 zip 里的表 XML；写入一律交给 openpyxl。
+"""读点位表只解析 zip 里的表 XML。
 
-读取不需要改文件，扫一张表的 XML 比整本打开工作簿快得多，这里保留。
-写入不做手工改 XML：样式、共享字符串、数据校验、公式链都在库里维护，
-手改 zip 很容易把工作簿弄坏。写回统一走 :mod:`fx.services.excel_workbook_editor`
-的 openpyxl 通道。
+读取不需要改文件，扫一张表的 XML 比整本打开工作簿快得多。
+同一份字节会反复回读，解析结果按内容摘要缓存，避免 date.xlsx 这种宽表每次重扫。
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import zipfile
+from collections import OrderedDict
 from dataclasses import dataclass
 from io import BytesIO
 from xml.etree import ElementTree as ET
@@ -28,6 +28,8 @@ from fx.services.excel.ooxml import resolve_worksheet_zip_member
 
 _CELL_REF_RE = re.compile(r"^\$?([A-Za-z]+)\$?(\d+)$")
 _EMPTY_SPAN_STOP = 40
+_SHEET_CACHE: OrderedDict[tuple[str, str], CrossingSheetView] = OrderedDict()
+_SHEET_CACHE_LIMIT = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +39,16 @@ class CrossingSheetView:
     sheet_name: str
     cells: dict[tuple[int, int], object]
     max_row: int
+    formula_cells: frozenset[tuple[int, int]] = frozenset()
+    """仍带公式的格子。缓存值只是上次计算结果，不能当成采集坐标。"""
 
     def value(self, row: int, col: int) -> object:
         """读取显示值；空格返回 ``None``。"""
         return self.cells.get((row, col))
+
+    def is_formula(self, row: int, col: int) -> bool:
+        """这一格是不是公式。公式格留给写入覆盖，读取时不当成已采集点。"""
+        return (row, col) in self.formula_cells
 
     def layout(self, prefs: CrossingNetPrefs) -> CrossingSheetLayout:
         """按「档号」表头定位列。"""
@@ -116,6 +124,11 @@ class CrossingWorkbookView:
 
     def open_sheet(self, expected_name: str) -> CrossingSheetView | None:
         """打开指定表。表不存在或 XML 读不出来时返回 ``None``。"""
+        digest = hashlib.sha256(self._bytes).hexdigest()
+        cached = _SHEET_CACHE.get((digest, expected_name))
+        if cached is not None:
+            _SHEET_CACHE.move_to_end((digest, expected_name))
+            return cached
         try:
             with zipfile.ZipFile(BytesIO(self._bytes), "r") as zin:
                 names = _workbook_sheet_names(zin)
@@ -126,8 +139,17 @@ class CrossingWorkbookView:
                 if member is None:
                     return None
                 shared = _load_shared_strings(zin)
-                cells, max_row = _parse_sheet_cells(zin.read(member), shared)
-                return CrossingSheetView(sheet_name=sheet_name, cells=cells, max_row=max_row)
+                cells, max_row, formula_cells = _parse_sheet_cells(zin.read(member), shared)
+                view = CrossingSheetView(
+                    sheet_name=sheet_name,
+                    cells=cells,
+                    max_row=max_row,
+                    formula_cells=formula_cells,
+                )
+                _remember_sheet_view(digest, expected_name, view)
+                if sheet_name != expected_name:
+                    _remember_sheet_view(digest, sheet_name, view)
+                return view
         except (zipfile.BadZipFile, ET.ParseError, KeyError, ValueError, OSError):
             return None
 
@@ -155,9 +177,13 @@ def _load_shared_strings(zin: zipfile.ZipFile) -> list[str]:
     return values
 
 
-def _parse_sheet_cells(sheet_xml: bytes, shared: list[str]) -> tuple[dict[tuple[int, int], object], int]:
+def _parse_sheet_cells(
+    sheet_xml: bytes,
+    shared: list[str],
+) -> tuple[dict[tuple[int, int], object], int, frozenset[tuple[int, int]]]:
     root = ET.fromstring(sheet_xml)
     cells: dict[tuple[int, int], object] = {}
+    formula_cells: set[tuple[int, int]] = set()
     max_row = 0
     merges = _merge_origins(root)
     for cell in root.iter():
@@ -169,12 +195,16 @@ def _parse_sheet_cells(sheet_xml: bytes, shared: list[str]) -> tuple[dict[tuple[
             continue
         row, col = parsed
         cells[(row, col)] = _cell_display(cell, shared)
+        if _child(cell, "f") is not None:
+            formula_cells.add((row, col))
         if row > max_row:
             max_row = row
     for (row, col), origin in merges.items():
         if (row, col) not in cells and origin in cells:
             cells[(row, col)] = cells[origin]
-    return cells, max_row
+        if origin in formula_cells:
+            formula_cells.add((row, col))
+    return cells, max_row, frozenset(formula_cells)
 
 
 def _merge_origins(root: ET.Element) -> dict[tuple[int, int], tuple[int, int]]:
@@ -249,6 +279,47 @@ def _split_ref(ref: str) -> tuple[int, int] | None:
     return int(matched.group(2)), int(column_index_from_string(matched.group(1)))
 
 
+def _remember_sheet_view(digest: str, sheet_name: str, view: CrossingSheetView) -> None:
+    """记下刚解析完的点位表。只留最近几张。"""
+    key = (digest, sheet_name)
+    _SHEET_CACHE[key] = view
+    _SHEET_CACHE.move_to_end(key)
+    while len(_SHEET_CACHE) > _SHEET_CACHE_LIMIT:
+        _SHEET_CACHE.popitem(last=False)
+
+
+def clear_sheet_view_cache() -> None:
+    """测试或工作区切换时清空点位表缓存。"""
+    _SHEET_CACHE.clear()
+
+
+def remember_updated_sheet_view(
+    old_bytes: bytes,
+    new_bytes: bytes,
+    sheet_name: str,
+    updates: dict[tuple[int, int], object],
+) -> None:
+    """坐标格改完后，把新字节对应的点位表直接记下来，回读不必再扫一遍 XML。"""
+    old = CrossingWorkbookView(old_bytes).open_sheet(sheet_name)
+    if old is None:
+        return
+    cells = dict(old.cells)
+    formulas = set(old.formula_cells)
+    for key, value in updates.items():
+        cells[key] = value
+        formulas.discard(key)
+    view = CrossingSheetView(
+        sheet_name=old.sheet_name,
+        cells=cells,
+        max_row=old.max_row,
+        formula_cells=frozenset(formulas),
+    )
+    digest = hashlib.sha256(new_bytes).hexdigest()
+    _remember_sheet_view(digest, sheet_name, view)
+    if old.sheet_name != sheet_name:
+        _remember_sheet_view(digest, old.sheet_name, view)
+
+
 def _local(tag: str) -> str:
     return tag.rpartition("}")[2] if "}" in tag else tag
 
@@ -263,4 +334,6 @@ def _child(parent: ET.Element, local: str) -> ET.Element | None:
 __all__ = [
     "CrossingSheetView",
     "CrossingWorkbookView",
+    "clear_sheet_view_cache",
+    "remember_updated_sheet_view",
 ]

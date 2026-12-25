@@ -7,6 +7,7 @@ from pathlib import Path
 from fx.domain.dtos import WorkspaceSummaryDTO
 from fx.services.virtual_fs import VirtualFsService
 from fx.services.workspace_catalog import WorkspaceCatalog
+from fx.services.workspace_events import ContentVersions, WorkspaceEvents
 from fx.services.workspace_registry import WorkspaceRegistryService
 
 
@@ -42,6 +43,16 @@ class WorkspaceSession:
     def vfs(self) -> VirtualFsService | None:
         return self._catalog.vfs() if self._catalog is not None else None
 
+    @property
+    def events(self) -> WorkspaceEvents | None:
+        """当前工作区的变更总线；未打开时为 ``None``。"""
+        return self._catalog.events if self._catalog is not None else None
+
+    @property
+    def versions(self) -> ContentVersions | None:
+        """当前工作区的内容代次；未打开时为 ``None``。"""
+        return self._catalog.versions if self._catalog is not None else None
+
     def summary(self) -> WorkspaceSummaryDTO | None:
         if self._workspace_id is None:
             return None
@@ -60,8 +71,10 @@ class WorkspaceSession:
         summary = self._registry.get(workspace_id)
         if summary is None:
             raise WorkspaceSessionError(f"工作空间不存在: {workspace_id}")
-        new_catalog = WorkspaceCatalog(Path(summary.root_path))
         previous = self._catalog
+        # 换工作区时内容代次必须重来，否则旧节点的代次会让新工作区的去重判断错位。
+        versions = ContentVersions()
+        new_catalog = WorkspaceCatalog(Path(summary.root_path), versions=versions)
         self._workspace_id = workspace_id
         self._catalog = new_catalog
         self._registry.save_active_workspace_id(workspace_id)
@@ -76,6 +89,5 @@ class WorkspaceSession:
         self._workspace_id = None
         if catalog is not None:
             catalog.close()
-
 
 __all__ = ["WorkspaceSession", "WorkspaceSessionError"]

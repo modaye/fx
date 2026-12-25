@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -137,11 +138,11 @@ _SHEET_SIDE_RATIO = 0.06
 """左右留白占图宽的比例，线路不贴边。"""
 
 _SHEET_MIN_SIDE = 24
-_SHEET_TOP_RATIO = 0.08
-"""上边留给图名。比旧的一成更紧，标题上下仍留一点空隙。"""
+_SHEET_TOP_RATIO = 0.10
+"""上边留给图名。图名与上边框、内框都要留出空隙。"""
 
-_SHEET_BOTTOM_RATIO = 0.28
-"""下边留给说明和图例。收紧后线路区更大，说明和图例仍不贴边。"""
+_SHEET_BOTTOM_RATIO = 0.34
+"""下边留给说明和图例。要比说明和图例本身更高，避免预览里互相压住。"""
 
 _SHEET_MIN_TOP = 36
 _SHEET_MIN_BOTTOM = 160
@@ -609,8 +610,7 @@ def render_map_image(
 
     frame = sheet_frame(options.width, options.height)
     view = _build_view(bounds, options, frame)
-    draw_context = _thin_distant_county_roads(context, document)
-    facts = _collect_facts(feature_shapes, draw_context, context_projector, view, options, frame)
+    facts = _collect_facts(feature_shapes, context, context_projector, view, options, frame)
     image = QImage(options.width, options.height, QImage.Format.Format_RGB32)
     image.fill(_PAPER)
 
@@ -909,22 +909,40 @@ def _viewport_clip_path(
 
 _PLACE_LABEL_PRIORITY = {"city": 0, "town": 2, "village": 4}
 _LINE_LABEL_GAP_PX = 6.0
-_MAJOR_LINE_KEYS = frozenset({"highway", "national", "provincial", "river"})
-"""高等级路名和主干河名至少留一处。避让失败时换位置，不直接藏掉。"""
-_COUNTY_NEAR_PROJECT_M = 3000.0
-"""勾选县道时，只保留离项目线路这么近的段，避免灰线铺满。"""
+_LABEL_CROWD_GAP_PX = 10.0
+"""名称之间至少留这么宽。再近就算拥挤，先收起；图面放大、间距够了再显示。"""
+_LINE_LABEL_PRIORITY = {
+    "route": 0,
+    "kv": 0,
+    "highway": 1,
+    "national": 2,
+    "provincial": 3,
+    "river": 4,
+    "railway": 5,
+    "county": 6,
+    "road": 7,
+    "track": 8,
+}
+"""路名摆放顺序。高等级和带编号的路先占位置，街道名让路。"""
+_NUMBERED_ROAD_NAME = re.compile(r"^[GSX]\d", re.IGNORECASE)
 
 
 def layout_sheet_labels(
     facts: SheetFacts,
     font_family: str,
     reserved: tuple[QRectF, ...] | list[QRectF] = (),
+    *,
+    include_place: Callable[[SheetPlace], bool] | None = None,
+    include_place_name: Callable[[SheetPlace], bool] | None = None,
+    include_line_label: Callable[[SheetPolyline], bool] | None = None,
 ) -> SheetFacts:
     """
-    地名和线路名重叠时挪开；实在放不下就收起名字。
+    地名重叠时挪开；路名按默认位置摆，挨得太近就收起。
 
     符号和线条仍留在原位。市县优先于乡镇，乡镇优先于村庄。
+    路名先放高等级和带编号的路。图面放大后间距变大，原先收起的名字可以再出现。
     ``reserved`` 是设施图标和名称已经占住的框，地名和路名要躲开它们。
+    没画出来的地名和路名不占位置，避免把还能看见的名字挤掉。
     """
     occupied: list[QRectF] = list(reserved)
     places = list(facts.places)
@@ -935,6 +953,9 @@ def layout_sheet_labels(
     line_font = QFont(font_family)
     line_font.setPixelSize(14)
     line_metrics = QFontMetrics(line_font)
+    place_drawn = include_place or (lambda _place: True)
+    place_named = include_place_name or (lambda _place: True)
+    line_named = include_line_label or (lambda _line: True)
 
     order = sorted(
         range(len(places)),
@@ -947,24 +968,27 @@ def layout_sheet_labels(
     laid_places = list(places)
     for index in order:
         place = places[index]
-        if not place.name:
+        if not place_drawn(place):
+            continue
+        mark = QRectF(
+            place.x - PLACE_SIZE / 2,
+            place.y - PLACE_SIZE / 2,
+            PLACE_SIZE,
+            PLACE_SIZE,
+        )
+        if not place.name or not place_named(place):
+            occupied.append(mark)
             continue
         width = float(place_metrics.horizontalAdvance(place.name))
         height = float(place_metrics.height())
         chosen = _first_free_rect(
             _place_name_candidates(place, width, height),
             occupied,
+            gap=_LABEL_CROWD_GAP_PX,
         )
         if chosen is None:
             laid_places[index] = replace(place, hide_name=True, name_at=None)
-            occupied.append(
-                QRectF(
-                    place.x - PLACE_SIZE / 2,
-                    place.y - PLACE_SIZE / 2,
-                    PLACE_SIZE,
-                    PLACE_SIZE,
-                )
-            )
+            occupied.append(mark)
             continue
         laid_places[index] = replace(
             place,
@@ -972,32 +996,21 @@ def layout_sheet_labels(
             name_at=(chosen.x(), chosen.y() + height * 0.75),
         )
         occupied.append(chosen)
-        occupied.append(
-            QRectF(place.x - PLACE_SIZE / 2, place.y - PLACE_SIZE / 2, PLACE_SIZE, PLACE_SIZE)
-        )
+        occupied.append(mark)
 
     laid_lines = list(lines)
-    for index, line in enumerate(lines):
-        if not line.label or line.label_at is None:
-            continue
+    labeled = [
+        index
+        for index, line in enumerate(lines)
+        if line.label and line.label_at is not None and line_named(line)
+    ]
+    labeled.sort(key=lambda index: _line_label_rank(lines[index]))
+    for index in labeled:
+        line = lines[index]
         width = float(line_metrics.horizontalAdvance(line.label))
         height = float(line_metrics.height())
-        chosen = _first_free_rect(
-            _line_name_candidates(line.label_at, width, height, facts.content[0]),
-            occupied,
-        )
-        if chosen is None:
-            if line.key in _MAJOR_LINE_KEYS:
-                laid_lines[index] = replace(line, hide_label=False)
-                occupied.append(
-                    QRectF(
-                        line.label_at[0] - width - _LINE_LABEL_GAP_PX,
-                        line.label_at[1] - height * 0.35,
-                        width,
-                        height,
-                    )
-                )
-                continue
+        chosen = _line_name_box(line.label_at, width, height, facts.content[0])
+        if _rect_crowds(chosen, occupied, _LABEL_CROWD_GAP_PX):
             laid_lines[index] = replace(line, hide_label=True)
             continue
         laid_lines[index] = replace(
@@ -1008,18 +1021,27 @@ def layout_sheet_labels(
         occupied.append(chosen)
 
     laid = replace(facts, places=tuple(laid_places), lines=tuple(laid_lines))
-    return _hide_painted_label_overlaps(laid, font_family, reserved)
+    return _hide_painted_label_overlaps(
+        laid,
+        font_family,
+        reserved,
+        include_place_name=place_named,
+        include_line_label=line_named,
+    )
 
 
 def _hide_painted_label_overlaps(
     facts: SheetFacts,
     font_family: str,
     reserved: tuple[QRectF, ...] | list[QRectF],
+    *,
+    include_place_name: Callable[[SheetPlace], bool] | None = None,
+    include_line_label: Callable[[SheetPolyline], bool] | None = None,
 ) -> SheetFacts:
     """
-    按成品实际落笔的字框再查一遍。
+    按预览和成品各自落笔的字框再查一遍。
 
-    避让用的候选框和 ``drawText`` 的基线不完全相同，漏网的路名让给地名。
+    两处基线不完全相同，所以分开量。任一处叠字或挨得太近，路名让给地名和高等级路名。
     """
     place_font = QFont(font_family)
     place_font.setPixelSize(13)
@@ -1027,21 +1049,37 @@ def _hide_painted_label_overlaps(
     line_font = QFont(font_family)
     line_font.setPixelSize(14)
     line_metrics = QFontMetrics(line_font)
-    occupied: list[QRectF] = list(reserved)
+    occupied_preview: list[QRectF] = list(reserved)
+    occupied_export: list[QRectF] = list(reserved)
+    place_named = include_place_name or (lambda _place: True)
+    line_named = include_line_label or (lambda _line: True)
     for place in facts.places:
+        if not place_named(place):
+            continue
         box = _painted_place_name_box(place, place_metrics)
         if box is not None:
-            occupied.append(box)
+            occupied_preview.append(box)
+            occupied_export.append(box)
     laid_lines = list(facts.lines)
-    for index, line in enumerate(laid_lines):
-        box = _painted_line_name_box(line, line_metrics, facts.content[0])
-        if box is None:
+    labeled = [
+        index
+        for index, line in enumerate(laid_lines)
+        if line.label and line.label_at is not None and not line.hide_label and line_named(line)
+    ]
+    labeled.sort(key=lambda index: _line_label_rank(laid_lines[index]))
+    for index in labeled:
+        line = laid_lines[index]
+        preview_box = _preview_line_name_box(line, line_metrics, facts.content[0])
+        export_box = _export_line_name_box(line, line_metrics, facts.content[0])
+        if preview_box is None or export_box is None:
             continue
-        if any(box.intersects(other) for other in occupied):
-            if line.key not in _MAJOR_LINE_KEYS:
-                laid_lines[index] = replace(line, hide_label=True)
-                continue
-        occupied.append(box)
+        if _rect_crowds(preview_box, occupied_preview, _LABEL_CROWD_GAP_PX) or _rect_crowds(
+            export_box, occupied_export, _LABEL_CROWD_GAP_PX
+        ):
+            laid_lines[index] = replace(line, hide_label=True)
+            continue
+        occupied_preview.append(preview_box)
+        occupied_export.append(export_box)
     return replace(facts, lines=tuple(laid_lines))
 
 
@@ -1060,23 +1098,46 @@ def _painted_place_name_box(place: SheetPlace, metrics: QFontMetrics) -> QRectF 
     )
 
 
-def _painted_line_name_box(
+def _line_name_origin_x(
+    line: SheetPolyline,
+    metrics: QFontMetrics,
+    content_left: float,
+) -> float | None:
+    """线路名左缘。默认在锚点左侧，越出线路区时贴回内侧。"""
+    if line.hide_label or not line.label or line.label_at is None:
+        return None
+    width = float(metrics.horizontalAdvance(line.label))
+    x = line.label_at[0] - width - _LINE_LABEL_GAP
+    return max(float(content_left) + 2.0, x)
+
+
+def _preview_line_name_box(
     line: SheetPolyline,
     metrics: QFontMetrics,
     content_left: float,
 ) -> QRectF | None:
-    """线路名在成品上实际占用的字框。默认写在锚点左侧。"""
-    if line.hide_label or not line.label or line.label_at is None:
+    """预览里线路名占用的字框。"""
+    origin_x = _line_name_origin_x(line, metrics, content_left)
+    if origin_x is None or line.label_at is None:
         return None
     width = float(metrics.horizontalAdvance(line.label))
     height = float(metrics.height())
-    x = line.label_at[0] - width - _LINE_LABEL_GAP
-    x = max(float(content_left) + 2.0, x)
-    preview_top = line.label_at[1] - height * 0.35
-    export_top = line.label_at[1] - 5.0 - metrics.ascent()
-    top = min(preview_top, export_top)
-    bottom = max(preview_top + height, export_top + height)
-    return QRectF(x, top, width, bottom - top)
+    return QRectF(origin_x, line.label_at[1] - height * 0.35, width, height)
+
+
+def _export_line_name_box(
+    line: SheetPolyline,
+    metrics: QFontMetrics,
+    content_left: float,
+) -> QRectF | None:
+    """成品图上线路名占用的字框。"""
+    origin_x = _line_name_origin_x(line, metrics, content_left)
+    if origin_x is None or line.label_at is None:
+        return None
+    width = float(metrics.horizontalAdvance(line.label))
+    height = float(metrics.height())
+    top = line.label_at[1] - 5.0 - float(metrics.ascent())
+    return QRectF(origin_x, top, width, height)
 
 
 def _place_name_candidates(place: SheetPlace, width: float, height: float) -> list[QRectF]:
@@ -1097,34 +1158,44 @@ def _place_name_candidates(place: SheetPlace, width: float, height: float) -> li
     ]
 
 
-def _line_name_candidates(
+def _line_name_box(
     anchor: tuple[float, float],
     width: float,
     height: float,
     content_left: float,
-) -> list[QRectF]:
-    """线路名默认在锚点左侧，重叠时改到右侧或上下。"""
+) -> QRectF:
+    """线路名写在锚点左侧。挨得太近时收起，不挪到旁边硬塞。"""
     x, y = anchor
     left = max(content_left + 2.0, x - width - _LINE_LABEL_GAP_PX)
     top = y - height * 0.35
-    return [
-        QRectF(left, top, width, height),
-        QRectF(x + _LINE_LABEL_GAP_PX, top, width, height),
-        QRectF(left, top - height, width, height),
-        QRectF(left, top + height, width, height),
-        QRectF(x + _LINE_LABEL_GAP_PX, top - height, width, height),
-        QRectF(x + _LINE_LABEL_GAP_PX, top + height, width, height),
-        QRectF(left, top - height * 2, width, height),
-        QRectF(left, top + height * 2, width, height),
-        QRectF(x + _LINE_LABEL_GAP_PX, top - height * 2, width, height),
-        QRectF(x + _LINE_LABEL_GAP_PX, top + height * 2, width, height),
-    ]
+    return QRectF(left, top, width, height)
 
 
-def _first_free_rect(candidates: list[QRectF], occupied: list[QRectF]) -> QRectF | None:
-    """第一个不和已放文字重叠的候选框。"""
+def _line_label_rank(line: SheetPolyline) -> tuple[int, int, float]:
+    """路名摆放次序：线路等级、是否带编号、可见长度。"""
+    numbered = 0 if _NUMBERED_ROAD_NAME.match(line.label or "") else 1
+    length = 0.0
+    points = line.points
+    for start, end in zip(points, points[1:]):
+        length += math.hypot(end[0] - start[0], end[1] - start[1])
+    return (_LINE_LABEL_PRIORITY.get(line.key, 9), numbered, -length)
+
+
+def _rect_crowds(rect: QRectF, occupied: list[QRectF], gap: float) -> bool:
+    """字框和已放名称是否重叠，或近到看起来挤在一起。"""
+    padded = rect.adjusted(-gap, -gap, gap, gap)
+    return any(padded.intersects(other) for other in occupied)
+
+
+def _first_free_rect(
+    candidates: list[QRectF],
+    occupied: list[QRectF],
+    *,
+    gap: float = 0.0,
+) -> QRectF | None:
+    """第一个不和已放文字重叠、也不挤在一起的候选框。"""
     for rect in candidates:
-        if all(not rect.intersects(other) for other in occupied):
+        if not _rect_crowds(rect, occupied, gap):
             return rect
     return None
 
@@ -1698,76 +1769,6 @@ def _tile_world_quad(tx: int, ty: int, zoom: int, grid: TileGrid) -> tuple[tuple
     return tile_world_quad(tx, ty, zoom, grid)
 
 
-def _thin_distant_county_roads(
-    context: ContextBundle | None,
-    document: MapDocument | None,
-) -> ContextBundle | None:
-    """县道只留靠近项目线路的段。没有项目线时原样返回。"""
-    if context is None or document is None:
-        return context
-    anchors = _project_line_vertices(document)
-    if not anchors:
-        return context
-    kept: list[ContextFeature] = []
-    for feature in context.features:
-        if feature.category is ContextCategory.COUNTY and not _feature_near_points(
-            feature, anchors, _COUNTY_NEAR_PROJECT_M
-        ):
-            continue
-        kept.append(feature)
-    if len(kept) == len(context.features):
-        return context
-    return ContextBundle(
-        features=tuple(kept),
-        bounds=context.bounds,
-        attribution=context.attribution,
-    )
-
-
-def _project_line_vertices(document: MapDocument) -> tuple[tuple[float, float], ...]:
-    """项目折线顶点，统一到 WGS84，便于和 OSM 县道比距离。"""
-    raw: list[tuple[float, float]] = []
-    for feature in document.features:
-        for part in feature.parts:
-            if part.kind is GeometryKind.POINT:
-                continue
-            raw.extend(part.vertices)
-    if not raw:
-        return ()
-    if document.source_crs is SourceCrs.WGS84:
-        return tuple(raw)
-    import numpy as np
-
-    projector = WebMercatorProjector(document.source_crs)
-    lon = np.asarray([point[0] for point in raw], dtype=np.float64)
-    lat = np.asarray([point[1] for point in raw], dtype=np.float64)
-    wgs_lon, wgs_lat = projector._to_wgs84(lon, lat)
-    return tuple((float(x), float(y)) for x, y in zip(wgs_lon, wgs_lat, strict=True))
-
-
-def _feature_near_points(
-    feature: ContextFeature,
-    anchors: tuple[tuple[float, float], ...],
-    max_m: float,
-) -> bool:
-    """折线任一顶点靠近项目线，就视为邻近县道。"""
-    for part in feature.parts:
-        for vertex in part.vertices:
-            if any(_lonlat_distance_m(vertex, anchor) <= max_m for anchor in anchors):
-                return True
-    return False
-
-
-def _lonlat_distance_m(start: tuple[float, float], end: tuple[float, float]) -> float:
-    """两经纬度点的球面距离，单位米。"""
-    lon1, lat1 = math.radians(start[0]), math.radians(start[1])
-    lon2, lat2 = math.radians(end[0]), math.radians(end[1])
-    dlon = lon2 - lon1
-    dlat = lat2 - lat1
-    hav = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-    return 6371000.0 * 2 * math.asin(min(1.0, math.sqrt(hav)))
-
-
 def _collect_facts(
     feature_shapes: list[_Shape],
     context: ContextBundle | None,
@@ -1878,11 +1879,49 @@ def _collect_facts(
         lines=tuple(lines),
         places=places,
     )
+    include_place, include_place_name, include_line_label = _label_layout_filters(options)
     return layout_sheet_labels(
         facts,
         options.font_family,
         reserved=_pin_label_boxes(view, options),
+        include_place=include_place,
+        include_place_name=include_place_name,
+        include_line_label=include_line_label,
     )
+
+
+def _label_layout_filters(
+    options: ExportOptions,
+) -> tuple[
+    Callable[[SheetPlace], bool],
+    Callable[[SheetPlace], bool],
+    Callable[[SheetPolyline], bool],
+]:
+    """这次出图真正会画出来的地名和路名。没画的不参加拥挤避让。"""
+    cells = legend_cells_or_default(decode_legend_cells(options.legend_cells))
+    visible_lines = normalize_visible_line_keys(options.visible_line_keys, cells)
+    visible_places = normalize_visible_place_keys(options.visible_place_keys)
+    hidden = set(options.hidden_feature_ids)
+    names = _name_visibility(options)
+
+    def include_place(place: SheetPlace) -> bool:
+        if place.feature_id and place.feature_id in hidden:
+            return False
+        return not place.level or place.level in visible_places
+
+    def include_place_name(place: SheetPlace) -> bool:
+        return include_place(place) and names.place_name_visible(place.level)
+
+    def include_line_label(line: SheetPolyline) -> bool:
+        if line.feature_id and line.feature_id in hidden:
+            return False
+        if line.feature_id and f"label|{line.feature_id}" in hidden:
+            return False
+        if line.key not in visible_lines:
+            return False
+        return names.line_name_visible(line.key, feature_id=line.source_id)
+
+    return include_place, include_place_name, include_line_label
 
 
 def _pin_label_boxes(view: _View, options: ExportOptions) -> tuple[QRectF, ...]:
@@ -2783,9 +2822,13 @@ def default_title_origin(sheet_width: int, sheet_height: int, text: str, font_fa
         sheet_width,
     )
     frame = sheet_frame(sheet_width, sheet_height)
+    top_gap = 16.0
+    y = max(top_gap, (frame.top - block_h) / 2)
+    if y + block_h > frame.top - 8.0:
+        y = max(top_gap, frame.top - block_h - 8.0)
     return QPointF(
         max(8.0, (sheet_width - text_width) / 2),
-        max(4.0, (frame.top - block_h) / 2),
+        y,
     )
 
 

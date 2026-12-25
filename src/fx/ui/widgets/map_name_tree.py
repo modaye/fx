@@ -1,7 +1,7 @@
 """地图页和出图页共用的名称树。
 
-只列项目对象和设施，用来定位，并按枚开关这些名字。
-线路、河流、地名的画出和写名在图层表同一行里勾选。
+列项目对象、设施和手绘线条，用来定位，并开关这些对象。
+周边线路、河流、地名的画出和写名在图层表同一行里勾选。
 """
 
 from __future__ import annotations
@@ -12,13 +12,15 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QIcon
 from PySide6.QtWidgets import QLabel, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from fx.services.map_annotations.model import PinAnnotation
+from fx.services.map_annotations.model import LineAnnotation, PinAnnotation
 from fx.services.map_export.name_visibility import (
+    KEY_DRAWN_LINES,
     KEY_MASTER,
     KEY_PINS,
     KEY_PROJECT,
     KEY_TOWERS,
     NameVisibility,
+    drawn_line_key,
     folder_key,
     folder_prefixes,
     is_point_only,
@@ -55,11 +57,18 @@ class MapNameTree(QWidget):
     pin_delete_requested = Signal(str)
     """名称树要求删除一枚设施。参数是图钉 id。"""
 
+    line_visible_changed = Signal(str, bool)
+    """某一条手绘线的画出开关变了。``(线 id, 是否画出)``。"""
+
+    line_group_changed = Signal(bool)
+    """手绘线条这一组被整组打开或关掉。"""
+
     def __init__(self, parent: QWidget | None = None, *, locate: bool = True) -> None:
         super().__init__(parent)
         self._session: MapSheetSession | None = None
         self._document: MapDocument | None = None
         self._pins: tuple[PinAnnotation, ...] = ()
+        self._lines: tuple[LineAnnotation, ...] = ()
         self._locate = locate
         self._syncing = False
         self._check_changed = False
@@ -71,7 +80,7 @@ class MapNameTree(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        hint = QLabel("项目对象和设施。线路、河流、地名请在图层表里勾选画出和写名。", self)
+        hint = QLabel("项目对象、设施和手绘线条。周边线路、河流、地名请在图层表里勾选画出和写名。", self)
         hint.setWordWrap(True)
         hint.setProperty("secondary", True)
         layout.addWidget(hint)
@@ -156,6 +165,15 @@ class MapNameTree(QWidget):
         self._pins = incoming
         self.rebuild()
 
+    def set_lines(self, lines: Sequence[LineAnnotation] | None) -> None:
+        """换一批手绘直线、折线和曲线。勾选决定这条线画不画。"""
+        incoming = tuple(lines or ())
+        if incoming == self._lines and self._tree.topLevelItemCount():
+            self.refresh_checks()
+            return
+        self._lines = incoming
+        self.rebuild()
+
     def rebuild(self) -> None:
         """按当前对象、图钉和会话重画整棵树。"""
         expanded = self._expanded_keys()
@@ -181,6 +199,18 @@ class MapNameTree(QWidget):
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setIcon(0, Icons.map_point())
                 item.setToolTip(0, "勾选后画出这一枚设施的名称")
+            if self._lines:
+                drawn = self._group_item(root, "手绘线条", KEY_DRAWN_LINES, "group")
+                drawn.setToolTip(0, "开关用户画的直线、折线和曲线。")
+                for index, line in enumerate(self._lines, start=1):
+                    title = line.label.strip() or ("曲线" if line.curve else "折线")
+                    item = QTreeWidgetItem(drawn, [f"{title} {index}" if not line.label.strip() else title])
+                    item.setData(0, _ROLE_KIND, "line")
+                    item.setData(0, _ROLE_ID, line.id)
+                    item.setData(0, _ROLE_KEY, drawn_line_key(line.id))
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    item.setIcon(0, Icons.map_line())
+                    item.setToolTip(0, "勾选后画出这一条手绘线")
             self._apply_checks()
             if expanded:
                 self._restore_expanded(expanded)
@@ -302,6 +332,13 @@ class MapNameTree(QWidget):
                 state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
                 item.setCheckState(0, state)
                 return state
+            if kind == "line":
+                line_id = str(item.data(0, _ROLE_ID) or "")
+                line = next((entry for entry in self._lines if entry.id == line_id), None)
+                checked = bool(line and line.visible)
+                state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+                item.setCheckState(0, state)
+                return state
             if item.childCount() == 0:
                 key = str(item.data(0, _ROLE_KEY) or "")
                 checked = visibility.visible(*self._ancestor_keys(item), key)
@@ -341,6 +378,14 @@ class MapNameTree(QWidget):
             pin_id = str(item.data(0, _ROLE_ID) or "")
             if pin_id:
                 self.pin_label_changed.emit(pin_id, checked)
+            return
+        if kind == "line":
+            line_id = str(item.data(0, _ROLE_ID) or "")
+            if line_id:
+                self.line_visible_changed.emit(line_id, checked)
+            return
+        if kind == "group" and item.data(0, _ROLE_KEY) == KEY_DRAWN_LINES:
+            self.line_group_changed.emit(checked)
             return
         if kind == "group" and item.data(0, _ROLE_KEY) == KEY_PINS:
             # 先改会话。后面的信号会重填图钉，原来的树节点可能已经被删掉。

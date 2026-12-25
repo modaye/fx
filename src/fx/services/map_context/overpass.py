@@ -321,9 +321,7 @@ def _category_of(element: dict[str, Any]) -> ContextCategory | None:
         classified = _national_or_provincial(tags, highway)
         if classified is not ContextCategory.COUNTY:
             return classified
-        # 没有 G/S/X 编号的 trunk 仍按高等级路处理，避免把快速路收成县道。
-        if highway in {"trunk", "trunk_link"}:
-            return ContextCategory.HIGHWAY
+        # 没有 G/S/X 编号的 trunk 多半是城区快速路或大道，不能画进高速公路。
         return classified
     if highway in {"tertiary", "tertiary_link"}:
         return ContextCategory.COUNTY
@@ -438,6 +436,11 @@ _SHORT_RIVER_M = 400.0
 _JOIN_EPS_DEG = 1.5e-5
 """端点相接的判定，大约 1.5 米。"""
 
+_ROAD_JOIN_M = 70.0
+"""同名公路顺向断开时允许接上的最大缺口。横向错开的上下行车道不能按这个距离硬接。"""
+
+_ROAD_JOIN_ALONG = 0.75
+"""缺口方向要顺着路走。小于这个值说明是横向错位，接上会折出凸起。"""
 
 def refine_context_bundle(bundle: ContextBundle) -> ContextBundle:
     """
@@ -573,7 +576,7 @@ def _haversine_m(start: tuple[float, float], end: tuple[float, float]) -> float:
 
 
 def _join_connected_lines(features: tuple[ContextFeature, ...]) -> tuple[ContextFeature, ...]:
-    """同名、同类、端点相接的线拼成一条。无名线保持原样，避免把无关碎段粘在一起。"""
+    """同名、同类、端点相接的线拼成一条。高速公路的无名碎段也按端点接上。"""
     joinable = {
         ContextCategory.HIGHWAY,
         ContextCategory.NATIONAL,
@@ -584,18 +587,118 @@ def _join_connected_lines(features: tuple[ContextFeature, ...]) -> tuple[Context
     }
     kept: list[ContextFeature] = []
     groups: dict[tuple[ContextCategory, str], list[ContextFeature]] = {}
+    unnamed_highways: list[ContextFeature] = []
     for feature in features:
         name = feature.name.strip()
+        if feature.category is ContextCategory.HIGHWAY and not name:
+            unnamed_highways.append(feature)
+            continue
         if feature.category not in joinable or not name:
             kept.append(feature)
             continue
         groups.setdefault((feature.category, name), []).append(feature)
     for group in groups.values():
-        kept.extend(_join_group(group))
+        joined_group = _join_group(group)
+        if group and group[0].category in {
+            ContextCategory.HIGHWAY,
+            ContextCategory.NATIONAL,
+            ContextCategory.PROVINCIAL,
+        }:
+            joined_group = _join_group(joined_group, loose=True)
+        kept.extend(joined_group)
+    kept = _attach_unnamed_highways(kept, unnamed_highways)
     return tuple(sorted(kept, key=lambda item: item.id))
 
 
-def _join_group(group: list[ContextFeature]) -> list[ContextFeature]:
+def _attach_unnamed_highways(
+    features: list[ContextFeature],
+    unnamed: list[ContextFeature],
+) -> list[ContextFeature]:
+    """
+    把高速公路的无名碎段接到已有高速上。
+
+    OSM 常把匝道、立交拆成没有名称的短 way。只有顺着主线端点接上的碎段才并进高速。
+    贴在主线中段的匝道丢掉，避免图上冒出小支点。接不上的无名段也不再单独画成高速。
+    """
+    if not unnamed:
+        return features
+    highways = [feature for feature in features if feature.category is ContextCategory.HIGHWAY]
+    highways.sort(key=lambda feature: (0 if feature.name.strip() else 1, feature.id))
+    others = [feature for feature in features if feature.category is not ContextCategory.HIGHWAY]
+    pending = list(unnamed)
+    changed = True
+    while changed and pending:
+        changed = False
+        next_pending: list[ContextFeature] = []
+        for fragment in pending:
+            attached = False
+            for index, highway in enumerate(highways):
+                if not highway.name.strip():
+                    continue
+                joined = _join_feature_parts(highway, fragment)
+                if joined is None:
+                    joined = _join_feature_parts_loose(highway, fragment)
+                if joined is None:
+                    continue
+                highways[index] = joined
+                attached = True
+                changed = True
+                break
+            if not attached:
+                next_pending.append(fragment)
+        pending = next_pending
+    return others + highways
+
+
+def _join_feature_parts(host: ContextFeature, fragment: ContextFeature) -> ContextFeature | None:
+    """两段线能接上时，返回拼好的要素；名称沿用已有名称。"""
+    host_parts = [list(part.vertices) for part in host.parts if part.kind is not GeometryKind.POINT]
+    frag_parts = [list(part.vertices) for part in fragment.parts if part.kind is not GeometryKind.POINT]
+    if not host_parts or not frag_parts:
+        return None
+    for host_index, host_vertices in enumerate(host_parts):
+        for frag_vertices in frag_parts:
+            joined = _join_vertices(host_vertices, frag_vertices)
+            if joined is None:
+                continue
+            new_parts = list(host.parts)
+            new_parts[host_index] = MapPart(GeometryKind.LINE, tuple(joined))
+            return ContextFeature(
+                id=host.id,
+                category=host.category,
+                parts=tuple(new_parts),
+                name=host.name or fragment.name,
+                place=host.place,
+                tunnel=host.tunnel and fragment.tunnel,
+            )
+    return None
+
+
+def _join_feature_parts_loose(host: ContextFeature, fragment: ContextFeature) -> ContextFeature | None:
+    """无名碎段顺着主线端点、缺口不大时，收成同一条高速。"""
+    host_parts = [list(part.vertices) for part in host.parts if part.kind is not GeometryKind.POINT]
+    frag_parts = [list(part.vertices) for part in fragment.parts if part.kind is not GeometryKind.POINT]
+    if not host_parts or not frag_parts:
+        return None
+    for host_index, host_vertices in enumerate(host_parts):
+        for frag_vertices in frag_parts:
+            joined = _join_vertices(host_vertices, frag_vertices, loose=True)
+            if joined is None:
+                continue
+            new_parts = list(host.parts)
+            new_parts[host_index] = MapPart(GeometryKind.LINE, tuple(joined))
+            return ContextFeature(
+                id=host.id,
+                category=host.category,
+                parts=tuple(new_parts),
+                name=host.name or fragment.name,
+                place=host.place,
+                tunnel=host.tunnel and fragment.tunnel,
+            )
+    return None
+
+
+def _join_group(group: list[ContextFeature], *, loose: bool = False) -> list[ContextFeature]:
     """把一组同名线按端点拼接。拼不上的仍各自保留。"""
     chains: list[list[tuple[float, float]]] = []
     tunnels: list[bool] = []
@@ -612,11 +715,12 @@ def _join_group(group: list[ContextFeature]) -> list[ContextFeature]:
         merged = False
         for i in range(len(chains)):
             for j in range(i + 1, len(chains)):
-                joined = _join_vertices(chains[i], chains[j])
+                joined = _join_vertices(chains[i], chains[j], loose=loose)
                 if joined is None:
                     continue
                 chains[i] = joined
-                tunnels[i] = tunnels[i] or tunnels[j]
+                # 只有整段都是隧道才继续当隧道。主线里夹一小段隧道时，路名还要留下。
+                tunnels[i] = tunnels[i] and tunnels[j]
                 del chains[j]
                 del tunnels[j]
                 del ids[j]
@@ -643,17 +747,60 @@ def _join_group(group: list[ContextFeature]) -> list[ContextFeature]:
 def _join_vertices(
     left: list[tuple[float, float]],
     right: list[tuple[float, float]],
+    *,
+    loose: bool = False,
 ) -> list[tuple[float, float]] | None:
     """两段线端点靠近时接成一串。接不上返回 ``None``。"""
-    if _near(left[-1], right[0]):
-        return left + right[1:]
-    if _near(left[-1], right[-1]):
-        return left + list(reversed(right[:-1]))
-    if _near(left[0], right[-1]):
-        return right + left[1:]
-    if _near(left[0], right[0]):
-        return list(reversed(right)) + left[1:]
+    if _near(left[-1], right[0]) or (loose and _collinear_gap(left, right, left_end=True, right_end=False)):
+        return left + right[1:] if _near(left[-1], right[0]) else left + right
+    if _near(left[-1], right[-1]) or (loose and _collinear_gap(left, right, left_end=True, right_end=True)):
+        return left + list(reversed(right[:-1])) if _near(left[-1], right[-1]) else left + list(reversed(right))
+    if _near(left[0], right[-1]) or (loose and _collinear_gap(left, right, left_end=False, right_end=True)):
+        return right + left[1:] if _near(left[0], right[-1]) else right + left
+    if _near(left[0], right[0]) or (loose and _collinear_gap(left, right, left_end=False, right_end=False)):
+        return list(reversed(right)) + left[1:] if _near(left[0], right[0]) else list(reversed(right)) + left
     return None
+
+
+def _collinear_gap(
+    left: list[tuple[float, float]],
+    right: list[tuple[float, float]],
+    *,
+    left_end: bool,
+    right_end: bool,
+) -> bool:
+    """两段同名路是否只是顺向断开了一小截，而不是上下行横向错开。"""
+    if len(left) < 2 or len(right) < 2:
+        return False
+    left_point = left[-1] if left_end else left[0]
+    left_prev = left[-2] if left_end else left[1]
+    right_point = right[-1] if right_end else right[0]
+    right_next = right[-2] if right_end else right[1]
+    gap = _haversine_m(left_point, right_point)
+    if gap <= 1.5 or gap > _ROAD_JOIN_M:
+        return False
+    left_heading = _heading(left_prev, left_point) if left_end else _heading(left_point, left_prev)
+    right_heading = _heading(right_next, right_point) if right_end else _heading(right_point, right_next)
+    # OSM 常把同一条路的两段按相反方向数字化。方向相反但都顺着缺口，仍应接上。
+    if abs(_dot(left_heading, right_heading)) < _ROAD_JOIN_ALONG:
+        return False
+    connector = _heading(left_point, right_point)
+    return abs(_dot(left_heading, connector)) >= _ROAD_JOIN_ALONG
+
+
+def _heading(start: tuple[float, float], end: tuple[float, float]) -> tuple[float, float]:
+    """端点附近的方向。长度为零时返回零向量。"""
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    length = math.hypot(dx, dy)
+    if length <= 0:
+        return (0.0, 0.0)
+    return (dx / length, dy / length)
+
+
+def _dot(left: tuple[float, float], right: tuple[float, float]) -> float:
+    """两个方向的相近程度。"""
+    return left[0] * right[0] + left[1] * right[1]
 
 
 def _near(left: tuple[float, float], right: tuple[float, float]) -> bool:
@@ -940,16 +1087,36 @@ def _read_covering_cache(bounds: tuple[float, float, float, float]) -> ContextBu
         if bundle is None or bundle.is_empty:
             continue
         cached_bounds = _payload_bounds(payload, bundle)
-        if not _bounds_cover(cached_bounds, needed):
+        # 旧缓存没记下查询盒，只能用要素外包。视口比外包大几百米时仍应沿用，
+        # 否则离线打开会整层丢掉周边道路。
+        slack = 1e-4 if payload.get("fx_bounds") else 0.01
+        if not _bounds_cover(cached_bounds, needed, slack=slack):
             continue
         assert cached_bounds is not None
         area = max(0.0, cached_bounds[2] - cached_bounds[0]) * max(0.0, cached_bounds[3] - cached_bounds[1])
-        if area > best_area:
+        # 选刚好盖住当前范围的最小缓存，避免把整座城市的旧结果整包拿来。
+        if best is None or area < best_area:
             best = bundle
             best_area = area
     if best is not None:
+        best = _clip_bundle_to_bounds(best, needed)
         logger.debug("地图上下文命中覆盖缓存: 要素 {} 个", len(best.features))
+        # 裁完一个要素都不剩，说明这份旧缓存盖住的是查询盒，里面的路却不在当前范围。
+        # 这时不能当成命中，否则周边道路会整层消失，也不会再去查本地或联网。
+        if best.is_empty:
+            return None
     return best
+
+
+def _clip_bundle_to_bounds(
+    bundle: ContextBundle,
+    bounds: tuple[float, float, float, float],
+) -> ContextBundle:
+    """只保留与当前查询范围相交的要素。横穿工地的长线仍留下。"""
+    from fx.services.map_context.offline import _feature_intersects
+
+    kept = tuple(feature for feature in bundle.features if _feature_intersects(feature, bounds))
+    return ContextBundle(features=kept, bounds=bounds, attribution=bundle.attribution)
 
 
 def fetch_context(

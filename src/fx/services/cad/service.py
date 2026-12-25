@@ -22,9 +22,11 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib
 import os
 import tempfile
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -210,6 +212,41 @@ def canvas_available() -> bool:
     return is_available()
 
 
+_CAD_DOCUMENT_CACHE: OrderedDict[str, object] = OrderedDict()
+_CAD_DOCUMENT_CACHE_LIMIT = 4
+
+
+def cad_bytes_digest(data: bytes) -> str:
+    """图纸字节的内容摘要，用来判断关掉再打开的是不是同一份图。"""
+    return hashlib.sha256(data).hexdigest()
+
+
+def take_cached_cad_document(digest: str) -> object | None:
+    """取出上次关掉时留下的未改动图纸。取出后缓存不再持有，避免两页共用一份文档。"""
+    document = _CAD_DOCUMENT_CACHE.pop(digest, None)
+    return document
+
+
+def remember_cad_document(digest: str, document: object) -> None:
+    """页签关闭且图纸没改过时留下解析结果，下次打开不必重新解析。"""
+    if not digest or document is None:
+        return
+    _CAD_DOCUMENT_CACHE[digest] = document
+    _CAD_DOCUMENT_CACHE.move_to_end(digest)
+    while len(_CAD_DOCUMENT_CACHE) > _CAD_DOCUMENT_CACHE_LIMIT:
+        _CAD_DOCUMENT_CACHE.popitem(last=False)
+
+
+def drop_cached_cad_document(digest: str) -> None:
+    """图纸已改写或即将被改写时丢掉缓存。"""
+    _CAD_DOCUMENT_CACHE.pop(digest, None)
+
+
+def clear_cad_document_cache() -> None:
+    """测试或工作区切换时清空。"""
+    _CAD_DOCUMENT_CACHE.clear()
+
+
 class CadDocumentLoader:
     """
     把 VFS 节点字节落成本地临时文件，再交给 ``cadcore`` 打开。
@@ -285,10 +322,15 @@ __all__ = [
     "CAD_SUFFIXES",
     "CadAvailability",
     "CadDocumentLoader",
+    "cad_bytes_digest",
     "canvas_available",
+    "clear_cad_document_cache",
     "create_cad_canvas",
     "diagnose",
+    "drop_cached_cad_document",
     "harden_canvas_chrome",
     "is_available",
     "release_cad_canvas",
+    "remember_cad_document",
+    "take_cached_cad_document",
 ]
