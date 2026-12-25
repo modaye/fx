@@ -37,20 +37,23 @@ def _read_qss_if_exists(path: Path) -> str:
 
 # 样式表里的占位符 → ``resources/icons`` 下的文件名。
 # Qt 的 ``url()`` 不会按包路径解析，加载时换成绝对路径。
-_CHECKBOX_ICON_TOKENS: dict[str, str] = {
+_ICON_TOKENS: dict[str, str] = {
     "@fx-checkbox-check": "checkbox-check.svg",
     "@fx-checkbox-dash": "checkbox-dash.svg",
+    "@fx-tab-close-hover": "tab-close-hover.svg",
+    "@fx-tab-close": "tab-close.svg",
 }
 
 
-def _bind_checkbox_indicator_icons(qss: str) -> str:
-    """把复选框标记的占位符换成包内 SVG 绝对路径。
+def _bind_icon_tokens(qss: str) -> str:
+    """把样式表里的图标占位符换成包内 SVG 绝对路径。
 
-    自定义 ``QCheckBox::indicator`` 不再走系统绘制，选中态的白色勾和半选态的
-    白色短横都要由样式表的 ``image`` 提供。图标缺失时留空，选中态仍保留蓝底。
+    自定义 ``QCheckBox::indicator`` 与 ``QTabBar::close-button`` 不再走系统绘制，
+    勾、短横和关闭叉号都要由样式表的 ``image`` 提供。图标缺失时留空。
+    先替换较长的 ``@fx-tab-close-hover``，避免被 ``@fx-tab-close`` 截断。
     """
     icons_dir = package_resources_dir() / "icons"
-    for token, filename in _CHECKBOX_ICON_TOKENS.items():
+    for token, filename in _ICON_TOKENS.items():
         icon = icons_dir / filename
         target = icon.resolve().as_posix() if icon.is_file() else ""
         qss = qss.replace(token, target)
@@ -64,7 +67,7 @@ def _stylesheet_from_package(*filenames: str) -> str:
     for name in filenames:
         text = _read_qss_if_exists(res / name)
         if name == "style.qss":
-            text = _bind_checkbox_indicator_icons(text)
+            text = _bind_icon_tokens(text)
         if text.strip():
             parts.append(text)
     return "\n".join(parts)
