@@ -12,7 +12,7 @@ from PySide6.QtCore import QPointF
 from PySide6.QtGui import QUndoCommand, QUndoStack
 
 if TYPE_CHECKING:
-    from fx.features.map.infrastructure.map_export.sheet_edit import LegendCell, LineStyle, TextStyle
+    from fx.features.map.application.api import LegendCell, LineStyle, TextStyle
     from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 __all__ = [

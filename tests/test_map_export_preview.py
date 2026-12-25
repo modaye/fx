@@ -19,7 +19,9 @@ from fx.ui.workers.map_export_worker import MapExportWorker
 def isolated_export_prefs(tmp_path, monkeypatch: pytest.MonkeyPatch) -> QSettings:
     """预览配置写到临时文件，避免测试改到用户本机上记住的导出设置。"""
     store = QSettings(str(tmp_path / "map_export_preview.ini"), QSettings.Format.IniFormat)
-    monkeypatch.setattr("fx.ui.map_export_prefs.QSettings", lambda: store)
+    from fx.presentation.adapters.qt_settings import QtSettingsStore
+
+    monkeypatch.setattr("fx.ui.map_export_prefs.user_settings", lambda: QtSettingsStore(store))
     return store
 
 _KML = """<?xml version="1.0" encoding="UTF-8"?>

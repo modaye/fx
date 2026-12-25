@@ -23,7 +23,7 @@ MIME_NODE_IDS = "application/x-fx-node-ids"
 
 def _visible_child_ids(vfs: VirtualFsService, parent_id: str) -> list[str]:
     """目录树上看得到的子节点。旁路标注文件不参与行号计算。"""
-    from fx.features.map.infrastructure.map_annotations.sidecar import visible_nodes
+    from fx.features.map.application.api import visible_nodes
 
     return [node.id for node in visible_nodes(list(vfs.list_children_ordered(parent_id)))]
 

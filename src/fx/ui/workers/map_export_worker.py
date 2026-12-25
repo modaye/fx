@@ -194,7 +194,7 @@ def surrounding_query_bounds(document, options: ExportOptions) -> tuple[float, f
     框选导出时只查框选这一块。有斜框四角时按四角取经纬度外包，
     不再用走廊放平后放大的外接盒。
     """
-    from fx.features.map.infrastructure.ovital.projection import mercator_to_lonlat
+    from fx.features.map.application.api import mercator_to_lonlat
 
     if options.viewport_quad and len(options.viewport_quad) >= 4:
         xs = [float(point[0]) for point in options.viewport_quad[:4]]
@@ -218,7 +218,7 @@ def surrounding_query_bounds(document, options: ExportOptions) -> tuple[float, f
     bounds = document.bounds()
     if bounds is None:
         return None
-    from fx.features.map.infrastructure.ovital.projection import lonlat_bounds_to_wgs84
+    from fx.features.map.application.api import lonlat_bounds_to_wgs84
 
     crs = options.source_crs or document.source_crs
     return lonlat_bounds_to_wgs84(bounds, crs)

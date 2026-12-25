@@ -91,7 +91,9 @@ def isolate_map_runtime_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     reset_default_symbol_library(tmp_path / "symbols")
     store = QSettings(str(tmp_path / "map_export_preview.ini"), QSettings.Format.IniFormat)
-    monkeypatch.setattr("fx.ui.map_export_prefs.QSettings", lambda *_args, **_kwargs: store)
+    from fx.presentation.adapters.qt_settings import QtSettingsStore
+
+    monkeypatch.setattr("fx.ui.map_export_prefs.user_settings", lambda: QtSettingsStore(store))
     try:
         yield
     finally:

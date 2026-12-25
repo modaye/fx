@@ -161,7 +161,7 @@ Domain 不依赖 PySide6、SQLModel
 |---|---|---|
 | VFS 直接使用 ORM 行 | `core/vfs/service.py` | 用例层不只通过 `NodeRepository` 的 DTO 访问数据库 |
 | CAD 页装配封网面板 | `features/cad/presentation/dwg_preview_tab.py` | CAD 预览页组合跨越封网面板；面板自己只调用 Application API |
-| 地图预览仍直接使用基础设施类型 | 部分 UI Widget 与出图对话框 | 出图 Worker 已改走 `features/map/application/api.py`；交互编辑仍依赖渲染与标注模型 |
+| 地图 Application API 仍转出基础设施类型 | `features/map/application/api.py` | 界面只依赖 Application API；标注与渲染模型尚未拆成独立 Domain |
 
 `HostShell` 用 Protocol 声明主窗口能力，避免页签用 `getattr` 试探。测试 `tests/test_host_shell_protocol.py` 校验 `MainWindow` 具备全部成员。`MainWindow` 不继承该协议。部分页签和动作仍保留 `getattr`。
 
@@ -211,7 +211,7 @@ oar-ocr-json         stdin/stdout JSON 行协议
 - 导航页 `NavigationPanelTab` 不可关闭
 - 状态栏承担消息和后台任务进度
 - 主菜单与工具栏由 `MainWindowChrome` 直接接线，不走右键动作注册表
-- 窗口几何和分割比例存在 `QSettings`
+- 窗口几何和分割比例经 Qt Settings Adapter 写入本机配置
 
 打开工作空间的顺序：
 
@@ -327,7 +327,7 @@ blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_jour
 
 导入、批量生成、证件扫描打开工作线程会话时，带上当前 Catalog 的 `versions`、`events`、`workspace_id` 和 `generation`。写入前校验这次打开是否仍有效；工作区已切换则拒绝旧任务写入。批量生成结束后，树仍按新节点增量插入，并补发结构事件，因为结构主题目前没有生产订阅方。导入结束后主会话失效并刷新树。
 
-`WorkspaceSnapshots` 已实现按代次缓存只读字节，但生产代码没有调用 `read_snapshot`。
+`WorkspaceSnapshots` 按代次缓存只读字节。`WorkspaceCatalog.read_snapshot` 供调用方复用同一代内容；当前界面主路径仍直接读 VFS 字节。
 
 ### 8.2 另一条应用信号
 
@@ -356,7 +356,7 @@ blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_jour
 
 同一文件再次打开会复用地签。地图出图页、任务中心、筛选页不经过这张注册表。
 
-当前表格页是只读预览：可配置可见列、勾选行做批量生成和变量求解，不提供单元格编辑。`excel_workbook_editor` 仍被跨越封网写点位复用。`ExcelRecalcWorker` 有实现，表格页没有调用它。
+当前表格页是只读预览：可配置可见列、勾选行做批量生成和变量求解，不提供单元格编辑。`excel_workbook_editor` 仍被跨越封网写点位复用。
 
 ### 9.2 右键动作
 
@@ -389,7 +389,7 @@ blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_jour
 - 双层 PDF：`layer` 用 Office 导出 PDF，再栅格化，再 OCR 出透明文字层
 - 合并、完整性检查、Word 比对分别由右键动作触发。比对依赖 `fx-word-diff`
 
-仓库里仍保留 `docx_html.py`、LibreOffice 转换和 Word OLE 预览实现，当前预览与转换主路径没有调用它们。
+Word 预览走 `QWebView` 与 `docx-preview`。转 PDF 走 `docx2pdf` 与 Excel COM。
 
 ### 10.2 外部编辑
 
@@ -463,7 +463,7 @@ CAD 页在路径命中后挂出点位面板。用户可拾取点位、写回数�
 | 配置 | 存放 | 作用 |
 |---|---|---|
 | `config.toml`、`.env`、`FX_*` | 启动目录 | 仅 `debug` 和隐藏目录规则。优先级为环境变量、`.env`、`config.toml`、默认值 |
-| QSettings | 本机用户配置 | 窗口布局，以及 `preferences/` 下的业务偏好 |
+| QSettings | 本机用户配置 | 经 `presentation/adapters/qt_settings.py` 读写窗口布局和 `preferences/` 业务偏好 |
 | 证件 JSON | `.fx/` | 有效期规则、抽取规则、证件档案、字段规则 |
 | 工作空间数据 | `.fx/workspaces/<id>/` | 虚拟树和文件内容 |
 | OCR 可执行文件 | 环境变量或发行目录 | `LAYER_OAROCR_EXE`、`FX_LAYER_OAROCR_EXE` |
@@ -577,7 +577,7 @@ OCR 可执行文件、其 DLL、`poppler-24.02.0` 复制到 exe 同级，不打�
 7. **数据根绑定启动目录。** 从不同工作目录启动会得到另一套 `.fx`。这对便携使用方便，对「用户以为数据跟着程序走」则容易误解。
 8. **发行对原生 wheel 和本机 Office 的绑定。** CAD、Word 比对、注册码、COM 转换都不能按纯 Python 跨平台理解。`fx-word-diff` 的可重建源码当前不在工作区。
 9. **授权强度有限。** 默认 HMAC 密钥在源码中，跳过开关由环境变量控制。适合作为使用许可，不适合作为对抗篡改的唯一措施。
-10. **隐藏的死代码路径。** Word HTML 预览、LibreOffice 转换、OLE 预览、表格重算 worker、快照读取接口仍在仓库中，但不是当前主路径。评审时不要把它们算进已交付架构。
+10. **快照读取尚未接入界面主路径。** `read_snapshot` 已实现并有测试，页签仍直接读 VFS 字节。
 11. **地图出图会访问外部网络。** 瓦片源的许可和条款并不相同。高德抓取在现有说明中被标为违约风险，商业交付需要另选有授权的底图。
 
 ---

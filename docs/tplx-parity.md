@@ -60,7 +60,7 @@ py-tplx 的 `ui/file_action_registry.py` 聚合大量基于路径的动作（另
 | 统一 `FileActionContext`（document_ops、spreadsheet、fs、策略） | 有 | 无对等抽象 | **未实现** |
 | `FileImportWorker` / `VfsImportWorker`（后台导入 + 进度） | 有 | `LocalImportWorker` + 状态栏；**待导入文件数在子线程统计**（避免主线程大目录 `rglob`）；**关闭窗口时可协作取消**（`requestInterruption` + `VirtualFsService.ImportCancelled`）；无双 Worker 拆分 | **部分实现** |
 | `WorkspaceExportWorker` / `WorkspaceImportWorker` | 有 | 同步 + 状态栏任务 | **部分实现**（缺后台线程与细粒度进度） |
-| `DocumentOperationsService`（LibreOffice 转 PDF、python-docx 合并等） | `services/document_operations_service.py` | `fx/services/document_ops.py`：单文件转 PDF **默认 docx2pdf**（可选保留 `convert_docx_to_pdf` LibreOffice）、`docxcompose` 合并 Word、`pypdf` 合并 PDF | **部分实现**（同步调用、无独立 Service 门面层） |
+| `DocumentOperationsService`（LibreOffice 转 PDF、python-docx 合并等） | `services/document_operations_service.py` | `fx/features/document_ops/infrastructure/document_ops.py`：单文件转 PDF 走 `docx2pdf`，`docxcompose` 合并 Word，`pypdf` 合并 PDF | **部分实现**（同步调用、无独立 Service 门面层） |
 | 上下文菜单中的「导出 PDF / 合并」等 | 注册表驱动 | `document_actions/`（pdf_export、merge、folder_export、multi_file_convert）；**树与文件夹表**均可弹出（受 `applies_to` 限制） | **部分实现** |
 
 ---

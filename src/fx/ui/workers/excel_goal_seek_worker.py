@@ -19,7 +19,7 @@ class ExcelGoalSeekWorker(QThread):
 
     若传入 ``workbook_path``（例如外部 Excel 已打开的临时副本），则直接在该路径上求解并
     读回，避免另写一份临时文件导致「预览已更新、外部窗口仍是旧值」。
-    否则将 ``workbook_bytes`` 写入临时文件再求解（与 :class:`ExcelRecalcWorker` 相同，COM 仅在子线程）。
+    否则将 ``workbook_bytes`` 写入临时文件再求解，COM 仅在子线程执行。
     """
 
     progress = Signal(int, int, str)

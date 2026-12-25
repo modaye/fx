@@ -147,6 +147,34 @@ def test_core_modules_have_no_import_cycles() -> None:
     assert cycles == []
 
 
+def test_ui_does_not_import_map_infrastructure() -> None:
+    offenders: list[str] = []
+    for path in (SRC / "ui").rglob("*.py"):
+        for module in _imports(path):
+            if module.startswith("fx.features.map.infrastructure"):
+                offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+
+
+def test_qsettings_is_only_constructed_in_adapter() -> None:
+    allowed = SRC / "presentation" / "adapters" / "qt_settings.py"
+    offenders: list[str] = []
+    for path in SRC.rglob("*.py"):
+        if path == allowed:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "QSettings(" in text:
+            offenders.append(str(path.relative_to(SRC)))
+        for module in _imports(path):
+            if module == "PySide6.QtCore":
+                tree = ast.parse(text, filename=str(path))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom) and node.module == "PySide6.QtCore":
+                        if any(alias.name == "QSettings" for alias in node.names):
+                            offenders.append(f"{path.relative_to(SRC)} imports QSettings")
+    assert offenders == []
+
+
 def test_map_renderer_does_not_import_ui_widgets() -> None:
     renderer = FEATURES / "map" / "infrastructure" / "map_export" / "renderer.py"
     text = renderer.read_text(encoding="utf-8")

@@ -1,6 +1,6 @@
 """配置与节点扩展字段的所有权规则。
 
-本阶段只冻结分类，不改写历史 QSettings 调用点。
+读写入口见 :mod:`fx.core.settings.store` 与 Qt Adapter。
 """
 
 from __future__ import annotations

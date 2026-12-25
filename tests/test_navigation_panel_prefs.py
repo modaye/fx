@@ -30,7 +30,9 @@ from fx.ui.navigation_panel_prefs import (
 def isolated_nav_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> QSettings:
     ini = tmp_path / "nav_panel.ini"
     store = QSettings(str(ini), QSettings.Format.IniFormat)
-    monkeypatch.setattr("fx.ui.navigation_panel_prefs.QSettings", lambda: store)
+    from fx.presentation.adapters.qt_settings import QtSettingsStore
+
+    monkeypatch.setattr("fx.ui.navigation_panel_prefs.user_settings", lambda: QtSettingsStore(store))
     return store
 
 

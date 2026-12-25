@@ -12,12 +12,13 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSettings
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
 from fx.paths import get_app_data_dir
-from fx.features.map.infrastructure.map_annotations.symbols import ALLOWED_SUFFIXES
-from fx.features.map.infrastructure.map_export.sheet_edit import TextStyle
+from fx.presentation.adapters.qt_settings import user_settings
+from fx.features.map.application.api import ALLOWED_SUFFIXES
+from fx.features.map.application.api import TextStyle
 
 __all__ = [
     "MapExportPreviewPrefs",
@@ -92,7 +93,7 @@ class MapExportPreviewPrefs:
 
 def load_map_export_preview_prefs() -> MapExportPreviewPrefs | None:
     """读上次的预览配置。还没存过，或内容损坏时返回 ``None``。"""
-    raw = QSettings().value(_SETTINGS_KEY, "")
+    raw = user_settings().value(_SETTINGS_KEY, "")
     if not raw:
         return None
     try:
@@ -106,7 +107,7 @@ def load_map_export_preview_prefs() -> MapExportPreviewPrefs | None:
 
 def save_map_export_preview_prefs(prefs: MapExportPreviewPrefs) -> None:
     """写回预览配置。失败时静默跳过，不打断正在导出的操作。"""
-    QSettings().setValue(_SETTINGS_KEY, json.dumps(_to_payload(prefs), ensure_ascii=False))
+    user_settings().setValue(_SETTINGS_KEY, json.dumps(_to_payload(prefs), ensure_ascii=False))
 
 
 def copy_legend_icon(source: Path) -> str:
@@ -307,7 +308,7 @@ def _legend_cell_rows(value: object) -> tuple[tuple[str, str, str, str, str, flo
         if not kind or role not in {"marker", "place", "line", "north"}:
             continue
         if role == "marker":
-            from fx.features.map.infrastructure.map_export.sheet_edit import canonical_marker_kind
+            from fx.features.map.application.api import canonical_marker_kind
 
             kind = canonical_marker_kind(kind)
         rows.append((kind, str(item[1]), role, str(item[3]), str(item[4]), width))

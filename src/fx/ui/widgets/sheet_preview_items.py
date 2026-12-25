@@ -24,9 +24,9 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsTextItem, QStyleOptionGraphicsItem, QWidget
 
-from fx.features.map.infrastructure.map_annotations.geodesy import format_distance_m, path_length_m
-from fx.features.map.infrastructure.map_annotations.model import LineAnnotation
-from fx.features.map.infrastructure.map_export.sheet_edit import MARKER_SIZE, PLACE_SIZE, TextStyle, marker_icon_name
+from fx.features.map.application.api import format_distance_m, path_length_m
+from fx.features.map.application.api import LineAnnotation
+from fx.features.map.application.api import MARKER_SIZE, PLACE_SIZE, TextStyle, marker_icon_name
 from fx.features.map.drawing.annotation_painter import _paint_length_label, icon_geometry, length_label_rect
 
 _FONT = "Microsoft YaHei"

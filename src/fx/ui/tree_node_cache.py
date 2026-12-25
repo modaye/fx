@@ -69,7 +69,7 @@ class TreeNodeCache:
         return True
 
     def filter_nodes(self, nodes: list[NodeDTO]) -> list[NodeDTO]:
-        from fx.features.map.infrastructure.map_annotations.sidecar import visible_nodes
+        from fx.features.map.application.api import visible_nodes
 
         nodes = visible_nodes(nodes)
         if self._visibility is None:

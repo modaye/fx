@@ -12,7 +12,6 @@ from pathlib import Path
 from PySide6.QtCore import (
     QLibraryInfo,
     QModelIndex,
-    QSettings,
     Qt,
     QTranslator,
 )
@@ -30,6 +29,7 @@ from fx.constants import DEFAULT_WORKSPACE_DISPLAY_NAME
 from fx.domain.dtos import NodeDTO
 from fx.license_gate import EXPIRY_WARNING_DAYS, license_summary
 from fx.paths import get_app_data_dir
+from fx.presentation.adapters.qt_settings import user_settings
 from fx.ui.signals import AppSignals
 from fx.core.workspace.catalog import WorkspaceCatalog
 from fx.services.workspace_events import (
@@ -541,11 +541,9 @@ class MainWindow(QMainWindow):
     # -- 标题、导航面板与已打开数据表的批量刷新 --
     def _refresh_after_imported_settings(self) -> None:
         """工作空间备份里的应用设置写回之后，让已经打开的界面跟上。"""
-        from PySide6.QtCore import QSettings
-
         from fx.ui.user_preferences import apply_ocr_engine_preferences
 
-        QSettings().sync()
+        user_settings().sync()
         apply_ocr_engine_preferences()
         self.apply_main_window_title()
         self.refresh_navigation_panel_actions()
@@ -596,7 +594,7 @@ class MainWindow(QMainWindow):
 
     def _restore_layout_state(self) -> None:
         """从 QSettings 恢复窗口几何与分割条比例。"""
-        s = QSettings()
+        s = user_settings()
         g = s.value("main_window/geometry")
         if g is not None:
             self.restoreGeometry(g)
@@ -757,7 +755,7 @@ class MainWindow(QMainWindow):
         if not self._docs.close_all_tabs():
             event.ignore()
             return
-        s = QSettings()
+        s = user_settings()
         s.setValue("main_window/geometry", self.saveGeometry())
         s.setValue("main_window/splitter_state", self._splitter.saveState())
         self._workspace.begin_quiesce()
@@ -883,11 +881,13 @@ def launch() -> None:
 
     initialize_qt_webview()
     from fx.features.map.sidecar_hooks import register_map_sidecar_hooks
+    from fx.presentation.adapters.qt_settings import install_qt_settings_store
 
     register_map_sidecar_hooks()
     app = QApplication(sys.argv)
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")
+    install_qt_settings_store()
 
     from fx.ui.user_preferences import apply_ocr_engine_preferences
 

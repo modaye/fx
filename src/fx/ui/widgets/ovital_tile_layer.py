@@ -36,7 +36,7 @@ from PySide6.QtGui import QPainter, QPixmap, QPolygonF, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from fx.paths import get_app_data_dir
-from fx.features.map.infrastructure.ovital.projection import (
+from fx.features.map.application.api import (
     TILE_PIXELS,
     gcj02_mercator_to_wgs84_mercator,
     tile_mercator_bounds,

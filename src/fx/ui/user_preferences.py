@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor
+
+from fx.presentation.adapters.qt_settings import user_settings
 
 from fx.domain.file_conflict import (
     FileConflictStrategy,
@@ -96,7 +97,7 @@ _DEFAULT_GOAL_SEEK_PRESETS: tuple[GoalSeekPreset, ...] = (
 
 def read_system_title() -> str:
     """应用/项目显示名称（主窗口标题、导航面板主标题、关于对话框等）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_SYSTEM_TITLE, DEFAULT_SYSTEM_TITLE)
     s = "" if raw is None else str(raw).strip()
     return s if s else DEFAULT_SYSTEM_TITLE
@@ -104,14 +105,14 @@ def read_system_title() -> str:
 
 def write_system_title(value: str) -> None:
     """持久化系统显示名称；空字符串时恢复为默认。"""
-    settings = QSettings()
+    settings = user_settings()
     s = str(value).strip()
     settings.setValue(_SETTINGS_KEY_SYSTEM_TITLE, s if s else DEFAULT_SYSTEM_TITLE)
 
 
 def read_navigation_subtitle() -> str:
     """导航面板主标题下方说明文字。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_NAVIGATION_SUBTITLE, DEFAULT_NAVIGATION_SUBTITLE)
     s = "" if raw is None else str(raw).strip()
     return s if s else DEFAULT_NAVIGATION_SUBTITLE
@@ -119,7 +120,7 @@ def read_navigation_subtitle() -> str:
 
 def write_navigation_subtitle(value: str) -> None:
     """持久化导航面板副标题；空字符串时恢复为默认。"""
-    settings = QSettings()
+    settings = user_settings()
     s = str(value).strip()
     settings.setValue(
         _SETTINGS_KEY_NAVIGATION_SUBTITLE, s if s else DEFAULT_NAVIGATION_SUBTITLE
@@ -147,20 +148,20 @@ def read_file_conflict_strategy() -> str:
 
     应用于新建文件/文件夹、本地导入、数据导入、合并写入、批量 Word 生成等路径。
     """
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_FILE_CONFLICT, FileConflictStrategy.AUTO_RENAME)
     return normalize_file_conflict_strategy(None if raw is None else str(raw))
 
 
 def write_file_conflict_strategy(value: str) -> None:
     """持久化全局文件名冲突策略。"""
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_FILE_CONFLICT, normalize_file_conflict_strategy(value))
 
 
 def read_save_as_reveal_in_explorer() -> bool:
     """另存为到本机成功后，是否在文件管理器中选中该文件（默认关闭）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_SAVE_AS_REVEAL, False)
     if raw in (True, "true", "1", 1, "on", "yes"):
         return True
@@ -171,26 +172,26 @@ def read_save_as_reveal_in_explorer() -> bool:
 
 def write_save_as_reveal_in_explorer(value: bool) -> None:
     """持久化「另存为后选中文件」选项。"""
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_SAVE_AS_REVEAL, bool(value))
 
 
 def read_cert_result_reveal_in_explorer() -> bool:
     """证件检查或提取完成后，是否在文件资源管理器中选中结果（默认开启）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_CERT_RESULT_REVEAL, True)
     return _bool_from_settings(raw, True)
 
 
 def write_cert_result_reveal_in_explorer(value: bool) -> None:
     """持久化「证件结果完成后在资源管理器中选中」。"""
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_CERT_RESULT_REVEAL, bool(value))
 
 
 def read_layer_double_pdf_dpi() -> int:
     """读取双层 PDF 转换的栅格化 DPI（默认 300，限制在 72–1200）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI, _DEFAULT_LAYER_DOUBLE_PDF_DPI)
     try:
         return max(72, min(1200, int(str(raw).strip())))
@@ -200,7 +201,7 @@ def read_layer_double_pdf_dpi() -> int:
 
 def write_layer_double_pdf_dpi(value: int) -> None:
     """持久化双层 PDF 转换 DPI。"""
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI, max(72, min(1200, int(value))))
 
 
@@ -216,33 +217,33 @@ def _bool_from_settings(raw: object, default: bool) -> bool:
 
 def read_validity_highlight_enabled() -> bool:
     """是否根据「终止日期」类列对整行着色（默认开启）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_VALIDITY_ENABLED, True)
     return _bool_from_settings(raw, True)
 
 
 def write_validity_highlight_enabled(value: bool) -> None:
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_VALIDITY_ENABLED, bool(value))
 
 
 def read_validity_column_substring() -> str:
     """列名包含该子串的列视为终止日期列（如「有效终止日期」）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_VALIDITY_SUBSTRING, _DEFAULT_VALIDITY_SUBSTRING)
     s = "" if raw is None else str(raw).strip()
     return s if s else _DEFAULT_VALIDITY_SUBSTRING
 
 
 def write_validity_column_substring(value: str) -> None:
-    settings = QSettings()
+    settings = user_settings()
     s = str(value).strip()
     settings.setValue(_SETTINGS_KEY_VALIDITY_SUBSTRING, s if s else _DEFAULT_VALIDITY_SUBSTRING)
 
 
 def read_validity_urgent_within_days() -> int:
     """「临近过期」较紧迫档：距终止日剩余整天数 ≤ 该值时着色（默认 10）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_VALIDITY_URGENT_DAYS, _DEFAULT_VALIDITY_URGENT_DAYS)
     try:
         return max(0, min(365, int(str(raw).strip())))
@@ -251,13 +252,13 @@ def read_validity_urgent_within_days() -> int:
 
 
 def write_validity_urgent_within_days(value: int) -> None:
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_VALIDITY_URGENT_DAYS, max(0, min(365, int(value))))
 
 
 def read_validity_warn_within_days() -> int:
     """「临近过期」提醒档：须 ≥ 紧迫档；距终止日剩余整天数 ≤ 该值且 > 紧迫档时着色（默认 30）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_VALIDITY_WARN_DAYS, _DEFAULT_VALIDITY_WARN_DAYS)
     urgent = read_validity_urgent_within_days()
     try:
@@ -268,7 +269,7 @@ def read_validity_warn_within_days() -> int:
 
 
 def write_validity_warn_within_days(value: int) -> None:
-    settings = QSettings()
+    settings = user_settings()
     raw_u = settings.value(_SETTINGS_KEY_VALIDITY_URGENT_DAYS, _DEFAULT_VALIDITY_URGENT_DAYS)
     try:
         urgent = max(0, min(365, int(str(raw_u).strip())))
@@ -278,7 +279,7 @@ def write_validity_warn_within_days(value: int) -> None:
 
 
 def _read_qcolor_setting(key: str, default_hex: str) -> QColor:
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(key, default_hex)
     c = QColor("" if raw is None else str(raw).strip())
     if not c.isValid():
@@ -302,17 +303,17 @@ def read_validity_warn_bg_color() -> QColor:
 
 
 def write_validity_expired_bg_color(value: QColor) -> None:
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_VALIDITY_EXPIRED_BG, value.name(QColor.NameFormat.HexRgb))
 
 
 def write_validity_urgent_bg_color(value: QColor) -> None:
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_VALIDITY_URGENT_BG, value.name(QColor.NameFormat.HexRgb))
 
 
 def write_validity_warn_bg_color(value: QColor) -> None:
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_VALIDITY_WARN_BG, value.name(QColor.NameFormat.HexRgb))
 
 
@@ -322,40 +323,40 @@ def read_cert_scan_include_docx_images() -> bool:
 
     很多证件以「拍照后插入 Word」的方式归档，只扫独立图片会漏掉这类材料。
     """
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES, True)
     return _bool_from_settings(raw, True)
 
 
 def write_cert_scan_include_docx_images(value: bool) -> None:
     """持久化「扫描 Word 内嵌证件图片」开关。"""
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES, bool(value))
 
 
 def read_cert_scan_excel_autofit() -> bool:
     """有效期报告是否按单元格内容调整列宽（默认开启）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_CERT_SCAN_EXCEL_AUTOFIT, True)
     return _bool_from_settings(raw, True)
 
 
 def write_cert_scan_excel_autofit(value: bool) -> None:
     """持久化有效期报告的列宽自适应开关。"""
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_CERT_SCAN_EXCEL_AUTOFIT, bool(value))
 
 
 def read_cert_extract_excel_autofit() -> bool:
     """信息提取表是否按单元格内容调整列宽（默认开启）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_CERT_EXTRACT_EXCEL_AUTOFIT, True)
     return _bool_from_settings(raw, True)
 
 
 def write_cert_extract_excel_autofit(value: bool) -> None:
     """持久化信息提取表的列宽自适应开关。"""
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_CERT_EXTRACT_EXCEL_AUTOFIT, bool(value))
 
 
@@ -370,7 +371,7 @@ def normalize_ocr_model(value: object) -> str:
 
 def read_ocr_model() -> str:
     """读取全局 OCR 模型尺寸（默认 tiny）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_OCR_MODEL, DEFAULT_OCR_MODEL)
     return normalize_ocr_model(raw)
 
@@ -378,7 +379,7 @@ def read_ocr_model() -> str:
 def write_ocr_model(value: str) -> None:
     """持久化 OCR 模型尺寸，并立刻应用到 layer OCR 运行时。"""
     model = normalize_ocr_model(value)
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_OCR_MODEL, model)
     apply_ocr_engine_preferences()
 
@@ -397,7 +398,7 @@ def apply_ocr_engine_preferences() -> None:
 
 def read_goal_seek_presets() -> list[GoalSeekPreset]:
     """读取全局 Excel 单变量求解规则列表（正则匹配表头）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_GOAL_SEEK_PRESETS)
     if raw is None or raw == "":
         return list(_DEFAULT_GOAL_SEEK_PRESETS)
@@ -427,7 +428,7 @@ def read_goal_seek_presets() -> list[GoalSeekPreset]:
 
 def write_goal_seek_presets(presets: list[GoalSeekPreset]) -> None:
     """持久化求解规则；空列表时恢复为内置默认两条。"""
-    settings = QSettings()
+    settings = user_settings()
     cleaned: list[GoalSeekPreset] = []
     seen: set[str] = set()
     for p in presets:
@@ -454,7 +455,7 @@ def write_goal_seek_presets(presets: list[GoalSeekPreset]) -> None:
 
 def read_document_generation_rules() -> list[DocumentGenerationRule]:
     """读取全局生成文档规则。还没保存过时返回内置的「模板文件」规则。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_GENERATION_RULES)
     if raw is None or raw == "":
         return default_generation_rules()
@@ -484,7 +485,7 @@ def read_document_generation_rules() -> list[DocumentGenerationRule]:
 
 def write_document_generation_rules(rules: list[DocumentGenerationRule]) -> None:
     """持久化生成规则。空列表时恢复为内置的「模板文件」规则。"""
-    settings = QSettings()
+    settings = user_settings()
     cleaned: list[DocumentGenerationRule] = []
     seen: set[str] = set()
     for rule in rules:

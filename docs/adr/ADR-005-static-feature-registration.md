@@ -2,7 +2,7 @@
 
 - 状态：Accepted
 - 日期：2026-12-25
-- 相关模块：`fx.features.crossing_net.contribution`、`fx.ui.tabs`
+- 相关模块：`fx.features.crossing_net.presentation.panel`、`fx.ui.tabs`
 
 ## 背景
 FX 是自有桌面应用，功能集合在发布时确定。
@@ -24,4 +24,4 @@ FX 是自有桌面应用，功能集合在发布时确定。
 - 需要跟进：CAD 页仍通过现有 Tab 打开，封网面板只调用 crossing_net 的 Application API。
 
 ## 验证方式
-`CrossingNetContribution` 与现有 Tab 注册表仍能打开封网面板。
+CAD 页直接装配 `CrossingNetPanel`，现有 Tab 注册表仍能打开封网面板。

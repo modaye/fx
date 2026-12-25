@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.features.map.infrastructure.map_export.sheet_edit import LineStyle
+from fx.features.map.application.api import LineStyle
 
 __all__ = ["LineStyleDialog"]
 

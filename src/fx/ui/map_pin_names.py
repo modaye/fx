@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from fx.features.map.infrastructure.map_export.name_visibility import KEY_MASTER, KEY_PINS, pin_key
+from fx.features.map.application.api import KEY_MASTER, KEY_PINS, pin_key
 from fx.ui.map_sheet_session import MapSheetSession
 from fx.ui.widgets.annotation_controller import AnnotationController
 

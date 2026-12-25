@@ -215,7 +215,7 @@ class ReferenceProjection:
         node = self._vfs().get(target_id)
         if node is None or not node.is_folder:
             return []
-        from fx.features.map.infrastructure.map_annotations.sidecar import visible_nodes
+        from fx.features.map.application.api import visible_nodes
 
         children = visible_nodes(self._filter(self._vfs().list_children_ordered(target_id)))
         return [child.id for child in children]

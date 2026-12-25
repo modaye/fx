@@ -1,10 +1,8 @@
-"""本地文档操作：docx2pdf / LibreOffice 转 PDF、Word/PDF 合并（供上下文菜单与任务栏调用）。"""
+"""本地文档操作：docx2pdf 转 PDF、Word/PDF 合并（供上下文菜单与任务栏调用）。"""
 
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -54,19 +52,6 @@ def convert_docx_to_pdf_docx2pdf(
     if progress:
         progress("docx2pdf：转换完成")
     return pdf_path
-
-
-def find_libreoffice() -> str | None:
-    soffice = shutil.which("soffice")
-    if soffice:
-        return soffice
-    for candidate in (
-        Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
-        Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
-    ):
-        if candidate.exists():
-            return str(candidate)
-    return None
 
 
 def _open_docx_for_merge(path: Path) -> Document:
@@ -194,49 +179,6 @@ def recover_after_docx_to_pdf_worker_abort() -> None:
         pass
 
 
-def convert_docx_to_pdf_libreoffice(
-    docx_path: Path,
-    pdf_path: Path,
-    *,
-    progress: Callable[[str], None] | None = None,
-) -> Path:
-    """
-    使用 LibreOffice 无界面模式将 .docx 转为 PDF。
-
-    未检测到 ``soffice`` 时抛出 ``RuntimeError``。
-    """
-    if progress:
-        progress("正在调用 LibreOffice 转换…")
-    soffice = find_libreoffice()
-    if not soffice:
-        raise RuntimeError("未找到 LibreOffice（soffice）。请安装 LibreOffice 或将其加入 PATH。")
-    out_dir = str(pdf_path.parent)
-    subprocess.run(
-        [
-            soffice,
-            "--headless",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            out_dir,
-            str(docx_path),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=120,
-    )
-    generated = pdf_path.parent / f"{docx_path.stem}.pdf"
-    if not generated.exists():
-        raise FileNotFoundError(f"未生成 PDF: {generated}")
-    if progress:
-        progress("整理输出文件…")
-    if generated.resolve() != pdf_path.resolve():
-        if pdf_path.exists():
-            pdf_path.unlink()
-        generated.replace(pdf_path)
-    return pdf_path
-
-
 def merge_docx_files(
     source_paths: list[Path],
     output_path: Path,
@@ -280,10 +222,8 @@ def merge_pdf_files(
 __all__ = [
     "convert_docx_to_pdf_best_available",
     "convert_docx_to_pdf_docx2pdf",
-    "convert_docx_to_pdf_libreoffice",
     "convert_excel_to_pdf",
     "convert_office_to_pdf",
-    "find_libreoffice",
     "is_excel_pdf_source",
     "is_word_pdf_source",
     "merge_docx_files",

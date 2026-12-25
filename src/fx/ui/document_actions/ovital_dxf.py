@@ -23,8 +23,8 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
 
 from fx.domain.windows_filename import sanitize_windows_filename
-from fx.features.map.infrastructure.ovital import OVITAL_SUFFIX_SET, read_ovital_bytes
-from fx.features.map.infrastructure.ovital.dxf_export import export_document_to_dxf
+from fx.features.map.application.api import OVITAL_SUFFIX_SET, read_ovital_bytes
+from fx.features.map.application.api import export_document_to_dxf
 from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.dialogs.output_filename_dialog import OutputFilenameDialog

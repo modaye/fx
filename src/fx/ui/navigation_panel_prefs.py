@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QSettings
+from fx.core.settings.store import SettingsStore
+from fx.presentation.adapters.qt_settings import user_settings
 
 # 动作 id（持久化键，勿随意改名）
 NAV_IMPORT_FILES = "import_files"
@@ -248,7 +249,7 @@ def _ids_from_settings_raw(raw: object) -> list[str]:
 
 def read_navigation_panel_action_ids() -> list[str]:
     """读取导航面板显示的快捷功能 id 列表（保持用户配置顺序）。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_NAV_ACTIONS)
     ids = _ids_from_settings_raw(raw)
     if not ids:
@@ -256,7 +257,7 @@ def read_navigation_panel_action_ids() -> list[str]:
     return _promote_legacy_defaults(settings, ids)
 
 
-def _promote_legacy_defaults(settings: QSettings, ids: list[str]) -> list[str]:
+def _promote_legacy_defaults(settings: SettingsStore, ids: list[str]) -> list[str]:
     """
     旧导航没有「检查证件有效期 / 提取证件信息」时补上，并默认展示。
 
@@ -288,7 +289,7 @@ def write_navigation_panel_action_ids(action_ids: Sequence[str]) -> None:
     ids = _normalize_action_ids(list(action_ids))
     if not ids:
         ids = list(DEFAULT_NAVIGATION_ACTION_IDS)
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY_NAV_ACTIONS, ",".join(ids))
     settings.setValue(_SETTINGS_KEY_CERT_NAV_PROMOTED, "1")
     settings.setValue(_SETTINGS_KEY_CERT_NAV_PROMOTED_V2, "1")

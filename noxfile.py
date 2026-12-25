@@ -89,8 +89,6 @@ PYINSTALLER_BASE_ARGS: tuple[str, ...] = (
     "--hidden-import",
     "fitz",
     "--hidden-import",
-    "mammoth",
-    "--hidden-import",
     "openpyxl",
     "--hidden-import",
     "python_calamine",

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import QSettings
-
 from fx.features.crossing_net.domain.crossing_net import (
     CrossingNetPrefs,
     normalize_prefs,
@@ -21,6 +19,7 @@ from fx.domain.scene_rules import (
     rules_from_dicts,
     rules_to_dicts,
 )
+from fx.presentation.adapters.qt_settings import user_settings
 
 _SETTINGS_KEY = "preferences/crossing_net_prefs"
 _SETTINGS_KEY_SCENE_RULES = "preferences/scene_rules"
@@ -28,7 +27,7 @@ _SETTINGS_KEY_SCENE_RULES = "preferences/scene_rules"
 
 def read_crossing_net_prefs() -> CrossingNetPrefs:
     """读取跨越封网偏好；缺失时返回默认。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY, "")
     if not raw:
         return CrossingNetPrefs()
@@ -49,7 +48,7 @@ def read_crossing_net_prefs() -> CrossingNetPrefs:
 def write_crossing_net_prefs(prefs: CrossingNetPrefs) -> None:
     """持久化跨越封网偏好，并同步场景规则里的跨越封网文件夹名。"""
     cleaned = normalize_prefs(prefs)
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(_SETTINGS_KEY, json.dumps(prefs_to_dict(cleaned), ensure_ascii=False))
     rules = read_scene_rules()
     write_scene_rules(merge_rule_folder_name(rules, RULE_CROSSING_NET, cleaned.scene_folder_name))
@@ -58,7 +57,7 @@ def write_crossing_net_prefs(prefs: CrossingNetPrefs) -> None:
 
 def read_scene_rules() -> tuple[SceneRule, ...]:
     """读取通用场景规则，并并入内置默认功能开关。"""
-    settings = QSettings()
+    settings = user_settings()
     raw = settings.value(_SETTINGS_KEY_SCENE_RULES, "")
     if not raw:
         # 与跨越封网设置对齐默认文件夹名
@@ -82,7 +81,7 @@ def read_scene_rules() -> tuple[SceneRule, ...]:
 
 def write_scene_rules(rules: tuple[SceneRule, ...] | list[SceneRule]) -> None:
     """持久化场景规则。"""
-    settings = QSettings()
+    settings = user_settings()
     settings.setValue(
         _SETTINGS_KEY_SCENE_RULES,
         json.dumps(rules_to_dicts(tuple(rules)), ensure_ascii=False),

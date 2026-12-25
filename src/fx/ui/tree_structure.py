@@ -81,7 +81,7 @@ class TreeStructureNotifier:
         filt = getattr(self._nodes, "filter_nodes", None)
         if callable(filt):
             return list(filt(nodes))
-        from fx.features.map.infrastructure.map_annotations.sidecar import visible_nodes
+        from fx.features.map.application.api import visible_nodes
 
         return visible_nodes(list(nodes))
 
