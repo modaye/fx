@@ -17,15 +17,14 @@ from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 from fx.domain.windows_filename import sanitize_windows_filename
 from fx.features.map.application.api import ContextBundle, ImageFormat
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
-from fx.ui.dialogs.map_export_preview_dialog import MapExportPreviewPane
-from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings
+from fx.features.map.presentation.dialogs.export_preview_dialog import MapExportPreviewPane
+from fx.features.map.presentation.dialogs.export_settings_dialog import MapExportSettings
 from fx.ui.document_actions.common import notify_vfs_file_created
-from fx.ui.host_shell import HostShell
-from fx.ui.map_pin_names import set_pin_group_names_visible, set_pin_name_visible
-from fx.ui.map_sheet_session import session_for
-from fx.ui.signals import AppSignals
-from fx.ui.task_worker import request_worker_cancel
-from fx.ui.workers.map_export_worker import MapExportWorker, query_bounds_cover, surrounding_query_bounds
+from fx.presentation.ports.host import HostShell, HostSignals
+from fx.features.map.presentation.pin_names import set_pin_group_names_visible, set_pin_name_visible
+from fx.features.map.presentation.sheet_session import session_for
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
+from fx.features.map.presentation.workers.map_export_worker import MapExportWorker, query_bounds_cover, surrounding_query_bounds
 
 __all__ = ["OvitalMapExportTab"]
 
@@ -41,7 +40,7 @@ class OvitalMapExportTab(QWidget):
         self._node_id = node_id
         self._vfs = vfs
         self._host = host
-        self._signals: AppSignals = host.signals
+        self._signals: HostSignals = host.signals
         self._session = session_for(node_id)
         self._disposed = False
         self._prepare_destroy_done = False

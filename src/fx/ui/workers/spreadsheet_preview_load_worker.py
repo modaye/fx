@@ -10,7 +10,7 @@ from PySide6.QtCore import QThread, Signal
 from fx.core.document.excel.preview_cache import cached_sheet, remember_sheet
 from fx.core.document.excel.reader import EXCEL_PREVIEW_DATA_ROWS
 from fx.core.document.excel.service import SpreadsheetService
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class SpreadsheetPreviewLoadWorker(QThread, TaskBoundMixin):

@@ -15,7 +15,7 @@ from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 
 
 class _StubBrowseHost(QWidget):
-    """只实现 FolderBrowseTab 用到的宿主能力（见 ``fx.ui.host_shell``）。"""
+    """只实现 FolderBrowseTab 用到的宿主能力（见 ``fx.presentation.ports.host``）。"""
 
     def __init__(self) -> None:
         super().__init__()

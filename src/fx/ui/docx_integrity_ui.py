@@ -17,7 +17,7 @@ from fx.features.document_ops.application.api import (
 )
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.generation_task_center import GenerationTaskCenter
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 
 
 def run_word_integrity_for_folder(

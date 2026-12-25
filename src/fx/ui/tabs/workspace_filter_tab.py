@@ -13,7 +13,7 @@ from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.core.vfs.workspace_search_catalog import WorkspaceSearchCatalog
 from fx.ui.action_registry import ActionRegistry
 from fx.ui.file_icon_registry import FileIconRegistry
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.node_display import format_local_datetime, human_size, type_label
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 

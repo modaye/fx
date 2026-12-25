@@ -45,20 +45,19 @@ from fx.core.events.workspace_types import (
     origin,
 )
 from fx.features.crossing_net.presentation.prefs import read_scene_rules
-from fx.ui.host_shell import HostShell
-from fx.ui.map_legend_sync import sync_library_from_session
-from fx.ui.map_pin_names import set_pin_group_names_visible, set_pin_name_visible
-from fx.ui.map_sheet_session import session_for
-from fx.ui.signals import AppSignals
-from fx.ui.widgets.annotation_controller import AnnotationController, InteractionMode
+from fx.presentation.ports.host import HostShell, HostSignals
+from fx.features.map.presentation.legend_sync import sync_library_from_session
+from fx.features.map.presentation.pin_names import set_pin_group_names_visible, set_pin_name_visible
+from fx.features.map.presentation.sheet_session import session_for
+from fx.features.map.presentation.widgets.annotation_controller import AnnotationController, InteractionMode
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
-from fx.ui.widgets.legend_panel import LegendPanel
-from fx.ui.widgets.map_name_tree import MapNameTree
-from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
-from fx.ui.widgets.ovital_map_tool_rail import OvitalMapToolRail
-from fx.ui.background_tasks import attach_task_worker
-from fx.ui.worker_lifecycle import release_qthread
-from fx.ui.workers.ovital_map_load_worker import OvitalMapLoadWorker
+from fx.features.map.presentation.widgets.legend_panel import LegendPanel
+from fx.features.map.presentation.widgets.map_name_tree import MapNameTree
+from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
+from fx.features.map.presentation.widgets.tool_rail import OvitalMapToolRail
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
+from fx.presentation.adapters.qt_worker_lifecycle import release_qthread
+from fx.features.map.presentation.workers.ovital_map_load_worker import OvitalMapLoadWorker
 
 #: 场景规则门控的悬浮工具键（适应范围始终显示）。
 _GATED_RAIL_KEYS = (
@@ -82,7 +81,7 @@ class OvitalMapPreviewTab(QWidget):
         self._node_id = node_id
         self._vfs = vfs
         self._host = host
-        self._signals: AppSignals = host.signals
+        self._signals: HostSignals = host.signals
         self._worker: OvitalMapLoadWorker | None = None
         self._document: MapDocument | None = None
         self._load_seq = 0
@@ -546,7 +545,7 @@ class OvitalMapPreviewTab(QWidget):
 
     def _persist_session_sheet(self) -> None:
         """地图页改了图例或显隐，也记进同一份预览偏好。出图页没打开时下次仍按这份来。"""
-        from fx.ui.map_sheet_session import persist_session_sheet
+        from fx.features.map.presentation.sheet_session import persist_session_sheet
 
         persist_session_sheet(self._session)
 
@@ -814,7 +813,7 @@ class OvitalMapPreviewTab(QWidget):
             LineStyle,
             default_line_styles,
         )
-        from fx.ui.widgets.line_style_dialog import LineStyleDialog
+        from fx.features.map.presentation.widgets.line_style_dialog import LineStyleDialog
 
         defaults = default_line_styles(self._session.legend_cells)
         fallback = defaults.get(style_key, LineStyle(style_key, style_key, "#333333", 1.0))
@@ -848,7 +847,7 @@ class OvitalMapPreviewTab(QWidget):
         """改设施或地名的显示名称和图标。图标可选，取消选图仍保存名称。"""
         from PySide6.QtWidgets import QDialog
 
-        from fx.ui.widgets.legend_edit_dialogs import LegendSymbolDialog
+        from fx.features.map.presentation.widgets.legend_edit_dialogs import LegendSymbolDialog
 
         cell = self._legend_cell_for(kind)
         current = self._session.display_label(cell)
@@ -872,7 +871,7 @@ class OvitalMapPreviewTab(QWidget):
 
     def _on_region_selected(self, selection: object) -> None:
         """框选完成，带着这块范围去预览。"""
-        from fx.ui.widgets.annotation_controller import SelectionRect
+        from fx.features.map.presentation.widgets.annotation_controller import SelectionRect
 
         if isinstance(selection, SelectionRect):
             self._export_with_viewport(selection.bounds, selection.corners)

@@ -13,7 +13,7 @@ from fx.features.map.application.api import ImageFormat
 from fx.features.map.application.api import OVITAL_SUFFIX_SET
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.icons import Icons
-from fx.ui.workers.map_export_worker import default_export_output_name
+from fx.features.map.presentation.workers.map_export_worker import default_export_output_name
 
 __all__ = ["ExportMapImageProvider", "default_output_name"]
 

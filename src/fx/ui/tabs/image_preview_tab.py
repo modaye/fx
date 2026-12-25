@@ -34,13 +34,13 @@ from fx.core.document.image.codec import (
 from fx.core.vfs.naming import unique_name
 from fx.core.vfs.spec import VirtualFsError
 from fx.core.vfs.service import VirtualFsService
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.signals import AppSignals
-from fx.ui.tabs.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
+from fx.ui.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.widgets.image_preview_view import ImagePreviewView, image_from_rgba
-from fx.ui.background_tasks import attach_task_worker
-from fx.ui.worker_lifecycle import release_qthread
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
+from fx.presentation.adapters.qt_worker_lifecycle import release_qthread
 from fx.ui.workers.image_preview_worker import ImageConvertWorker, ImageDecodeWorker
 
 #: 状态栏提示的显示时长（毫秒）。

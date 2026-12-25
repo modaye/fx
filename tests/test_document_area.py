@@ -25,9 +25,9 @@ from fx.ui.document_area_keys import (
     folder_tab_key,
     preview_tab_key,
 )
-from fx.ui.map_sheet_session import session_for
-from fx.ui.tabs.ovital_map_export_tab import OvitalMapExportTab
-from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
+from fx.features.map.presentation.sheet_session import session_for
+from fx.features.map.presentation.export_tab import OvitalMapExportTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
 from fx.ui.main_window import MainWindow
 from fx.ui.tabs import FolderBrowseTab, SpreadsheetTab, WorkspaceFilterTab
 from fx.ui.welcome_tab import NavigationPanelTab
@@ -221,7 +221,7 @@ def test_open_map_export_tab_reuses_one_sheet_and_closes_with_map(
 
     assert preview_tab_key(node.id) not in _keys(docs)
     assert export_tab_key(node.id) not in _keys(docs)
-    from fx.ui.map_sheet_session import _SESSIONS
+    from fx.features.map.presentation.sheet_session import _SESSIONS
 
     assert node.id not in _SESSIONS
 

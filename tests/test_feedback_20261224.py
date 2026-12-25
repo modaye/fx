@@ -21,14 +21,14 @@ from fx.features.map.infrastructure.map_export.renderer import (
     fit_note_beside_legend,
 )
 from fx.features.map.infrastructure.ovital import read_ovital_bytes
-from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings
-from fx.ui.map_legend_sync import sync_library_from_session
-from fx.ui.map_sheet_session import MapSheetSession
-from fx.ui.widgets.annotation_controller import InteractionMode
-from fx.ui.widgets.map_name_tree import MapNameTree
-from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
-from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
-from fx.ui.widgets.sheet_preview_items import FactLineItem
+from fx.features.map.presentation.dialogs.export_settings_dialog import MapExportSettings
+from fx.features.map.presentation.legend_sync import sync_library_from_session
+from fx.features.map.presentation.sheet_session import MapSheetSession
+from fx.features.map.presentation.widgets.annotation_controller import InteractionMode
+from fx.features.map.presentation.widgets.map_name_tree import MapNameTree
+from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
+from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
+from fx.features.map.presentation.widgets.sheet_preview_items import FactLineItem
 
 
 _GUANGYUAN = Path(
@@ -83,7 +83,7 @@ def test_boxed_preview_draws_checked_surrounding_lines(qapp) -> None:  # noqa: A
     if not _GUANGYUAN.is_file():
         pytest.skip("没有广元地图样本")
     from fx.features.map.infrastructure.ovital.projection import WebMercatorProjector
-    from fx.ui.workers.map_export_worker import surrounding_query_bounds
+    from fx.features.map.presentation.workers.map_export_worker import surrounding_query_bounds
 
     document = read_ovital_bytes(_GUANGYUAN.read_bytes(), filename="g.ovkml")
     projector = WebMercatorProjector(document.source_crs)

@@ -9,7 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QTreeView, QWidget
 
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.theme import tree_branch_expander_stylesheet
 from fx.ui.vfs_drop_tree_view import VfsDropTreeView
 

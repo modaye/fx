@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from fx.domain.windows_filename import windows_filename_problem
 from fx.ui.user_preferences import read_layer_double_pdf_dpi
 from fx.ui.widgets.local_file_list_panel import LocalFileListPanel
-from fx.ui.background_tasks import attach_task_worker
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
 from fx.ui.workers.local_document_ops_worker import LocalDocumentOpKind, LocalDocumentOpsWorker
 
 

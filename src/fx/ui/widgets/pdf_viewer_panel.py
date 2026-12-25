@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.ui.tabs.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
+from fx.ui.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
 from fx.ui.widgets.interactive_pdf_view import InteractivePdfView
 
 

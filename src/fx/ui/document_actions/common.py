@@ -11,8 +11,8 @@ from fx.domain.windows_filename import sanitize_windows_filename
 from fx.features.document_ops.application.api import (
     recover_after_docx_to_pdf_worker_abort,
 )
-from fx.ui.background_tasks import DOCX2PDF_SLOT, LAYER_PDF_SLOT, BackgroundTaskBoard
-from fx.ui.host_shell import HostShell
+from fx.presentation.adapters.qt_task_runtime import DOCX2PDF_SLOT, LAYER_PDF_SLOT, BackgroundTaskBoard
+from fx.presentation.ports.host import HostShell
 
 
 def install_document_export_tasks(board: BackgroundTaskBoard) -> None:

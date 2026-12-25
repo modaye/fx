@@ -28,7 +28,7 @@ from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.external_edit_client import ExternalEditClient
 from fx.ui.dialogs.column_config_dialog import ColumnConfigDialog
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.features.batch_generation.presentation.batch_generation import SpreadsheetBatchGenerationController
 from fx.ui.tabs.spreadsheet_columns import SpreadsheetColumnConfigController
 from fx.ui.tabs.spreadsheet_goal_seek import SpreadsheetGoalSeekController

@@ -13,9 +13,9 @@ from fx.core.tasks.runtime import (
 )
 from fx.core.vfs.spec import VirtualFsError
 from fx.core.workspace.context import WorkspaceContext
-from fx.ui.background_tasks import BackgroundTaskBoard
-from fx.ui.task_worker import TaskBoundMixin
-from fx.ui.worker_lifecycle import stop_qthread
+from fx.presentation.adapters.qt_task_runtime import BackgroundTaskBoard
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_worker_lifecycle import stop_qthread
 
 
 def test_start_returns_handle_with_context() -> None:

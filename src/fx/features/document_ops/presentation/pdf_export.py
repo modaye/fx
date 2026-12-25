@@ -12,11 +12,14 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
 from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
-from fx.ui.background_tasks import DOCX2PDF_SLOT, LAYER_PDF_SLOT, exclusive_slot
+from fx.presentation.adapters.qt_task_runtime import DOCX2PDF_SLOT, LAYER_PDF_SLOT, exclusive_slot
 from fx.ui.dialogs.output_filename_dialog import OutputFilenameDialog
 from fx.ui.icons import Icons
 from fx.ui.system_open import write_temp_copy
-from fx.ui.user_preferences import read_file_conflict_strategy, read_layer_double_pdf_dpi
+from fx.features.document_ops.presentation.prefs import (
+    read_file_conflict_strategy,
+    read_layer_double_pdf_dpi,
+)
 from fx.features.document_ops.presentation.docx2pdf_worker import Docx2PdfWorker
 from fx.ui.workers.layer_double_pdf_worker import LayerDoublePdfWorker
 

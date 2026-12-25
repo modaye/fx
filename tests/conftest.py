@@ -87,13 +87,13 @@ def isolate_map_runtime_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     测试改走临时目录和临时配置，避免污染工作区 ``.fx``，也避免用例互相串味。
     """
     from fx.features.map.infrastructure.map_annotations.symbols import reset_default_symbol_library
-    from fx.ui.map_sheet_session import _SESSIONS, drop_session
+    from fx.features.map.presentation.sheet_session import _SESSIONS, drop_session
 
     reset_default_symbol_library(tmp_path / "symbols")
     store = QSettings(str(tmp_path / "map_export_preview.ini"), QSettings.Format.IniFormat)
     from fx.presentation.adapters.qt_settings import QtSettingsStore
 
-    monkeypatch.setattr("fx.ui.map_export_prefs.user_settings", lambda: QtSettingsStore(store))
+    monkeypatch.setattr("fx.features.map.presentation.export_prefs.user_settings", lambda: QtSettingsStore(store))
     try:
         yield
     finally:

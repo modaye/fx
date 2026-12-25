@@ -13,7 +13,7 @@ from fx.features.document_ops.application.api import DocxPreviewAssetServer
 from fx.core.external_edit.types import ExternalEditCommit
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.external_edit_client import ExternalEditClient
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.system_open import write_temp_copy
 from fx.ui.tabs.docx_preview_shell import DocxPreviewShell, build_docx_preview_shell

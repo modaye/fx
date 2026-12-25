@@ -12,7 +12,7 @@ from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
 from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 from fx.ui.tabs.image_preview_tab import ImagePreviewTab
-from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
 from fx.ui.tabs.generation_task_center_tab import GenerationTaskCenterTab
 from fx.ui.tabs.pdf_preview_tab import PdfPreviewTab
 from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab

@@ -10,7 +10,7 @@ from __future__ import annotations
 from PySide6.QtGui import QFont, QFontMetrics, QImage
 
 from fx.features.map.infrastructure.map_export.renderer import _note_layout, note_line_height
-from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 
 def _canvas(qapp) -> ExportPreviewCanvas:  # noqa: ARG001

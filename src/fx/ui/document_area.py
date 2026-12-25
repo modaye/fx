@@ -33,10 +33,10 @@ from fx.ui.tabs import (
     SpreadsheetTab,
     TabOpenContext,
 )
-from fx.ui.map_sheet_session import drop_session, session_for
+from fx.features.map.presentation.sheet_session import drop_session, session_for
 from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
-from fx.ui.tabs.ovital_map_export_tab import OvitalMapExportTab
-from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
+from fx.features.map.presentation.export_tab import OvitalMapExportTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
 from fx.ui.tabs.text_editor_tab import TextEditorTab
 from fx.ui.welcome_tab import NavigationPanelTab
 

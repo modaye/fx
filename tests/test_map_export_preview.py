@@ -10,9 +10,9 @@ from PySide6.QtTest import QTest
 from fx.features.map.infrastructure.map_export import ExportOptions
 from fx.features.map.infrastructure.map_export.sheet_edit import TextStyle
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
-from fx.ui.dialogs.map_export_preview_dialog import ExportPreviewCanvas, MapExportPreviewDialog, preview_pixel_size
-from fx.ui.dialogs.map_export_settings_dialog import MapExportSettingsDialog
-from fx.ui.workers.map_export_worker import MapExportWorker
+from fx.features.map.presentation.dialogs.export_preview_dialog import ExportPreviewCanvas, MapExportPreviewDialog, preview_pixel_size
+from fx.features.map.presentation.dialogs.export_settings_dialog import MapExportSettingsDialog
+from fx.features.map.presentation.workers.map_export_worker import MapExportWorker
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +21,7 @@ def isolated_export_prefs(tmp_path, monkeypatch: pytest.MonkeyPatch) -> QSetting
     store = QSettings(str(tmp_path / "map_export_preview.ini"), QSettings.Format.IniFormat)
     from fx.presentation.adapters.qt_settings import QtSettingsStore
 
-    monkeypatch.setattr("fx.ui.map_export_prefs.user_settings", lambda: QtSettingsStore(store))
+    monkeypatch.setattr("fx.features.map.presentation.export_prefs.user_settings", lambda: QtSettingsStore(store))
     return store
 
 _KML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -200,7 +200,7 @@ def test_reused_context_does_not_query_overpass(qapp, vfs: VirtualFsService, mon
     def fail_fetch(*_args, **_kwargs):
         raise AssertionError("复用周边要素时不应再查询")
 
-    monkeypatch.setattr("fx.ui.workers.map_export_worker.fetch_context", fail_fetch)
+    monkeypatch.setattr("fx.features.map.presentation.workers.map_export_worker.fetch_context", fail_fetch)
     folder = vfs.create_folder(ROOT_NODE_ID, "地图")
     node = vfs.create_file(folder.id, "预览.ovkml", _KML)
     worker = MapExportWorker(

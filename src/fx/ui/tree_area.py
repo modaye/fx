@@ -30,7 +30,7 @@ from fx.ui.action_registry import ActionRegistry
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.document_area import DocumentAreaController
 from fx.ui.file_icon_registry import FileIconRegistry
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.tree_area_view import build_tree_area_view
 from fx.ui.tree_click_open import TreeClickOpener
 from fx.ui.tree_context_menu import TreeContextMenuController

@@ -27,10 +27,10 @@ from fx.features.map.infrastructure.map_annotations import (
     read_annotations_from_kml,
 )
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
-from fx.ui.map_sheet_session import session_for
-from fx.ui.tabs.ovital_map_export_tab import OvitalMapExportTab
-from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
-from fx.ui.widgets.legend_panel import LegendPanel
+from fx.features.map.presentation.sheet_session import session_for
+from fx.features.map.presentation.export_tab import OvitalMapExportTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
+from fx.features.map.presentation.widgets.legend_panel import LegendPanel
 
 _KML = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>
@@ -513,7 +513,7 @@ def test_map_toolbar_style_button_follows_selected_line(qapp, kml_tab, monkeypat
         opened.append(self.windowTitle())
         return int(QDialog.DialogCode.Rejected)
 
-    monkeypatch.setattr("fx.ui.widgets.line_style_dialog.LineStyleDialog.exec", fake_exec)
+    monkeypatch.setattr("fx.features.map.presentation.widgets.line_style_dialog.LineStyleDialog.exec", fake_exec)
     tab._style_button.click()
     qapp.processEvents()
     assert opened == ["线条样式"]

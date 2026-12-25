@@ -14,7 +14,7 @@ from loguru import logger
 from PySide6.QtCore import QThread, Signal
 
 from fx.features.certificates.application.api import extract_local_folder, scan_local_folder
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 from fx_certscan.cert_profile import ProfileSet
 from fx_certscan.fields import FieldSpec
 from fx_certscan.rules import RuleSet

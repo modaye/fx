@@ -15,7 +15,7 @@ from fx.features.document_ops.application.api import (
     merge_pdf_files,
 )
 from fx.ui.system_open import unique_disk_path
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class LocalDocumentOpKind(Enum):

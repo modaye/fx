@@ -19,7 +19,7 @@ from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.dialogs.output_filename_dialog import OutputFilenameDialog
 from fx.ui.icons import Icons
 from fx.ui.system_open import write_temp_copy
-from fx.ui.user_preferences import read_file_conflict_strategy
+from fx.features.document_ops.presentation.prefs import read_file_conflict_strategy
 
 from fx.ui.document_actions.common import (
     accepted_disk_name,

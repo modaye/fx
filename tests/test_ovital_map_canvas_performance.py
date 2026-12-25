@@ -20,7 +20,7 @@ from fx.features.map.infrastructure.ovital import (
     MapFeature,
     MapPart,
 )
-from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
+from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
 
 
 def _dense_document(count: int = 60_000) -> MapDocument:
@@ -216,7 +216,7 @@ def test_on_screen_rejects_huge_coordinates() -> None:
     """视口判定不能依赖 ``int()``：超大坐标要判为不可见而不是抛异常。"""
     from PySide6.QtCore import QRect
 
-    from fx.ui.widgets.ovital_map_canvas import _grid_index, _on_screen
+    from fx.features.map.presentation.widgets.map_canvas import _grid_index, _on_screen
 
     rect = QRect(0, 0, 800, 600)
     assert _on_screen(QPointF(400, 300), rect) is True

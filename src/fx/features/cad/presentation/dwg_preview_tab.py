@@ -50,12 +50,11 @@ from fx.core.events.workspace_types import (
 )
 from fx.presentation.adapters.qt_workspace_events import SubscriptionHandle
 from fx.features.crossing_net.presentation.prefs import read_crossing_net_prefs, read_scene_rules
-from fx.ui.host_shell import HostShell
-from fx.ui.signals import AppSignals
+from fx.presentation.ports.host import HostShell, HostSignals
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.features.crossing_net.presentation.factory import create_crossing_net_panel
-from fx.ui.background_tasks import attach_task_worker
-from fx.ui.worker_lifecycle import release_qthread
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
+from fx.presentation.adapters.qt_worker_lifecycle import release_qthread
 from fx.features.cad.presentation.document_load_worker import CadDocumentLoadWorker
 
 #: 状态栏提示的默认显示时长（毫秒）。
@@ -83,7 +82,7 @@ class DwgPreviewTab(QWidget):
         self._node_id = node_id
         self._vfs = vfs
         self._host = host
-        self._signals: AppSignals = host.signals
+        self._signals: HostSignals = host.signals
         self._loader = CadDocumentLoader(vfs)
         self._worker: CadDocumentLoadWorker | None = None
         self._canvas: QWidget | None = None

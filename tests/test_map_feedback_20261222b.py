@@ -18,8 +18,8 @@ from fx.features.map.infrastructure.map_export.sheet_edit import (
     normalize_visible_place_keys,
 )
 from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
-from fx.ui.map_sheet_session import MapSheetSession
-from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+from fx.features.map.presentation.sheet_session import MapSheetSession
+from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 
 def _document() -> MapDocument:

@@ -28,12 +28,12 @@ from fx.features.document_ops.application.api import (
     WordCompareUnavailableError,
     format_change_list,
 )
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.system_open import open_local_default, write_temp_copy
 from fx.ui.user_preferences import read_file_conflict_strategy
 from fx.ui.widgets.word_preview_view import WordPreviewView
-from fx.ui.background_tasks import attach_task_worker
-from fx.ui.task_worker import request_worker_cancel
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
 from fx.ui.workers.word_compare_worker import WordCompareJobResult, WordCompareWorker
 
 

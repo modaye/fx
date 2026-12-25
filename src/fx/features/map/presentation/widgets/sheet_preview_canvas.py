@@ -86,9 +86,9 @@ from fx.features.map.presentation.drawing import (
     resolved_line_styles,
 )
 from fx.features.map.drawing.annotation_painter import draw_north_arrow, north_arrow_padding
-from fx.ui.map_export_prefs import MapExportPreviewPrefs
+from fx.features.map.presentation.export_prefs import MapExportPreviewPrefs
 from fx.features.map.application.api import LineAnnotation
-from fx.ui.widgets.sheet_preview_items import (
+from fx.features.map.presentation.widgets.sheet_preview_items import (
     AnnotationLineItem,
     FactClipItem,
     FactLabelItem,
@@ -97,9 +97,9 @@ from fx.ui.widgets.sheet_preview_items import (
     PlaceMarkItem,
     UserMarkerItem,
 )
-from fx.ui.widgets.legend_edit_dialogs import AddLegendCellDialog, LegendSymbolDialog
-from fx.ui.widgets.line_style_dialog import LineStyleDialog
-from fx.ui.widgets.sheet_preview_undo import (
+from fx.features.map.presentation.widgets.legend_edit_dialogs import AddLegendCellDialog, LegendSymbolDialog
+from fx.features.map.presentation.widgets.line_style_dialog import LineStyleDialog
+from fx.features.map.presentation.widgets.sheet_preview_undo import (
     AddLegendCellCommand,
     AddMarkerCommand,
     AddTextCommand,
@@ -2312,7 +2312,7 @@ class ExportPreviewCanvas(QGraphicsView):
             self._free_texts.remove(item)
 
     def dragEnterEvent(self, event) -> None:  # noqa: ANN001, N802
-        from fx.ui.widgets.symbol_palette import SYMBOL_MIME_TYPE
+        from fx.features.map.presentation.widgets.symbol_palette import SYMBOL_MIME_TYPE
 
         if event.mimeData().hasFormat(SYMBOL_MIME_TYPE) and self.has_image():
             event.acceptProposedAction()
@@ -2320,7 +2320,7 @@ class ExportPreviewCanvas(QGraphicsView):
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event) -> None:  # noqa: ANN001, N802
-        from fx.ui.widgets.symbol_palette import SYMBOL_MIME_TYPE
+        from fx.features.map.presentation.widgets.symbol_palette import SYMBOL_MIME_TYPE
 
         if event.mimeData().hasFormat(SYMBOL_MIME_TYPE) and self.has_image():
             event.acceptProposedAction()
@@ -2328,7 +2328,7 @@ class ExportPreviewCanvas(QGraphicsView):
         super().dragMoveEvent(event)
 
     def dropEvent(self, event) -> None:  # noqa: ANN001, N802
-        from fx.ui.widgets.symbol_palette import SYMBOL_MIME_TYPE
+        from fx.features.map.presentation.widgets.symbol_palette import SYMBOL_MIME_TYPE
 
         if not event.mimeData().hasFormat(SYMBOL_MIME_TYPE) or not self.has_image():
             super().dropEvent(event)

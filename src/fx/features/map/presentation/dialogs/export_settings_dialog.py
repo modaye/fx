@@ -40,7 +40,7 @@ from fx.features.map.presentation.drawing import (
     construction_visible_line_keys,
     construction_visible_place_keys,
 )
-from fx.ui.map_export_prefs import MapExportPreviewPrefs
+from fx.features.map.presentation.export_prefs import MapExportPreviewPrefs
 from fx.features.map.drawing.tile_sources import (
     AMAP_LABELS,
     AMAP_SATELLITE,

@@ -14,7 +14,7 @@ from fx.features.document_ops.application.api import (
     compare_docx_paths,
     export_marked_docx,
 )
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 @dataclass(frozen=True, slots=True)

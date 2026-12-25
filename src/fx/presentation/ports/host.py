@@ -1,16 +1,18 @@
-"""Tab、ActionProvider 等 UI 组件与主窗口之间的显式契约。
+"""Tab、ActionProvider 与 Feature Presentation 眼里的宿主契约。
 
 此前各处用 ``getattr(host, "某方法", None)`` + ``callable()`` 试探窗口能力：方法改名或
 主窗口瘦身时，功能会在运行期静默失效，类型检查也看不出来。这里按职责把宿主能力声明成
-Protocol，调用方直接调用；MainWindow 无需继承，由 ``tests/test_host_shell_protocol.py``
+Protocol，由壳层注入；MainWindow 无需继承，由 ``tests/test_host_shell_protocol.py``
 校验它确实实现了全部成员。
+
+Feature Presentation 只依赖本 Port，不导入 ``fx.ui`` 宿主实现。
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from PySide6.QtCore import QModelIndex
 from PySide6.QtWidgets import QWidget
@@ -20,18 +22,86 @@ if TYPE_CHECKING:
     from fx.features.document_ops.application.api import DocxIntegrityTaskResult
     from fx.presentation.adapters.qt_external_edit import ExternalEditService
     from fx.core.workspace.catalog import WorkspaceCatalog
+    from fx.presentation.adapters.qt_task_runtime import BackgroundTaskBoard
     from fx.presentation.adapters.qt_workspace_events import QtWorkspaceEventAdapter
-    from fx.ui.background_tasks import BackgroundTaskBoard
-    from fx.ui.components.status_bar import AppStatusBar
-    from fx.ui.generation_task_center import GenerationTaskCenter
-    from fx.ui.signals import AppSignals
-    from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
-    from fx.ui.tree_model import VfsTreeModel
+
+    SpreadsheetTab = Any
+    VfsTreeModel = Any
+
+
+class HostSignal(Protocol):
+    """Qt Signal 的最小契约。Feature Presentation 只调用 ``emit``。"""
+
+    def emit(self, *args: object) -> None:
+        """投递一次信号。"""
+
+
+class HostSignals(Protocol):
+    """宿主信号总线。页签通过注入的 Host 取用，不导入壳层 ``AppSignals``。"""
+
+    status_message: HostSignal
+    external_content_changed: HostSignal
+    generation_task_started: HostSignal
+    generation_task_progress: HostSignal
+    generation_task_finished: HostSignal
+    generation_task_failed: HostSignal
+
+
+class HostStatusBar(Protocol):
+    """状态栏任务进度。实现仍由壳层提供。"""
+
+    def show_info(self, msg: str, timeout: int = 5000) -> None:
+        """临时提示。"""
+
+    def start_task(
+        self,
+        task_id: str,
+        title: str,
+        total: int = 0,
+        current: int = 0,
+        status_text: str = "",
+    ) -> None:
+        """登记进行中任务。"""
+
+    def update_task(
+        self,
+        task_id: str,
+        *,
+        current: int | None = None,
+        total: int | None = None,
+        status_text: str | None = None,
+        state: str | None = None,
+    ) -> None:
+        """增量更新任务进度。"""
+
+    def finish_task(
+        self,
+        task_id: str,
+        status_text: str = "已完成",
+        current: int | None = None,
+        total: int | None = None,
+    ) -> None:
+        """标记任务完成。"""
+
+    def fail_task(self, task_id: str, status_text: str) -> None:
+        """标记任务失败。"""
+
+
+class HostTaskCenter(Protocol):
+    """任务中心记录查询。"""
+
+    def get_record(self, task_id: str) -> object | None:
+        """按任务 id 取记录；不存在时为 ``None``。"""
+
 
 __all__ = [
     "DocxIntegrityHost",
     "ExternalEditHost",
     "HostShell",
+    "HostSignal",
+    "HostSignals",
+    "HostStatusBar",
+    "HostTaskCenter",
     "ImportHost",
     "StatusHost",
     "TabAreaHost",
@@ -47,11 +117,11 @@ class StatusHost(Protocol):
         """消息框、进度框的父窗口。"""
 
     @property
-    def signals(self) -> AppSignals:
+    def signals(self) -> HostSignals:
         """应用级信号总线。"""
 
     @property
-    def status_bar(self) -> AppStatusBar:
+    def status_bar(self) -> HostStatusBar:
         """状态栏。"""
 
     def task_status_bar(self) -> object:
@@ -77,9 +147,8 @@ class WorkspaceHost(Protocol):
         """互斥后台任务板。"""
 
     @property
-    def generation_task_center(self) -> GenerationTaskCenter:
+    def generation_task_center(self) -> HostTaskCenter:
         """批量生成/校验任务记录聚合器。"""
-
 
 class TreeHost(Protocol):
     """左侧目录树的增量更新与导航。"""

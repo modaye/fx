@@ -14,7 +14,7 @@ from fx.domain.reference_directory import spec_from_extra
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.core.workspace.session import WorkspaceSession
 from fx.ui.action_registry import ActionContext, ActionRegistry
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.tree_model import VfsTreeModel
 
 __all__ = ["TreeContextMenuController"]

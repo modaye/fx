@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
 from fx.paths import get_app_data_dir
-from fx.presentation.adapters.qt_settings import user_settings
+from fx.presentation.settings_values import settings_store as user_settings
 from fx.features.map.presentation.drawing import ALLOWED_SUFFIXES
 from fx.features.map.presentation.drawing import TextStyle
 

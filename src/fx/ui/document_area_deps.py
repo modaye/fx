@@ -12,7 +12,7 @@ from fx.ui.action_registry import ActionRegistry
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.file_icon_registry import FileIconRegistry
 from fx.ui.generation_task_center import GenerationTaskCenter
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.tabs import SpecialTabRegistry
 

@@ -801,7 +801,7 @@ def test_gcj02_grid_tile_is_corrected_but_wgs84_is_not() -> None:
 
     这是纠偏真正生效的最直接证据：如果两套网格给出同样的四角，说明纠偏没跑。
     """
-    from fx.ui.widgets.ovital_tile_layer import tile_world_quad
+    from fx.features.map.presentation.widgets.tile_layer import tile_world_quad
 
     wgs = tile_world_quad(6504, 3314, 13, TileGrid.WGS84)
     gcj = tile_world_quad(6504, 3314, 13, TileGrid.GCJ02)
@@ -1112,8 +1112,8 @@ def test_split_context_lines_share_one_name(qapp) -> None:
 
 def test_line_labels_stay_inside_content_clip(qapp) -> None:
     """县道、土路、河流名称默认靠左，但不能画出线路区被裁掉。"""
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
-    from fx.ui.widgets.sheet_preview_items import FactLabelItem
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.widgets.sheet_preview_items import FactLabelItem
 
     arterial = ContextFeature(
         id="way/arterial",
@@ -1157,7 +1157,7 @@ def test_preview_canvas_pans_even_over_line_labels(qapp) -> None:
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
 
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
     result = render_map_image(
         _document(),
@@ -1301,7 +1301,7 @@ def test_preview_canvas_keeps_facts_fixed_and_user_items_editable(qapp) -> None:
     from PySide6.QtCore import QPointF
     from PySide6.QtWidgets import QGraphicsItem
 
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
     result = render_map_image(
         _document(),
@@ -1332,7 +1332,7 @@ def test_preview_canvas_keeps_facts_fixed_and_user_items_editable(qapp) -> None:
         if office is not None:
             break
     assert office is not None and office[0].kind == "office" and office[1] is True
-    from fx.ui.widgets.sheet_preview_items import FactLabelItem, FactLineItem, PlaceMarkItem
+    from fx.features.map.presentation.widgets.sheet_preview_items import FactLabelItem, FactLineItem, PlaceMarkItem
 
     for item in canvas._fact_root.childItems():
         if isinstance(item, FactLabelItem):
@@ -1365,7 +1365,7 @@ def test_preview_undo_restores_marker_and_does_not_record_each_pixel(qapp) -> No
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QKeyEvent
 
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
     result = render_map_image(
         _document(),
@@ -1405,7 +1405,7 @@ def test_preview_undo_restores_marker_and_does_not_record_each_pixel(qapp) -> No
 def test_legend_cells_support_add_remove_and_persist_in_edits(qapp) -> None:
     """图例可增删；改动能进 edits，撤销能恢复。"""
     from fx.features.map.infrastructure.map_export.sheet_edit import LEGEND_CELLS, new_custom_legend_cell
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
     result = render_map_image(
         _document(),
@@ -1427,8 +1427,8 @@ def test_legend_cells_support_add_remove_and_persist_in_edits(qapp) -> None:
 
 def test_sheet_legend_edit_writes_the_shared_session(qapp) -> None:
     """图幅上改图例名称或线型，要写进共用会话，左侧列表读的也是这一份。"""
-    from fx.ui.map_sheet_session import MapSheetSession
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.sheet_session import MapSheetSession
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
     result = render_map_image(
         _document(),
@@ -1452,7 +1452,7 @@ def test_sheet_legend_context_menu_opens_without_crash(qapp, monkeypatch) -> Non
     from PySide6.QtGui import QContextMenuEvent
     from PySide6.QtWidgets import QMenu
 
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
     result = render_map_image(
         _document(),
@@ -1496,8 +1496,8 @@ def test_preview_can_delete_fact_line_and_export_skips_it(qapp) -> None:
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QKeyEvent
 
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
-    from fx.ui.widgets.sheet_preview_items import FactLineItem
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.widgets.sheet_preview_items import FactLineItem
 
     result = render_map_image(
         _document(),

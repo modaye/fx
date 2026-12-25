@@ -18,14 +18,14 @@ from fx.domain.local_import import should_skip_local_import_filename
 from fx.core.vfs.local_import import is_link_like
 from fx.core.vfs.service import ROOT_NODE_ID
 from fx.core.workspace.catalog import WorkspaceCatalog
-from fx.ui.background_tasks import BackgroundTaskBoard
+from fx.presentation.adapters.qt_task_runtime import BackgroundTaskBoard
 from fx.ui.dialogs.data_import_dialog import DataImportDialog
 from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
 from fx.ui.dialogs.local_path_picker import pick_local_files, pick_local_folders
 from fx.ui.tree_model import VfsTreeModel
 from fx.ui.user_preferences import read_file_conflict_strategy
-from fx.ui.worker_lifecycle import stop_qthread
+from fx.presentation.adapters.qt_worker_lifecycle import stop_qthread
 from fx.ui.workers.local_import_worker import LocalImportWorker
 
 __all__ = ["LocalImportController", "import_target_folder_id"]

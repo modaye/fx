@@ -34,7 +34,7 @@ from fx.features.map.presentation.drawing import (
     legend_cells_or_default,
     line_visibility_choices,
 )
-from fx.ui.map_export_prefs import (
+from fx.features.map.presentation.export_prefs import (
     MapExportPreviewPrefs,
     load_map_export_preview_prefs,
     save_map_export_preview_prefs,

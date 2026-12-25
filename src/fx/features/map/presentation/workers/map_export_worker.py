@@ -27,7 +27,7 @@ from fx.features.map.application.api import (
     render_map_image,
 )
 from fx.core.vfs.service import VirtualFsService
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 __all__ = [
     "MapExportWorker",

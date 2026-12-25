@@ -50,7 +50,7 @@ from fx.features.certificates.presentation.info_extract_ui import (
 from fx.features.certificates.presentation.scan_ui import CertScanController, run_cert_scan_for_local_folder
 from fx.core.external_edit.types import ExternalEditCommit
 from fx.presentation.adapters.qt_external_edit import ExternalEditService
-from fx.ui.background_tasks import BackgroundTaskBoard
+from fx.presentation.adapters.qt_task_runtime import BackgroundTaskBoard
 from fx.ui.dialogs.cert_profile_settings_dialog import load_cert_extract_rules
 from fx.ui.dialogs.cert_rule_settings_dialog import load_cert_rules
 from fx.ui.dialogs.local_document_ops_dialog import show_local_document_ops_dialog

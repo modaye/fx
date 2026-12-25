@@ -16,15 +16,13 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog, QWidget
 
 from fx.features.certificates.application.info_extract import CertInfoExtractOptions
 from fx.features.certificates.domain.info_extract_result import CertInfoExtractResult
-from fx.ui.components.status_bar import AppStatusBar
+from fx.features.certificates.presentation.prefs import read_cert_result_reveal_in_explorer
+from fx.presentation.ports.host import HostSignals, HostStatusBar, HostTaskCenter
 from fx.ui.local_output_reveal import collect_local_output_paths, reveal_local_outputs
-from fx.ui.user_preferences import read_cert_result_reveal_in_explorer
 from fx.ui.dialogs.cert_field_rule_editor import load_cert_field_rules
 from fx.ui.dialogs.cert_profile_settings_dialog import profiles_file_path
-from fx.ui.generation_task_center import GenerationTaskCenter
-from fx.ui.signals import AppSignals
-from fx.ui.task_worker import request_worker_cancel
-from fx.ui.worker_lifecycle import stop_qthread
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
+from fx.presentation.adapters.qt_worker_lifecycle import stop_qthread
 from fx.features.certificates.presentation.info_extract_worker import CertInfoExtractWorker
 from fx_certscan.cert_profile import ProfileSet, load_profiles
 from fx_certscan.rules import RuleSet
@@ -84,7 +82,7 @@ def run_cert_info_extract_for_folder(
         QMessageBox.warning(host, _TASK_LABEL, "找不到该文件夹。")
         return
 
-    folder_label = GenerationTaskCenter.vfs_node_display_path(vfs, folder_id) or folder.name
+    folder_label = vfs.node_display_path(folder_id) or folder.name
 
     catalog = host.workspace_catalog() if hasattr(host, "workspace_catalog") else None
     controller.start(
@@ -126,9 +124,9 @@ class CertInfoExtractController(QObject):
     def __init__(
         self,
         *,
-        status_bar: AppStatusBar,
-        signals: AppSignals,
-        task_center: GenerationTaskCenter,
+        status_bar: HostStatusBar,
+        signals: HostSignals,
+        task_center: HostTaskCenter,
         profiles_provider=load_cert_profiles,
         field_rules_provider=load_cert_field_rules,
         run_rules_provider=None,

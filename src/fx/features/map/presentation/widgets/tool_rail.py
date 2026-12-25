@@ -10,7 +10,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QWidget
 
-from fx.ui.tabs.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
+from fx.ui.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE
 
 __all__ = ["OvitalMapToolRail"]
 

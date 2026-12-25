@@ -14,7 +14,7 @@ from PySide6.QtCore import QThread, Signal
 
 from fx.features.certificates.application.scan import CertScanOptions, run_cert_scan
 from fx.core.workspace.catalog import open_workspace_vfs
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 from fx_certscan.rules import RuleSet
 
 __all__ = ["CertScanWorker", "default_ocr_engine"]

@@ -27,7 +27,7 @@ from fx.features.map.infrastructure.map_export.renderer import (
 from fx.features.map.infrastructure.map_export.sheet_edit import SheetFacts, SheetPolyline, SheetView
 from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
 from fx.core.vfs.service import ROOT_NODE_ID
-from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 
 _DATE_XLSX = Path(

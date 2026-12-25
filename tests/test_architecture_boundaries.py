@@ -220,6 +220,44 @@ def test_qsettings_is_only_constructed_in_adapter() -> None:
     assert offenders == []
 
 
+_FEATURE_HOST_IMPLEMENTATIONS = (
+    "fx.ui.host_shell",
+    "fx.ui.worker_lifecycle",
+    "fx.ui.user_preferences",
+    "fx.ui.background_tasks",
+    "fx.ui.task_worker",
+    "fx.ui.signals",
+    "fx.ui.components.status_bar",
+    "fx.ui.generation_task_center",
+    "fx.services",
+)
+
+
+def test_feature_presentation_does_not_import_host_implementations() -> None:
+    """Feature Presentation 经 Host Port / Task Adapter / SettingsStore 使用宿主能力。"""
+    offenders: list[str] = []
+    for path in FEATURES.glob("*/presentation/**/*.py"):
+        for module in _imports(path):
+            if module == "fx.services" or module.startswith("fx.services."):
+                offenders.append(f"{path.relative_to(SRC)} -> {module}")
+                continue
+            if module in _FEATURE_HOST_IMPLEMENTATIONS or any(
+                module.startswith(prefix + ".") for prefix in _FEATURE_HOST_IMPLEMENTATIONS
+            ):
+                offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+    assert not (SRC / "services").exists()
+    for leftover in (
+        SRC / "ui" / "host_shell.py",
+        SRC / "ui" / "task_worker.py",
+        SRC / "ui" / "worker_lifecycle.py",
+        SRC / "ui" / "background_tasks.py",
+        SRC / "ui" / "tabs" / "ovital_map_preview_tab.py",
+        SRC / "ui" / "tabs" / "ovital_map_export_tab.py",
+    ):
+        assert not leftover.exists(), leftover
+
+
 def test_map_renderer_does_not_import_ui_widgets() -> None:
     renderer = FEATURES / "map" / "drawing" / "map_renderer.py"
     text = renderer.read_text(encoding="utf-8")

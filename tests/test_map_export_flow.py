@@ -20,11 +20,11 @@ from PySide6.QtWidgets import QMenu
 from fx.features.map.infrastructure.map_export import ExportOptions, ImageFormat
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext
-from fx.ui.document_actions.ovital_map_image import (
+from fx.features.map.presentation.actions.ovital_map_image import (
     ExportMapImageProvider,
     default_output_name,
 )
-from fx.ui.workers.map_export_worker import MapExportWorker
+from fx.features.map.presentation.workers.map_export_worker import MapExportWorker
 
 _KML = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
@@ -114,7 +114,7 @@ def test_default_output_name_uses_chinese_suffix() -> None:
 
 def test_provider_priority_does_not_shadow_dxf() -> None:
     """比「转换为DXF」略低，避免两个转换项抢同一位置、顺序乱跳。"""
-    from fx.ui.document_actions.ovital_dxf import ExportOvitalDxfProvider
+    from fx.features.map.presentation.actions.ovital_dxf import ExportOvitalDxfProvider
 
     assert ExportMapImageProvider().priority < ExportOvitalDxfProvider().priority
 

@@ -13,7 +13,7 @@ from fx.domain.local_import import should_skip_local_import_filename
 from fx.core.vfs.local_import import is_link_like, iter_import_files
 from fx.core.vfs.service import ImportCancelled
 from fx.core.workspace.catalog import open_workspace_vfs
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 def _all_sheet_names(path: Path, picked: list[str] | None) -> list[str] | None:

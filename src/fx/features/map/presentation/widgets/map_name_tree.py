@@ -29,7 +29,7 @@ from fx.features.map.presentation.drawing import (
 )
 from fx.features.map.application.api import GeometryKind, MapDocument, MapFeature
 from fx.ui.icons import Icons
-from fx.ui.map_sheet_session import MapSheetSession
+from fx.features.map.presentation.sheet_session import MapSheetSession
 from fx.ui.theme import tree_branch_expander_stylesheet
 
 __all__ = ["MapNameTree"]

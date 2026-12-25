@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
 from fx.ui.dialogs.copyable_text_result_dialog import CopyableTextResultDialog
 from fx.ui.generation_task_center import GenerationTaskCenter
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.local_output_reveal import primary_local_reveal_path
 from fx.ui.shell_reveal import reveal_file_in_os_file_manager
 

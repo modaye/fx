@@ -11,7 +11,7 @@ from loguru import logger
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
 from fx.features.crossing_net.application.api import CrossingPointsTable, build_crossing_point_bytes
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class CrossingPointSaveWorker(QThread, TaskBoundMixin):

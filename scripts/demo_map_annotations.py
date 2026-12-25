@@ -29,7 +29,7 @@ from fx.features.map.infrastructure.map_annotations import (
 from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.core.storage.blob_store import StoragePort
-from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
 from fx.features.map.drawing.tile_sources import ESRI_WORLD_IMAGERY
 
 _KML = """<?xml version="1.0" encoding="UTF-8"?>

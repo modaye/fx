@@ -16,11 +16,14 @@ from fx.domain.dtos import NodeDTO
 from fx.domain.windows_filename import sanitize_windows_filename
 from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
-from fx.ui.background_tasks import LAYER_PDF_SLOT, attach_task_worker, exclusive_slot
-from fx.ui.host_shell import HostShell
+from fx.presentation.adapters.qt_task_runtime import LAYER_PDF_SLOT, attach_task_worker, exclusive_slot
+from fx.presentation.ports.host import HostShell
 from fx.ui.icons import Icons
 from fx.ui.system_open import unique_disk_path, write_temp_copy
-from fx.ui.user_preferences import read_file_conflict_strategy, read_layer_double_pdf_dpi
+from fx.features.document_ops.presentation.prefs import (
+    read_file_conflict_strategy,
+    read_layer_double_pdf_dpi,
+)
 from fx.features.document_ops.presentation.docx2pdf_worker import Docx2PdfWorker
 from fx.ui.workers.layer_double_pdf_worker import LayerDoublePdfWorker
 
