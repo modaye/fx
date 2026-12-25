@@ -46,7 +46,7 @@ class PdfPreviewTabProvider(SpecialTabProvider):
 
 
 class DocxPreviewTabProvider(SpecialTabProvider):
-    """内置 Word 预览（HTML，对齐 py-tplx ``TemplatePreviewTab``）。"""
+    """内置 Word 预览（``QWebView`` + ``docx-preview``）。"""
 
     @property
     def priority(self) -> int:
@@ -63,8 +63,7 @@ class DocxPreviewTabProvider(SpecialTabProvider):
         )
 
     def applies_to(self, ctx: TabOpenContext) -> bool:
-        # 暂时关闭 Word 内置预览；双击 .docx 将走系统默认关联程序打开。
-        return False
+        return self._match(ctx)
 
     def create_tab(self, ctx: TabOpenContext) -> DocxPreviewTab:
         return DocxPreviewTab(ctx.node_id, ctx.vfs, ctx.host)

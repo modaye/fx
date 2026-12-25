@@ -88,7 +88,7 @@
 | 功能 | 状态 | 说明 |
 |------|------|------|
 | PDF 内置预览 Tab（与 py-tplx 同款工具条：翻页、跳转、缩放、适合宽度/页、单/多页） | ✅ | `PdfPreviewTab` / QtPdf；`preview_toolbar_styles` |
-| DOCX HTML 预览（工具条 + 模板变量摘要；WebEngine 优先） | ✅ | `DocxHtmlPreview.extract_variables` + `DocxPreviewTab` |
+| DOCX 内置预览（``QWebView`` + ``docx-preview``；近似版式） | ✅ | `DocxPreviewTab` + `DocxPreviewTabProvider`；双击 `.docx` 打开预览页 |
 | 注册表扩展特殊 Tab | ✅ | `SpecialTabRegistry` |
 | **DWG/DXF 内置预览与编辑**（缩放、平移、拾取、32 个绘图/修改命令、撤销重做；编辑后可写回工作区） | ✅ | `DwgPreviewTab` + `DwgPreviewTabProvider`（优先级 88）；画布来自 `cad_editor`，DWG 读写来自 `cadcore`（Rust 扩展，随仓库 `thirdparty/`）；`cadcore` 不可用时自动跳过注册，回落系统程序 |
 | 无预览类型：写临时文件并系统默认打开 | ✅ | — |

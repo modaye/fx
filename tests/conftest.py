@@ -9,6 +9,10 @@ from __future__ import annotations
 from collections.abc import Generator
 from pathlib import Path
 
+from fx.ui.qt_webview import initialize_qt_webview
+
+initialize_qt_webview()
+
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings
 from PySide6.QtWidgets import QApplication

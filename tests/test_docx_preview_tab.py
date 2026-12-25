@@ -4,13 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QLabel, QPushButton
 
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
 from fx.ui.signals import AppSignals
 from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
 
 _SAMPLE = Path(__file__).resolve().parents[1] / "examples" / "安全目标.docx"
+"""本地样例文档。``examples/`` 不入库，缺文件时跳过渲染用例。"""
+
+requires_sample = pytest.mark.skipif(
+    not _SAMPLE.is_file(),
+    reason=f"缺少样例文档 {_SAMPLE.name}（examples/ 不入库）",
+)
 
 
 class _FakeEdits(QObject):
@@ -38,6 +46,7 @@ class _FakeHost:
         del node_id
 
 
+@requires_sample
 def test_docx_preview_tab_renders_sample(qtbot, vfs: VirtualFsService) -> None:  # noqa: ANN001
     node = vfs.create_file(ROOT_NODE_ID, "安全目标.docx", _SAMPLE.read_bytes())
     tab = DocxPreviewTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]
@@ -46,5 +55,7 @@ def test_docx_preview_tab_renders_sample(qtbot, vfs: VirtualFsService) -> None: 
     tab.show()
 
     qtbot.waitUntil(lambda: tab._render_ready, timeout=20000)  # noqa: SLF001
-    assert "安全目标" in tab._status.text()  # noqa: SLF001
+    # 页签里只剩网页预览区：没有工具条、状态行和说明行。
+    assert tab.findChildren(QPushButton) == []
+    assert tab.findChildren(QLabel) == []
     tab.prepare_destroy()

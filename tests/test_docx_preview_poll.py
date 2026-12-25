@@ -22,17 +22,16 @@ def _tab_stub() -> DocxPreviewTab:
     tab = DocxPreviewTab.__new__(DocxPreviewTab)
     tab._prepare_destroy_done = False
     tab._render_ready = False
-    tab._stack = None
+    tab._view_host = None
     tab._web_pane = None
     tab._poll_timer = SimpleNamespace(stop=lambda: None)
     tab._timeout_timer = SimpleNamespace(stop=lambda: None)
-    tab._caption = None
-    tab._status = None
-    tab._preview_mode = "qwebview"
     tab._signals = SimpleNamespace(status_message=SimpleNamespace(emit=lambda *a, **k: None))
     tab._node_id = "n"
-    tab._vfs = SimpleNamespace(get=lambda _n: SimpleNamespace(name="a.docx"))
     tab._poll_misses = 0
+    # 桩宿主没有状态栏，任务上报会直接跳过。
+    tab._host = SimpleNamespace()
+    tab._task_running = False
     return tab
 
 
@@ -70,3 +69,54 @@ def test_not_ready_state_keeps_polling() -> None:
     tab._on_preview_state('{"ready": false}')
     assert tab._render_ready is False
     assert tab._poll_misses == 0
+
+
+class _RecordingStatusBar:
+    """记下状态栏任务的开始、更新与结束。"""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str]] = []
+
+    def start_task(self, task_id: str, title: str, **_kwargs) -> None:
+        self.events.append(("start", title))
+
+    def update_task(self, task_id: str, *, status_text: str | None = None, **_kwargs) -> None:
+        self.events.append(("update", status_text or ""))
+
+    def finish_task(self, task_id: str, status_text: str = "", **_kwargs) -> None:
+        self.events.append(("finish", status_text))
+
+    def fail_task(self, task_id: str, status_text: str) -> None:
+        self.events.append(("fail", status_text))
+
+
+def test_render_progress_goes_to_status_bar_task() -> None:
+    """预览区没有进度条，加载状态改在状态栏任务上：开始、页数、完成。"""
+    tab = _tab_stub()
+    bar = _RecordingStatusBar()
+    tab._host = SimpleNamespace(task_status_bar=lambda: bar)
+
+    tab._start_status_task("方案.docx")
+    tab._on_preview_state('{"ready": false, "pageCount": 12}')
+    tab._on_preview_state('{"ready": true, "ok": true, "pageCount": 54}')
+
+    assert bar.events == [
+        ("start", "Word 预览：方案.docx"),
+        ("update", "已渲染 12 页…"),
+        ("finish", "预览完成，约 54 页"),
+    ]
+    assert tab._task_running is False
+
+
+def test_closing_tab_mid_render_ends_status_task() -> None:
+    """渲染中途关掉页签，状态栏任务要结束，不能一直挂着。"""
+    tab = _tab_stub()
+    bar = _RecordingStatusBar()
+    tab._host = SimpleNamespace(task_status_bar=lambda: bar)
+    tab._start_status_task("方案.docx")
+
+    tab._finish_status_task("预览已关闭", failed=True)
+    tab._finish_status_task("预览已关闭", failed=True)
+
+    assert bar.events[-1] == ("fail", "预览已关闭")
+    assert [kind for kind, _ in bar.events].count("fail") == 1

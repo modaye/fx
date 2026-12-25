@@ -7,26 +7,23 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer
-from PySide6.QtWidgets import QLabel, QMessageBox, QStackedWidget, QWidget
+from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
 from fx.services.docx_preview_http import DocxPreviewAssetServer
-from fx.services.virtual_fs import VirtualFsService
 from fx.services.external_edit import ExternalEditCommit
+from fx.services.virtual_fs import VirtualFsService
 from fx.ui.external_edit_client import ExternalEditClient
 from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.system_open import write_temp_copy
-from fx.ui.tabs.docx_preview_shell import (
-    DocxPreviewShell,
-    apply_preview_caption,
-    build_docx_preview_shell,
-)
-from fx.ui.widgets.busy_indicator import BusyLoadingPanel
+from fx.ui.tabs.docx_preview_shell import DocxPreviewShell, build_docx_preview_shell
 from fx.ui.widgets.embedded_web_view import EmbeddedWebView
 
 _LOG = logging.getLogger(__name__)
+#: 状态栏任务号前缀。同一节点重复打开时任务号相同，后一次覆盖前一次。
+_TASK_ID_PREFIX = "docx-preview:"
+_TASK_TITLE = "Word 预览"
 _PREVIEW_STATE_SCRIPT = "JSON.stringify(window.__previewState || null)"
-_PREVIEW_MODE = "qwebview"
 _POLL_INTERVAL_MS = 250
 #: 大文档（实测 54 页、8MB）在低配机上可能超过 20 秒。放宽到 90 秒。
 _RENDER_TIMEOUT_MS = 90000
@@ -61,13 +58,9 @@ class DocxPreviewTab(QWidget):
         self._host = host
         self._signals: AppSignals = host.signals
         self._local_docx: Path | None = None
-        self._preview_mode: str = _PREVIEW_MODE
         self._variables: list[str] = []
 
-        self._stack: QStackedWidget | None = None
-        self._loading_panel: BusyLoadingPanel | None = None
-        self._caption: QLabel | None = None
-        self._status: QLabel | None = None
+        self._view_host: QWidget | None = None
         self._web_pane: EmbeddedWebView | None = None
         self._server: DocxPreviewAssetServer | None = None
 
@@ -76,6 +69,8 @@ class DocxPreviewTab(QWidget):
         self._render_ready = False
         #: 连续多少次轮询没拿到 __previewState。用来触发页面文字兜底。
         self._poll_misses = 0
+        #: 状态栏任务是否仍在进行。完成、失败或关闭页签时结束它。
+        self._task_running = False
 
         self._defer_timer = QTimer(self)
         self._defer_timer.setSingleShot(True)
@@ -89,8 +84,6 @@ class DocxPreviewTab(QWidget):
         # deleteLater 销毁路径通常不会触发 closeEvent；prepare_destroy 依赖此标志做幂等清理。
         self._prepare_destroy_done: bool = False
         self._setup_ui()
-        self._status.setText("正在打开预览…")
-        self._set_loading_caption(True)
         self._defer_timer.start(0)
         self._external_edit_client = ExternalEditClient(
             host.external_edits,
@@ -102,20 +95,8 @@ class DocxPreviewTab(QWidget):
         )
 
     def _setup_ui(self) -> None:
-        shell: DocxPreviewShell = build_docx_preview_shell(
-            self,
-            open_in_default_app=self._open_in_default_app,
-        )
-        self._open_btn = shell.open_btn
-        self._status = shell.status
-        self._caption = shell.caption
-        self._stack = shell.stack
-        self._loading_panel = shell.loading_panel
-
-    def _set_loading_caption(self, loading: bool) -> None:
-        if self._caption is None:
-            return
-        apply_preview_caption(self._caption, loading=loading, preview_mode=self._preview_mode)
+        shell: DocxPreviewShell = build_docx_preview_shell(self)
+        self._view_host = shell.view_host
 
     def event(self, event: QEvent) -> bool:  # type: ignore[override]
         """在对象因 ``deleteLater`` 真正析构前停止预览服务并丢弃已排队的槽调用。"""
@@ -139,24 +120,29 @@ class DocxPreviewTab(QWidget):
         self._poll_timer.stop()
         self._timeout_timer.stop()
         self._stop_server()
+        # 渲染中途关掉页签：任务不能一直挂在状态栏上。
+        self._finish_status_task("预览已关闭", failed=True)
 
         QCoreApplication.removePostedEvents(self)
         self._discard_local_docx()
 
     def _finalize_preview_shell(self) -> None:
         """创建 ``QWebView`` 承载区；具体加载在 ``_load_preview``。"""
-        if self._prepare_destroy_done or self._stack is None:
+        if self._prepare_destroy_done or self._view_host is None:
             return
         try:
-            pane = EmbeddedWebView(self._stack)
+            pane = EmbeddedWebView(self._view_host)
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("无法创建 QWebView: %s", exc)
             QMessageBox.warning(self, "预览失败", f"无法创建内置网页预览:\n{exc}")
-            self._set_loading_caption(False)
             return
         pane.set_load_finished_handler(self._on_page_load_finished)
         self._web_pane = pane
-        self._stack.addWidget(pane)
+        # 网页从一开始就可见：渲染过程中页面自己会显示「正在加载文档…」，
+        # 大文档逐页出现，用户能看到进度，而不是只盯着一条进度条。
+        host_layout = self._view_host.layout()
+        if isinstance(host_layout, QVBoxLayout):
+            host_layout.addWidget(pane)
         QTimer.singleShot(0, self._load_preview)
 
     def _materialize_docx(self) -> Path:
@@ -171,15 +157,62 @@ class DocxPreviewTab(QWidget):
     def _emit_status(self, msg: str, timeout_ms: int = 4000) -> None:
         self._signals.status_message.emit(msg, timeout_ms)
 
+    # -- 状态栏任务 --
+    # 预览区不再放进度条，加载状态改由窗口底部状态栏的「任务」区显示。
+    # 渲染没有可回报的百分比，进度条走不确定样式，页数由状态文字补充。
+
+    def _task_id(self) -> str:
+        return f"{_TASK_ID_PREFIX}{self._node_id}"
+
+    def _status_bar(self):
+        """宿主的状态栏；测试宿主可能没有，此时返回 ``None``。"""
+        getter = getattr(self._host, "task_status_bar", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _start_status_task(self, display_name: str) -> None:
+        bar = self._status_bar()
+        if bar is None:
+            return
+        bar.start_task(
+            self._task_id(),
+            f"{_TASK_TITLE}：{display_name}",
+            total=0,
+            current=0,
+            status_text="正在渲染…",
+        )
+        self._task_running = True
+
+    def _update_status_task(self, status_text: str) -> None:
+        if not self._task_running:
+            return
+        bar = self._status_bar()
+        if bar is not None:
+            bar.update_task(self._task_id(), status_text=status_text)
+
+    def _finish_status_task(self, status_text: str, *, failed: bool = False) -> None:
+        if not self._task_running:
+            return
+        self._task_running = False
+        bar = self._status_bar()
+        if bar is None:
+            return
+        if failed:
+            bar.fail_task(self._task_id(), status_text)
+            return
+        bar.finish_task(self._task_id(), status_text=status_text)
+
     def _load_preview(self) -> None:
         if self._prepare_destroy_done:
             return
         node = self._vfs.get(self._node_id)
         display_name = node.name if node else "文档"
-        self._set_loading_caption(True)
-        self._status.setText(f"正在加载「{display_name}」…")
-        if self._stack is not None and self._loading_panel is not None:
-            self._stack.setCurrentWidget(self._loading_panel)
+        self._emit_status(f"正在加载「{display_name}」…")
+        self._start_status_task(display_name)
 
         try:
             docx_path = self._materialize_docx()
@@ -194,7 +227,6 @@ class DocxPreviewTab(QWidget):
         self._web_pane.load_url(f"{self._server.origin}/viewer.html")
         self._poll_timer.start()
         self._timeout_timer.start(_RENDER_TIMEOUT_MS)
-        self._status.setText(f"当前文件: {display_name}")
 
     def _ensure_server(self, docx_path: Path) -> None:
         if self._server is None:
@@ -239,6 +271,9 @@ class DocxPreviewTab(QWidget):
         if not isinstance(state, dict):
             return
         if not state.get("ready"):
+            pages = int(state.get("pageCount") or 0)
+            if pages > 0:
+                self._update_status_task(f"已渲染 {pages} 页…")
             return
         self._poll_misses = 0
         if state.get("ok"):
@@ -276,6 +311,7 @@ class DocxPreviewTab(QWidget):
         done = sections > 0 or "预览完成" in status or text_len > 200
         if not done:
             return
+        # 页面已画出内容但状态一直读不到：按已完成处理，同时结束状态栏任务。
         self._complete_preview(sections or 0)
 
     def _complete_preview(self, page_count: int) -> None:
@@ -284,14 +320,9 @@ class DocxPreviewTab(QWidget):
         self._poll_misses = 0
         self._poll_timer.stop()
         self._timeout_timer.stop()
-        if self._stack is not None and self._web_pane is not None:
-            self._stack.setCurrentWidget(self._web_pane)
-        self._set_loading_caption(False)
-        display_name = self._display_name()
-        if self._status is not None:
-            pages = f"，约 {page_count} 页" if page_count else ""
-            self._status.setText(f"当前文件: {display_name}{pages}")
-        self._emit_status("Word 文档已渲染预览")
+        pages = f"，约 {page_count} 页" if page_count else ""
+        self._finish_status_task(f"预览完成{pages}")
+        self._emit_status(f"Word 文档已渲染预览{pages}")
 
     def _on_render_timeout(self) -> None:
         if self._prepare_destroy_done or self._render_ready:
@@ -301,14 +332,8 @@ class DocxPreviewTab(QWidget):
     def _fail_preview(self, message: str) -> None:
         self._poll_timer.stop()
         self._timeout_timer.stop()
-        self._set_loading_caption(False)
-        if self._status is not None:
-            self._status.setText("预览失败")
+        self._finish_status_task("预览失败", failed=True)
         QMessageBox.warning(self, "预览失败", message)
-
-    def _display_name(self) -> str:
-        node = self._vfs.get(self._node_id)
-        return node.name if node else "文档"
 
     def _accepts_external_generation(self, generation: int | None) -> bool:
         """外部保存触发的转换，只有仍是服务里的当前代次才显示。"""
@@ -348,10 +373,6 @@ class DocxPreviewTab(QWidget):
         del external_generation
         self._external_reload_seq += 1
         token = self._external_reload_seq
-        self._set_loading_caption(True)
-        self._status.setText("正在刷新预览…")
-        if self._stack is not None and self._loading_panel is not None:
-            self._stack.setCurrentWidget(self._loading_panel)
         QTimer.singleShot(0, lambda generation=token: self._run_external_reload(generation))
         self._emit_status("已从外部编辑更新预览", 3500)
 
@@ -360,11 +381,6 @@ class DocxPreviewTab(QWidget):
         if generation != self._external_reload_seq or self._prepare_destroy_done:
             return
         self._load_preview()
-
-    def _open_in_default_app(self) -> None:
-        node = self._vfs.get(self._node_id)
-        name = node.name if node else "preview.docx"
-        self._host.open_node_with_system_default(self._node_id, filename=name, prefix="fx_docx_")
 
     def _stop_server(self) -> None:
         if self._server is None:
