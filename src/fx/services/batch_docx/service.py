@@ -151,71 +151,74 @@ class BatchDocxGenerationService:
         columns = list(df.columns)
         renderer = BatchDocxRowRenderer(self._registry, self._workspace_root, self._cache_dir)
         try:
-            for i, row_index in enumerate(row_indices):
-                if interrupt_check is not None and interrupt_check():
-                    result.cancelled = True
-                    break
-                ephemeral: list[Path] = []
-                try:
-                    if progress is not None:
-                        progress(i + 1, total, f"第 {row_index + 1} 行")
-                    rendered = renderer.render(
-                        vfs,
-                        data_node_id=data_node_id,
-                        data_parent_id=data_parent_id,
-                        row_index=row_index,
-                        row=df.iloc[row_index],
-                        columns=columns,
-                        template_column=template_column,
-                        output_filename_column=output_filename_column,
-                        ephemeral=ephemeral,
-                    )
-                    rel_dirs, out_fname = derive_rel_dirs_and_fname(
-                        df,
-                        row_index,
-                        rendered.template_stem,
-                        rendered.context,
-                        output_filename_column,
-                        name_rule,
-                        rendered.template_format.suffix,
-                    )
-                    node_id, skip = put_generated_file(
-                        vfs,
-                        output_parent_for_relative_dirs(output_parent_id, rel_dirs),
-                        rel_dirs,
-                        out_fname,
-                        rendered.content,
-                        conflict_strategy,
-                    )
-                    if skip == "skip":
-                        result.skipped += 1
-                        result.row_details.append(
-                            (row_index, "跳过", "目标位置已存在同名文件，当前策略为跳过"),
+            # 整批生成合成一次提交：几百个文件逐个提交时，fsync 占掉相当一部分时间。
+            # 行级失败仍然各自记录，不影响已成功的行；整段异常才整体回滚。
+            with vfs.unit_of_work():
+                for i, row_index in enumerate(row_indices):
+                    if interrupt_check is not None and interrupt_check():
+                        result.cancelled = True
+                        break
+                    ephemeral: list[Path] = []
+                    try:
+                        if progress is not None:
+                            progress(i + 1, total, f"第 {row_index + 1} 行")
+                        rendered = renderer.render(
+                            vfs,
+                            data_node_id=data_node_id,
+                            data_parent_id=data_parent_id,
+                            row_index=row_index,
+                            row=df.iloc[row_index],
+                            columns=columns,
+                            template_column=template_column,
+                            output_filename_column=output_filename_column,
+                            ephemeral=ephemeral,
                         )
-                    elif node_id:
-                        result.success += 1
-                        result.created_node_ids.append(node_id)
-                        result.row_details.append((row_index, "成功", out_fname))
-                except Exception as e:  # noqa: BLE001
-                    result.failed += 1
-                    user_err = user_facing_row_error(e)
-                    logger.warning(
-                        "batch_docx 行失败: row_1based={} data_node_id={} error_type={} "
-                        "user={!r} detail={}",
-                        row_index + 1,
-                        data_node_id,
-                        type(e).__name__,
-                        user_err,
-                        e,
-                    )
-                    result.errors.append((row_index, user_err))
-                    result.row_details.append((row_index, "失败", user_err))
-                finally:
-                    for path in ephemeral:
-                        try:
-                            path.unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                        rel_dirs, out_fname = derive_rel_dirs_and_fname(
+                            df,
+                            row_index,
+                            rendered.template_stem,
+                            rendered.context,
+                            output_filename_column,
+                            name_rule,
+                            rendered.template_format.suffix,
+                        )
+                        node_id, skip = put_generated_file(
+                            vfs,
+                            output_parent_for_relative_dirs(output_parent_id, rel_dirs),
+                            rel_dirs,
+                            out_fname,
+                            rendered.content,
+                            conflict_strategy,
+                        )
+                        if skip == "skip":
+                            result.skipped += 1
+                            result.row_details.append(
+                                (row_index, "跳过", "目标位置已存在同名文件，当前策略为跳过"),
+                            )
+                        elif node_id:
+                            result.success += 1
+                            result.created_node_ids.append(node_id)
+                            result.row_details.append((row_index, "成功", out_fname))
+                    except Exception as e:  # noqa: BLE001
+                        result.failed += 1
+                        user_err = user_facing_row_error(e)
+                        logger.warning(
+                            "batch_docx 行失败: row_1based={} data_node_id={} error_type={} "
+                            "user={!r} detail={}",
+                            row_index + 1,
+                            data_node_id,
+                            type(e).__name__,
+                            user_err,
+                            e,
+                        )
+                        result.errors.append((row_index, user_err))
+                        result.row_details.append((row_index, "失败", user_err))
+                    finally:
+                        for path in ephemeral:
+                            try:
+                                path.unlink(missing_ok=True)
+                            except OSError:
+                                pass
         finally:
             renderer.close()
         return result

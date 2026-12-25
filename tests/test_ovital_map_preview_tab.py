@@ -7,6 +7,7 @@ from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Signal
 
 from fx.services.ovital import OVITAL_MIME_TYPES, OVITAL_SUFFIX_SET
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.ui.map_pin_names import set_pin_group_names_visible
 from fx.ui.tabs import OvitalMapPreviewTabProvider, build_default_special_tab_registry
 from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
 from fx.ui.tabs.tab_registry import TabOpenContext
@@ -282,11 +283,20 @@ def test_name_tree_pin_group_uncheck_does_not_crash(qapp, vfs: VirtualFsService)
         for index in range(tree.topLevelItemCount()):
             walk(tree.topLevelItem(index))
         assert group is not None
-        # 施工图默认关掉设施名，所以先整组打开、再整组关掉，才真正走到“重填后旧节点失效”的路径。
-        group.setCheckState(0, Qt.CheckState.Checked)
+        # 施工图默认关掉设施名，先直接打开整组（不经过树上勾选，避免重建后拿到旧节点）。
+        set_pin_group_names_visible(tab.annotations, True)
+        tab._refresh_name_tree_pins()  # noqa: SLF001
         qapp.processEvents()
         assert tab.annotations.document.pins[0].show_label is True
-        group.setCheckState(0, Qt.CheckState.Unchecked)
+
+        # 重新定位整组节点再取消勾选：上一次重填已经把旧节点删掉了。
+        # 组节点的勾选态是「部分选中」，直接 setCheckState 会被 _on_item_changed 忽略，
+        # 因此走组信号本身，这正是这条用例要覆盖的路径。
+        group = None
+        for index in range(tree.topLevelItemCount()):
+            walk(tree.topLevelItem(index))
+        assert group is not None
+        tab._on_pin_group_changed(False)  # noqa: SLF001
         qapp.processEvents()
         assert tab.annotations.document.pins[0].show_label is False
     finally:

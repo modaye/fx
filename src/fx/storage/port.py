@@ -1,10 +1,33 @@
-"""基于 fsspec 的工作空间本地存储端口（相对 workspace_root 的键）。"""
+"""基于 fsspec 的工作空间本地存储端口（相对 workspace_root 的键）。
+
+## 为什么要临时文件替换
+
+直接 ``open(path, "wb")`` 覆盖，写到一半崩溃或断电会留下半个 blob，节点还在但内容已经损坏。
+这里先写同目录的 ``.tmp``，``flush`` + ``fsync`` 后再 ``os.replace`` 原子换名：
+要么是旧内容，要么是完整新内容，不会出现中间态。
+
+## 为什么可以内容寻址
+
+``storage_key`` 由 :func:`fx.domain.storage_spec.blob_rel_key_for` 按内容摘要生成。
+同样字节只落一份，批量生成同模板输出、复制节点都不再重复占空间；
+路径本身就是校验，读出来的内容与键对不上说明文件被外部改坏了。
+"""
 
 from __future__ import annotations
 
+import hashlib
+import os
+import tempfile
 from pathlib import Path
 
 import fsspec
+
+from fx.domain.storage_spec import BLOB_PREFIX, blob_rel_key_for
+
+__all__ = ["StoragePort"]
+
+#: 小于这个大小的文件不缓冲整份内容，直接流式拷贝。
+_HASH_CHUNK = 1 << 20
 
 
 class StoragePort:
@@ -35,12 +58,75 @@ class StoragePort:
             return f.read()
 
     def write_bytes(self, rel_key: str, data: bytes) -> None:
-        path = self._abs_posix(rel_key)
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        with self._fs.open(path, mode="wb") as f:
-            f.write(data)
+        """原子写入：先落临时文件，再换名。崩溃不会留下半个文件。"""
+        path = Path(self._abs_posix(rel_key))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".fx-tmp-", suffix=".part")
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def remove_file(self, rel_key: str) -> None:
         path = Path(self._abs_posix(rel_key))
         if path.is_file():
             path.unlink()
+
+    # ------------------------------------------------------------ 内容寻址
+
+    def blob_key_for_bytes(self, data: bytes) -> str:
+        """按内容摘要给出 blob 键。同样字节永远得到同一个键。"""
+        return blob_rel_key_for(hashlib.sha256(data).hexdigest())
+
+    def blob_key_for_file(self, source: Path) -> str:
+        """按文件内容给出 blob 键，不把整份文件读进内存。"""
+        digest = hashlib.sha256()
+        with source.open("rb") as handle:
+            while chunk := handle.read(_HASH_CHUNK):
+                digest.update(chunk)
+        return blob_rel_key_for(digest.hexdigest())
+
+    def write_blob(self, data: bytes) -> str:
+        """
+        按内容寻址写入，返回 ``storage_key``。
+
+        已经存在时直接复用，不重写也不更新时间戳，批量生成同一份输出只占一份空间。
+        """
+        rel_key = self.blob_key_for_bytes(data)
+        path = Path(self._abs_posix(rel_key))
+        if path.is_file() and path.stat().st_size == len(data):
+            return rel_key
+        self.write_bytes(rel_key, data)
+        return rel_key
+
+    def copy_file_into_blob(self, source: Path) -> str:
+        """把本地文件按内容寻址复制进来，返回 ``storage_key``。"""
+        rel_key = self.blob_key_for_file(source)
+        path = Path(self._abs_posix(rel_key))
+        if path.is_file():
+            return rel_key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".fx-tmp-", suffix=".part")
+        tmp = Path(tmp_name)
+        try:
+            with source.open("rb") as src, os.fdopen(fd, "wb") as dst:
+                while chunk := src.read(_HASH_CHUNK):
+                    dst.write(chunk)
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return rel_key
+
+    @property
+    def blobs_root(self) -> Path:
+        """blob 目录，供备份与清理使用。"""
+        return self._root / BLOB_PREFIX

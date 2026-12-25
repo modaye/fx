@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from fx.services.workspace_events.bus import SubscriptionHandle, WorkspaceEvents
+from fx.services.workspace_events.snapshots import WorkspaceSnapshots
 from fx.services.workspace_events.types import (
     NodeContentChanged,
     NodeMetaChanged,
@@ -26,6 +27,7 @@ __all__ = [
     "SubscriptionHandle",
     "Topic",
     "WorkspaceEvents",
+    "WorkspaceSnapshots",
     "current_origin",
     "origin",
 ]

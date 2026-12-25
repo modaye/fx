@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import mimetypes
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from sqlmodel import Session, select
 
+from loguru import logger
+
 from fx.domain.dtos import NodeDTO
-from fx.domain.storage_spec import new_blob_rel_key
 from fx.domain.types import NodeKind
 from fx.domain.windows_filename import sanitize_windows_filename, windows_filename_problem
 from fx.persistence.repository import NodeRepository
@@ -75,6 +77,10 @@ class VirtualFsService:
         self._bin = RecycleBinService(self)
         self._conflicts = ConflictResolver(self)
         self._importer = LocalImporter(self)
+        self._uow_depth = 0
+        """单元工作嵌套层数。大于 0 时写入只 flush，由最外层统一提交。"""
+        self._uow_events: list[object] = []
+        """单元工作内攒下的待发事件。提交成功后才投递。"""
 
     # -- 变更发布 --
     #
@@ -86,13 +92,13 @@ class VirtualFsService:
         if self._events is None or self._versions is None:
             return
         generation = self._versions.bump(node_id)
-        self._events.publish(NodeContentChanged(node_id, generation, current_origin()))
+        self._queue_event(NodeContentChanged(node_id, generation, current_origin()))
 
     def _publish_meta(self, node_id: str, keys: Iterable[str] = ()) -> None:
         """元数据变了。``keys`` 为空表示整份都当作变了。"""
         if self._events is None:
             return
-        self._events.publish(NodeMetaChanged(node_id, frozenset(keys), current_origin()))
+        self._queue_event(NodeMetaChanged(node_id, frozenset(keys), current_origin()))
 
     def _publish_structure(
         self,
@@ -103,7 +109,7 @@ class VirtualFsService:
         """节点增删改移。带受影响父节点，树可以只刷新这些行。"""
         if self._events is None:
             return
-        self._events.publish(
+        self._queue_event(
             NodeStructureChanged(
                 frozenset(parent_ids),
                 frozenset(node_ids),
@@ -111,6 +117,76 @@ class VirtualFsService:
                 current_origin(),
             )
         )
+
+    # -- 单元工作 --
+
+    @contextmanager
+    def unit_of_work(self) -> Iterator[None]:
+        """
+        把这一段里的多次写入合成一次提交。
+
+        批量生成几百个文件时，逐个 ``create_file`` 各提交一次，每次一次 fsync，
+        总耗时里有相当一部分花在这里。事务里只做数据库改动，blob 仍然逐份原子落盘。
+
+        进入时开启事务，退出时统一提交；中途抛异常整体回滚，已落盘的 blob
+        由 :meth:`_release_blob_if_unused` 在回滚后按引用计数清理。
+
+        事件在提交之后才发：回滚不会让订阅方看到不存在的变更。
+        """
+        if self._uow_depth:
+            # 嵌套调用并入外层事务，不重复提交。
+            self._uow_depth += 1
+            try:
+                yield
+            finally:
+                self._uow_depth -= 1
+            return
+
+        self._uow_depth = 1
+        pending_events = self._uow_events
+        pending_events.clear()
+        try:
+            yield
+        except BaseException:
+            self._session.rollback()
+            self._uow_depth = 0
+            self._uow_events = []
+            raise
+        self._uow_depth = 0
+        try:
+            # 整段写入在这里一次性提交。失败时回滚，并且不发任何事件。
+            self._session.commit()
+        except BaseException:
+            self._session.rollback()
+            self._uow_events = []
+            raise
+        events = list(pending_events)
+        self._uow_events = []
+        for event in events:
+            if self._events is not None:
+                self._events.publish(event)
+
+    def _flush_if_needed(self) -> None:
+        """单元工作内只 flush 不提交，退出时统一提交。"""
+        if self._uow_depth:
+            self._session.flush()
+            return
+        self._session.commit()
+
+    def _refresh_row(self, row: VfsNodeRow) -> None:
+        """单元工作内不能 ``refresh``：那会立刻查库，事务还没提交。"""
+        if self._uow_depth:
+            self._session.flush()
+            return
+        self._session.refresh(row)
+
+    def _queue_event(self, event: object) -> None:
+        """单元工作内先攒着，提交成功后再发。"""
+        if self._uow_depth:
+            self._uow_events.append(event)
+            return
+        if self._events is not None:
+            self._events.publish(event)
 
     # -- 查询 --
     def get(self, node_id: str) -> NodeDTO | None:
@@ -212,8 +288,8 @@ class VirtualFsService:
             extra={},
         )
         self._session.add(row)
-        self._session.commit()
-        self._session.refresh(row)
+        self._flush_if_needed()
+        self._refresh_row(row)
         if parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
         node = self._repo.get(row.id)
@@ -235,10 +311,10 @@ class VirtualFsService:
         self._reject_reference_directory_parent(parent)
         if self._repo.child_name_exists(parent_id, name):
             raise VirtualFsError("同级已存在同名节点")
-        blob = new_blob_rel_key()
         if data is None:
             data = b""
-        self._storage.write_bytes(blob, data)
+        # 内容寻址：同样字节只落一份，复制节点和批量生成不再重复占空间。
+        blob = self._storage.write_blob(data)
         mime, _ = mimetypes.guess_type(name)
         extra_data = dict(extra) if extra else {}
         row = VfsNodeRow(
@@ -254,12 +330,13 @@ class VirtualFsService:
         )
         try:
             self._session.add(row)
-            self._session.commit()
+            self._flush_if_needed()
         except Exception:
             self._session.rollback()
-            self._storage.remove_file(blob)
+            # 这次新建没有落库，按新键写的字节如果没有别人引用，可以清掉。
+            self._release_blob_if_unused(blob)
             raise
-        self._session.refresh(row)
+        self._refresh_row(row)
         if parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
         node = self._repo.get(row.id)
@@ -330,8 +407,8 @@ class VirtualFsService:
             raise VirtualFsError("同级已存在同名节点")
         row.name = new_name
         self._repo.save(row)
-        self._session.commit()
-        self._session.refresh(row)
+        self._flush_if_needed()
+        self._refresh_row(row)
         from fx.services.map_annotations.sidecar import relocate_sidecar_for
 
         relocate_sidecar_for(self, node_id)
@@ -343,7 +420,7 @@ class VirtualFsService:
     # -- 删除子树（硬删除：删 DB 行与 blob） --
     def _delete_blob_if_file(self, row: VfsNodeRow) -> None:
         if row.kind == NodeKind.FILE.value and row.storage_key:
-            self._storage.remove_file(row.storage_key)
+            self._release_blob_if_unused(row.storage_key)
 
     def delete_subtree(self, node_id: str) -> None:
         if node_id == ROOT_NODE_ID:
@@ -379,13 +456,13 @@ class VirtualFsService:
             self._session.flush()
             remaining.difference_update(leaves)
         try:
-            self._session.commit()
+            self._flush_if_needed()
         except Exception:
             self._session.rollback()
             raise
         for key in blob_keys:
             if key:
-                self._storage.remove_file(key)
+                self._release_blob_if_unused(key)
         for deleted_id in subset:
             if self._versions is not None:
                 self._versions.forget(deleted_id)
@@ -433,8 +510,8 @@ class VirtualFsService:
         row.parent_id = new_parent_id
         row.order_index = self._next_order(new_parent_id)
         self._repo.save(row)
-        self._session.commit()
-        self._session.refresh(row)
+        self._flush_if_needed()
+        self._refresh_row(row)
         if old_parent_id == ROOT_NODE_ID or new_parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
         from fx.services.map_annotations.sidecar import relocate_sidecar_for
@@ -469,7 +546,7 @@ class VirtualFsService:
                 continue
             row.order_index = idx
             self._repo.save(row)
-        self._session.commit()
+        self._flush_if_needed()
 
     def reorder_within_parent(self, parent_id: str | None, ordered_ids: list[str]) -> None:
         """在同一父节点下按给定顺序重写 ``order_index``。"""
@@ -496,19 +573,34 @@ class VirtualFsService:
             raise VirtualFsError("不是可写文件节点")
         if not node.storage_key:
             raise VirtualFsError("文件缺少 storage_key")
-        previous = self._storage.read_bytes(node.storage_key)
-        self._storage.write_bytes(node.storage_key, data)
+        previous_key = node.storage_key
+        # 内容寻址后 blob 可能被多个节点共用，不能原地覆写，否则会把别人那份改掉。
+        # 先按新内容算出新键，落好新字节，再改行上的 storage_key。
+        blob = self._storage.write_blob(data)
         row = self._session.get(VfsNodeRow, node_id)
-        if row:
-            row.size_bytes = len(data)
-            self._repo.save(row)
-            try:
-                self._session.commit()
-            except Exception:
-                self._session.rollback()
-                self._storage.write_bytes(node.storage_key, previous)
-                raise
+        if row is None:
+            raise VirtualFsError("节点不存在")
+        row.storage_key = blob
+        row.size_bytes = len(data)
+        self._repo.save(row)
+        try:
+            self._flush_if_needed()
+        except Exception:
+            self._session.rollback()
+            raise
+        self._release_blob_if_unused(previous_key, exclude_id=node_id)
         self._publish_content(node_id)
+
+    def _release_blob_if_unused(self, storage_key: str, *, exclude_id: str | None = None) -> None:
+        """没有任何节点再引用这个 blob 时才删文件。共用同一份内容时不能删。"""
+        if not storage_key:
+            return
+        if self._repo.count_storage_key_users(storage_key, exclude_id=exclude_id) > 0:
+            return
+        try:
+            self._storage.remove_file(storage_key)
+        except OSError as exc:
+            logger.warning("删除未再引用的 blob 失败: {} ({})", storage_key, exc)
 
     def _reject_reference_directory_parent(self, parent: NodeDTO) -> None:
         """引用目录的子项是算出来的，不能往里面新建、导入或移入真实节点。"""
@@ -528,8 +620,8 @@ class VirtualFsService:
         current.update(patch)
         row.extra = current
         self._repo.save(row)
-        self._session.commit()
-        self._session.refresh(row)
+        self._flush_if_needed()
+        self._refresh_row(row)
         node = self._repo.get(node_id)
         self._publish_meta(node_id, patch.keys())
         return node  # type: ignore[return-value]

@@ -9,6 +9,8 @@ from pathlib import Path
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine
 
+from loguru import logger
+
 _registry_engines: dict[str, Engine] = {}
 
 
@@ -37,15 +39,41 @@ def registry_engine(app_data_dir: Path) -> Engine:
 
 
 def catalog_engine(workspace_root: Path) -> Engine:
-    """给定工作空间根目录，返回其 catalog 引擎。"""
+    """
+    给定工作空间根目录，返回其 catalog 引擎。
+
+    开启 WAL：写入不再与读取互斥，批量生成几百个文件的提交开销明显下降。
+    ``synchronous=NORMAL`` 在 WAL 下仍然安全（崩溃最多丢最后几次提交，不会损坏库），
+    这是桌面 SQLite 的常用配置。``check_same_thread=False`` 允许工作线程用独立会话。
+    """
     workspace_root.mkdir(parents=True, exist_ok=True)
     path = catalog_db_path(workspace_root)
     url = f"sqlite:///{path.as_posix()}"
-    return create_engine(
+    engine = create_engine(
         url,
         echo=False,
         connect_args={"check_same_thread": False},
     )
+    _apply_sqlite_pragmas(engine)
+    return engine
+
+
+def _apply_sqlite_pragmas(engine: Engine) -> None:
+    """连接建立时统一设置 PRAGMA。失败只记日志，不影响功能。"""
+    from sqlalchemy import event
+
+    @event.listens_for(engine, "connect")
+    def _set_pragmas(dbapi_connection, _record) -> None:  # noqa: ANN001
+        try:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.execute("PRAGMA foreign_keys=ON")
+            finally:
+                cursor.close()
+        except Exception:  # noqa: BLE001
+            logger.warning("设置 SQLite PRAGMA 失败，继续用默认配置")
 
 
 @contextmanager

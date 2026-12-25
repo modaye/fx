@@ -18,7 +18,13 @@ from fx.domain.dtos import NodeDTO
 from fx.services.directory_visibility import get_directory_visibility_policy
 from fx.services.excel_metadata import is_workbook_filename
 from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.services.workspace_events import NodeStructureChanged, Origin
+from fx.services.workspace_events import (
+    NodeContentChanged,
+    NodeMetaChanged,
+    NodeStructureChanged,
+    Origin,
+    Topic,
+)
 from fx.services.workspace_session import WorkspaceSession
 from fx.ui.action_registry import ActionRegistry
 from fx.ui.components.status_bar import AppStatusBar
@@ -59,6 +65,8 @@ class TreeAreaController:
         self._file_icons = deps.file_icons
         self._docs = deps.document_area
         self._model: VfsTreeModel | None = None
+        self._content_subscription = None
+        self._meta_subscription = None
 
         view = build_tree_area_view(deps.host, parent)
         self._view = view
@@ -101,9 +109,46 @@ class TreeAreaController:
             )
             self._view.setModel(self._model)
             self._menus.bind_model(self._model)
+            self._subscribe_workspace_events()
             return
         self._model.set_vfs(vfs)
         self._model.set_directory_visibility(visibility)
+
+    def _subscribe_workspace_events(self) -> None:
+        """
+        订阅工作区变更，替代各页签手工调用 ``notify_*``。
+
+        只处理影响目录树的两类：文件内容变了要清 sheet 懒加载缓存，
+        元数据变了要重画图标。结构变化仍走 ``on_node_*`` 增量插入，
+        因为树需要精确的行号，订阅层拿不到。
+        """
+        events = getattr(self._host, "workspace_events", None)
+        if events is None or self._model is None:
+            return
+        self._content_subscription = events.subscribe(
+            owner=self._view,
+            slot=self._on_workspace_content_changed,
+            topics={Topic.CONTENT},
+            coalesce_ms=120,
+        )
+        self._meta_subscription = events.subscribe(
+            owner=self._view,
+            slot=self._on_workspace_meta_changed,
+            topics={Topic.META},
+            coalesce_ms=120,
+        )
+
+    def _on_workspace_content_changed(self, event: object) -> None:
+        """文件字节变了：工作簿要清 sheet 子行缓存，其它类型重画该行即可。"""
+        if self._model is None or not isinstance(event, NodeContentChanged):
+            return
+        self._model.notify_file_content_synced(event.node_id)
+
+    def _on_workspace_meta_changed(self, event: object) -> None:
+        """元数据变了：重画该行图标与显示文本。"""
+        if self._model is None or not isinstance(event, NodeMetaChanged):
+            return
+        self._model.notify_file_content_synced(event.node_id)
 
     def set_header_caption(self, caption: str) -> None:
         """表头显示当前工作空间名。"""

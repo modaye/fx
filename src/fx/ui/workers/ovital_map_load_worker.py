@@ -30,7 +30,7 @@ class OvitalMapLoadWorker(QThread):
 
     def __init__(
         self,
-        vfs: VirtualFsService,
+        vfs: VirtualFsService | None,
         node_id: str,
         filename: str,
         parent: QObject | None = None,
@@ -44,7 +44,14 @@ class OvitalMapLoadWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            data = self._data if self._data is not None else self._vfs.read_file_bytes(self._node_id)
+            # 主线程应当先取好快照再传 data。只有在确实没给字节时才回读，
+            # 且那时必须没有 vfs——工作线程不碰主线程的 SQLAlchemy 会话。
+            if self._data is not None:
+                data = self._data
+            elif self._vfs is not None:
+                data = self._vfs.read_file_bytes(self._node_id)
+            else:
+                raise RuntimeError("没有可解析的地图字节")
             if self.isInterruptionRequested():
                 return
             document = read_ovital_bytes(

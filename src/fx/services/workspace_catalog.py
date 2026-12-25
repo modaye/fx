@@ -11,7 +11,7 @@ from sqlmodel import Session
 
 from fx.persistence.session import catalog_engine
 from fx.services.virtual_fs import VirtualFsService
-from fx.services.workspace_events import ContentVersions, WorkspaceEvents
+from fx.services.workspace_events import ContentVersions, WorkspaceEvents, WorkspaceSnapshots
 from fx.storage.port import StoragePort
 
 
@@ -36,6 +36,17 @@ class WorkspaceCatalog:
         self.storage = StoragePort(self.workspace_root)
         self.versions = versions if versions is not None else ContentVersions()
         self.events = events
+        self.snapshots = WorkspaceSnapshots()
+        """只读快照。工作线程拿它取字节，不碰本对象持有的会话。"""
+
+    def read_snapshot(self, node_id: str) -> bytes:
+        """
+        读某节点的当前内容，代次没变时复用上次读到的字节。
+
+        主线程调用；返回值是不可变 ``bytes``，可以直接交给工作线程。
+        """
+        generation = self.versions.current(node_id)
+        return self.snapshots.load(node_id, generation, lambda: self.vfs().read_file_bytes(node_id))
 
     def vfs(self) -> VirtualFsService:
         """用当前会话构造文件服务。会话由本对象持有，不要在外面关闭。"""
@@ -48,6 +59,7 @@ class WorkspaceCatalog:
 
     def close(self) -> None:
         """关闭目录库会话并释放引擎。"""
+        self.snapshots.clear()
         self.session.close()
         self._engine.dispose()
 

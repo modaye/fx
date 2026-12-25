@@ -92,6 +92,13 @@ class NodeRepository:
         row.updated_at = _utc_now()
         self._session.add(row)
 
+    def count_storage_key_users(self, storage_key: str, *, exclude_id: str | None = None) -> int:
+        """还有多少个节点引用这个 blob。内容寻址后多个节点会共用同一份字节。"""
+        stmt = select(func.count()).select_from(VfsNodeRow).where(VfsNodeRow.storage_key == storage_key)
+        if exclude_id is not None:
+            stmt = stmt.where(VfsNodeRow.id != exclude_id)
+        return int(self._session.scalar(stmt) or 0)
+
     def delete_node(self, node_id: str) -> None:
         row = self._session.get(VfsNodeRow, node_id)
         if row:
