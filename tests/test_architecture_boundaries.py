@@ -82,6 +82,17 @@ def test_core_vfs_and_workspace_do_not_import_qt_adapters() -> None:
     assert offenders == []
 
 
+def test_core_does_not_import_legacy_services() -> None:
+    """Core 不得反向依赖旧 ``fx.services`` 工具箱。"""
+    offenders: list[str] = []
+    core = SRC / "core"
+    for path in core.rglob("*.py"):
+        for module in _imports(path):
+            if module == "fx.services" or module.startswith("fx.services."):
+                offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+
+
 def test_core_does_not_import_features() -> None:
     offenders: list[str] = []
     core = SRC / "core"

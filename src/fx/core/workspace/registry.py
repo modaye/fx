@@ -15,14 +15,14 @@ from sqlmodel import select
 
 from fx.domain.dtos import WorkspaceSummaryDTO
 from fx.paths import get_app_data_dir
-from fx.services.portable_app_settings import (
+from fx.core.settings.portable_app_settings import (
     SNAPSHOT_DIR_NAME,
     PortableAppSettings,
     apply_portable_files,
     detach_snapshot_from_workspace,
     snapshot_members,
 )
-from fx.services.template_library import TEMPLATE_LIBRARY_SNAPSHOT_DIR, TemplateLibraryService
+from fx.core.workspace.template_library import TEMPLATE_LIBRARY_SNAPSHOT_DIR, TemplateLibraryService
 from fx.persistence.session import (
     catalog_db_path,
     init_catalog_db,
