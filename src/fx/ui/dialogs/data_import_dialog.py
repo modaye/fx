@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import openpyxl
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
@@ -198,9 +197,7 @@ class DataImportDialog(QDialog):
         for fpath in self._files:
             if is_workbook_filename(fpath.name):
                 try:
-                    wb = openpyxl.load_workbook(str(fpath), read_only=True)
-                    sheets = list(wb.sheetnames)
-                    wb.close()
+                    sheets = list_sheet_names_from_path(fpath)
                 except Exception:  # noqa: BLE001
                     sheets = []
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 
 
-class EventPublisher(Protocol):
+class EventPublisherPort(Protocol):
     """把已经提交的事实交给订阅方。
 
     实现可以同步回调，也可以由 Presentation Adapter 排队投递到界面线程。

@@ -15,7 +15,7 @@ from fx.core.events.workspace_types import (
     NodeContentChanged,
     Topic,
 )
-from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
+from fx.presentation.adapters.qt_workspace_events import QtWorkspaceEventAdapter
 from fx.core.workspace.snapshots import WorkspaceSnapshots
 from fx.core.storage.blob_store import StoragePort
 
@@ -97,7 +97,7 @@ def test_unit_of_work_commits_once_and_publishes_after(tmp_path: Path, qapp) -> 
     root.mkdir()
     (root / "data").mkdir(parents=True)
     init_catalog_db(root)
-    events = WorkspaceEvents()
+    events = QtWorkspaceEventAdapter()
     try:
         catalog = WorkspaceCatalog(root, events=events)
         try:
@@ -137,7 +137,7 @@ def test_unit_of_work_rollback_publishes_nothing(tmp_path: Path, qapp) -> None: 
     root.mkdir()
     (root / "data").mkdir(parents=True)
     init_catalog_db(root)
-    events = WorkspaceEvents()
+    events = QtWorkspaceEventAdapter()
     try:
         catalog = WorkspaceCatalog(root, events=events)
         try:
@@ -242,7 +242,7 @@ def test_catalog_read_snapshot_reuses_until_write(tmp_path: Path) -> None:
     root.mkdir()
     (root / "data").mkdir(parents=True)
     init_catalog_db(root)
-    events = WorkspaceEvents()
+    events = QtWorkspaceEventAdapter()
     try:
         catalog = WorkspaceCatalog(root, versions=ContentVersions(), events=events)
         try:

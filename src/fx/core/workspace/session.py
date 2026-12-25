@@ -10,7 +10,7 @@ from fx.core.workspace.context import WorkspaceContext, WorkspaceState
 from fx.domain.dtos import WorkspaceSummaryDTO
 from fx.core.vfs.service import VirtualFsError, VirtualFsService
 from fx.core.workspace.catalog import WorkspaceCatalog
-from fx.core.events.publisher import EventPublisher
+from fx.core.events.publisher import EventPublisherPort
 from fx.core.workspace.registry import WorkspaceRegistryService
 from fx.core.workspace.versions import ContentVersions
 
@@ -114,7 +114,7 @@ class WorkspaceSession:
         return self._catalog.vfs() if self._catalog is not None else None
 
     @property
-    def events(self) -> EventPublisher | None:
+    def events(self) -> EventPublisherPort | None:
         """当前工作区的变更总线；未打开时为 ``None``。"""
         return self._catalog.events if self._catalog is not None else None
 

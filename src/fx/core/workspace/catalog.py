@@ -13,7 +13,7 @@ from fx.persistence.session import catalog_engine
 from fx.core.workspace.schema import ensure_catalog_schema
 from fx.persistence.task_records import TaskRecordRepository
 from fx.core.vfs.service import VirtualFsService
-from fx.core.events.publisher import EventPublisher
+from fx.core.events.publisher import EventPublisherPort
 from fx.core.workspace.snapshots import WorkspaceSnapshots
 from fx.core.workspace.versions import ContentVersions
 from fx.core.storage.blob_store import StoragePort
@@ -32,7 +32,7 @@ class WorkspaceCatalog:
         workspace_root: Path,
         *,
         versions: ContentVersions | None = None,
-        events: EventPublisher | None = None,
+        events: EventPublisherPort | None = None,
     ) -> None:
         self.workspace_root = workspace_root.resolve()
         self._engine: Engine = catalog_engine(self.workspace_root)
@@ -110,7 +110,7 @@ def open_workspace_vfs(
     workspace_root: Path,
     *,
     versions: ContentVersions | None = None,
-    events: EventPublisher | None = None,
+    events: EventPublisherPort | None = None,
     workspace_id: str | None = None,
     workspace_generation: int | None = None,
     write_guard: Callable[[], None] | None = None,

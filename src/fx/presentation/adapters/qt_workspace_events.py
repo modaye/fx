@@ -1,7 +1,8 @@
-"""工作区变更总线的 Qt 投递 Adapter。
+"""工作区变更的 Qt 投递 Adapter。
 
 事件类型本身不依赖 Qt，见 :mod:`fx.core.events.workspace_types`。
 本模块只负责把已提交的事实排队投递到界面线程。
+``QtWorkspaceEventAdapter`` 实现 :class:`~fx.core.events.publisher.EventPublisherPort`。
 
 原模块说明：唯一的发布点与唯一的订阅入口。
 
@@ -38,7 +39,7 @@ from fx.core.events.workspace_types import (
     Topic,
 )
 
-__all__ = ["SubscriptionHandle", "WorkspaceEvents"]
+__all__ = ["QtWorkspaceEventAdapter", "SubscriptionHandle"]
 
 _DEFAULT_COALESCE_MS = 200
 _DEFAULT_MAX_WAIT_MS = 800
@@ -93,7 +94,7 @@ class _Subscription:
 class SubscriptionHandle:
     """订阅句柄。显式退订用；不调用也会在 owner 销毁时自动断开。"""
 
-    def __init__(self, bus: WorkspaceEvents, key: int) -> None:
+    def __init__(self, bus: QtWorkspaceEventAdapter, key: int) -> None:
         self._bus = bus
         self._key = key
 
@@ -102,11 +103,12 @@ class SubscriptionHandle:
         self._bus.unsubscribe(self._key)
 
 
-class WorkspaceEvents(QObject):
+class QtWorkspaceEventAdapter(QObject):
     """
-    工作区变更总线。由主窗口持有一个，随工作区生命周期清理。
+    工作区变更的 Qt 投递 Adapter。由主窗口持有一个，随工作区生命周期清理。
 
-    发布可以从任意线程调用：内部走一条私有信号，Qt 会把回调排队到总线线程，
+    实现 :class:`~fx.core.events.publisher.EventPublisherPort`：
+    发布可以从任意线程调用；内部走一条私有信号，Qt 会把回调排队到总线线程，
     因此订阅方永远在界面线程里被调用。
     """
 
