@@ -14,7 +14,7 @@ import pytest
 from PySide6.QtCore import QPoint, QPointF
 from PySide6.QtGui import QImage
 
-from fx.services.map_annotations import (
+from fx.features.map.infrastructure.map_annotations import (
     AnchorCorner,
     AnnotationDocument,
     PinAnnotation,
@@ -23,8 +23,8 @@ from fx.services.map_annotations import (
     merge_annotations_into_kml,
     read_annotations_from_kml,
 )
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.ovital import read_ovital_bytes
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.features.map.infrastructure.ovital import read_ovital_bytes
 from fx.ui.widgets.annotation_controller import InteractionMode
 
 _KML_WITH_EXTENSIONS = """<?xml version="1.0" encoding="UTF-8"?>
@@ -611,7 +611,7 @@ def test_export_viewport_overrides_auto_bounds(qapp) -> None:
 
     这是"框选一块导出"的基础：用户框哪儿就该出哪儿。
     """
-    from fx.services.ovital.projection import WebMercatorProjector
+    from fx.features.map.infrastructure.ovital.projection import WebMercatorProjector
 
     document = read_ovital_bytes(_PLAIN_KML, filename="t.ovkml")
     projector = WebMercatorProjector(document.source_crs)
@@ -647,7 +647,7 @@ def test_text_box_stays_in_corner_across_sizes(qapp) -> None:
     from PySide6.QtCore import QRectF
     from PySide6.QtGui import QImage, QPainter
 
-    from fx.ui.widgets.annotation_painter import draw_text_box
+    from fx.features.map.drawing.annotation_painter import draw_text_box
 
     box = TextBoxAnnotation(
         id="t1",

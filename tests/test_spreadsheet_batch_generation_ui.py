@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from fx.domain.generation_rules import DocumentGenerationRule, default_generation_rules
 from fx.services.template_engine.base import TemplateFormat
-from fx.ui.tabs.spreadsheet_batch_generation import SpreadsheetBatchGenerationController
+from fx.features.batch_generation.presentation.batch_generation import SpreadsheetBatchGenerationController
 
 _COLUMN = "模板文件"
 _SAVE_COLUMN = "保存文件名"
@@ -25,7 +25,7 @@ _SAVE_COLUMN = "保存文件名"
 def _default_rules(monkeypatch: pytest.MonkeyPatch):
     """测试不读本机已保存的生成规则，默认只用内置的「模板文件」列。"""
     monkeypatch.setattr(
-        "fx.ui.tabs.spreadsheet_batch_generation.read_document_generation_rules",
+        "fx.features.batch_generation.presentation.batch_generation.read_document_generation_rules",
         default_generation_rules,
     )
 
@@ -173,7 +173,7 @@ def test_missing_save_column_hides_buttons_and_reports_reason(qtbot) -> None:
 def test_custom_filename_column_enables_generation(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:
     """保存列用业务列名时，只要规则里配上正则就能生成，不再依赖「保存文件名」。"""
     monkeypatch.setattr(
-        "fx.ui.tabs.spreadsheet_batch_generation.read_document_generation_rules",
+        "fx.features.batch_generation.presentation.batch_generation.read_document_generation_rules",
         lambda: [
             DocumentGenerationRule(
                 id="luoxian",
@@ -194,7 +194,7 @@ def test_custom_filename_column_enables_generation(qtbot, monkeypatch: pytest.Mo
 def test_ambiguous_filename_column_hides_buttons(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:
     """保存列正则命中两列时同样不显示按钮，并在状态栏说明。"""
     monkeypatch.setattr(
-        "fx.ui.tabs.spreadsheet_batch_generation.read_document_generation_rules",
+        "fx.features.batch_generation.presentation.batch_generation.read_document_generation_rules",
         lambda: [
             DocumentGenerationRule(
                 id="luoxian",
@@ -221,7 +221,7 @@ def test_ambiguous_filename_column_hides_buttons(qtbot, monkeypatch: pytest.Monk
 def test_ambiguous_rule_hides_buttons(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:
     """一条规则命中两列时不显示按钮。"""
     monkeypatch.setattr(
-        "fx.ui.tabs.spreadsheet_batch_generation.read_document_generation_rules",
+        "fx.features.batch_generation.presentation.batch_generation.read_document_generation_rules",
         lambda: [
             DocumentGenerationRule(id="wide", label="宽", header_pattern="模板"),
         ],
@@ -243,7 +243,7 @@ def test_ambiguous_rule_hides_buttons(qtbot, monkeypatch: pytest.MonkeyPatch) ->
 def test_overflow_rules_keep_three_buttons_and_a_menu(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:
     """超过 3 个入口时，前 3 个直接显示，其余进「更多生成」。"""
     monkeypatch.setattr(
-        "fx.ui.tabs.spreadsheet_batch_generation.read_document_generation_rules",
+        "fx.features.batch_generation.presentation.batch_generation.read_document_generation_rules",
         lambda: [
             DocumentGenerationRule(id=name, label=name, header_pattern=f"^{name}模板$")
             for name in ("甲", "乙", "丙", "丁")
@@ -269,7 +269,7 @@ def test_overflow_rules_keep_three_buttons_and_a_menu(qtbot, monkeypatch: pytest
 
 def test_mixed_formats_in_one_column_make_two_buttons(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "fx.ui.tabs.spreadsheet_batch_generation.read_document_generation_rules",
+        "fx.features.batch_generation.presentation.batch_generation.read_document_generation_rules",
         lambda: [DocumentGenerationRule(id="luoxian", label="落线", header_pattern=r"^落线模板$")],
     )
     frame = pd.DataFrame({"落线模板": ["a.docx", "b.xlsx"], _SAVE_COLUMN: ["a", "b"]})

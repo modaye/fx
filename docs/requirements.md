@@ -8,8 +8,8 @@
 |--------|------|------|
 | 默认数据目录为「启动时工作目录」下的 `.fx/` | **已实现** | [`src/fx/paths.py`](../src/fx/paths.py) 中 `get_app_data_dir()` → `Path.cwd().resolve() / ".fx"` |
 | 全局工作空间注册表（SQLite） | **已实现** | `registry.db` 位于上述 `.fx` 目录 |
-| 每工作空间独立 `catalog.db` + `data/` 树存储 | **已实现** | [`workspace_registry.py`](../src/fx/services/workspace_registry.py) |
-| 软删除 / 回收站 | **未实现** | 当前为硬删除（DB + blob） |
+| 每工作空间独立 `catalog.db` + `data/` 树存储 | **已实现** | [`registry.py`](../src/fx/core/workspace/registry.py) |
+| 软删除 / 回收站 | **部分实现** | 可移入根下「回收站」并记录原父节点；彻底删除仍走 DB + blob。还原尚未实现 |
 
 ## 2. 资源模型与树操作
 
@@ -17,8 +17,8 @@
 |--------|------|------|
 | 节点类型：文件夹、文件 | **已实现** | `NodeKind`，预留扩展名 |
 | 虚拟根节点（稳定主键） | **已实现** | `root` 固定 id |
-| 树 CRUD：新建文件夹/文件 | **已实现** | 上下文菜单 + [`virtual_fs.py`](../src/fx/services/virtual_fs.py) + [`builtin_actions.py`](../src/fx/ui/builtin_actions.py) |
-| 重命名 | **已实现** | 树与文件夹表格上下文菜单；[`VirtualFsService.rename`](../src/fx/services/virtual_fs.py) |
+| 树 CRUD：新建文件夹/文件 | **已实现** | 上下文菜单 + [`service.py`](../src/fx/core/vfs/service.py) |
+| 重命名 | **已实现** | 树与文件夹表格上下文菜单；[`VirtualFsService.rename`](../src/fx/core/vfs/service.py) |
 | 删除子树 | **已实现** | `delete_subtree`，根禁止删除 |
 | 复制 / 剪切 / 粘贴（逻辑剪贴板） | **未实现** | — |
 | 移动层级（改父节点） | **已实现** | 树内拖拽；`VirtualFsService.move` |
@@ -32,7 +32,7 @@
 
 | 功能点 | 状态 | 说明 |
 |--------|------|------|
-| 文件字节存 `data/blobs/<uuid>`，元数据在 SQL | **已实现** | [`storage_spec.py`](../src/fx/domain/storage_spec.py)、[`storage/port.py`](../src/fx/storage/port.py) |
+| 文件字节按 SHA-256 存 `data/blobs/<前2位>/<摘要>`，元数据在 SQL | **已实现** | [`storage_spec.py`](../src/fx/domain/storage_spec.py)、[`blob_store.py`](../src/fx/core/storage/blob_store.py)。写入先记 `blob_commit_journal.jsonl`，打开工作区时回收未引用 Blob |
 | 打开/保存字节流（fsspec file） | **已实现** | 文本 Tab UTF-8 读写 |
 | 多后端（S3、memory 等） | **未实现** | 当前单工作空间本地根 |
 | 大文件分块 / 进度 | **未实现** | — |
@@ -63,9 +63,9 @@
 | 帮助 / 关于 | **已实现** | 版本读取 `importlib.metadata.version("fx")` |
 | 目录树系统图标 + 可注册类型图标 | **已实现** | `QFileIconProvider` + [`file_icon_registry.py`](../src/fx/ui/file_icon_registry.py)；可 `register_extension` / `register_mime` |
 | 文件夹表格：**名称筛选**、右键与树共享 `ActionRegistry` | **已实现** | [`folder_browse_tab.py`](../src/fx/ui/tabs/folder_browse_tab.py) |
-| Excel：虚拟 sheet 子行、导入选 sheet、表格式 Tab、**公式展示/编辑/写回** | **已实现** | [`tree_model.py`](../src/fx/ui/tree_model.py)、[`excel_metadata.py`](../src/fx/services/excel_metadata.py)、[`spreadsheet_tab.py`](../src/fx/ui/tabs/spreadsheet_tab.py)、[`spreadsheet_preview_load.py`](../src/fx/ui/tabs/spreadsheet_preview_load.py)、[`spreadsheet_columns.py`](../src/fx/ui/tabs/spreadsheet_columns.py)、[`excel_workbook_editor.py`](../src/fx/services/excel_workbook_editor.py)、[`dataframe_table_model.py`](../src/fx/ui/models/dataframe_table_model.py)；公式展示依赖 xlsx 内缓存值，必要时 Excel 重算后保存；排查见 loguru 前缀 `[excel]` |
+| Excel：虚拟 sheet 子行、导入选 sheet、表格式 Tab **只读预览** | **已实现** | [`tree_model.py`](../src/fx/ui/tree_model.py)、[`excel_metadata.py`](../src/fx/services/excel_metadata.py)、[`spreadsheet_tab.py`](../src/fx/ui/tabs/spreadsheet_tab.py)、[`spreadsheet_preview_load.py`](../src/fx/ui/tabs/spreadsheet_preview_load.py)、[`spreadsheet_columns.py`](../src/fx/ui/tabs/spreadsheet_columns.py)。页内不编辑单元格；公式展示依赖 xlsx 内缓存值 |
 | 欢迎页、`AppSignals` | **已实现** | [`welcome_tab.py`](../src/fx/ui/welcome_tab.py)、[`signals.py`](../src/fx/ui/signals.py) |
-| 文档：PDF/Word 预览、DOCX 转 PDF、合并 Word/PDF | **已实现** | 见 [`document_ops.py`](../src/fx/services/document_ops.py)、[`document_actions/`](../src/fx/ui/document_actions/) |
+| 文档：PDF/Word 预览、DOCX 转 PDF、合并 Word/PDF | **已实现** | 见 [`document_ops.py`](../src/fx/features/document_ops/infrastructure/document_ops.py)、[`presentation/`](../src/fx/features/document_ops/presentation/) |
 | Tab：关闭、未保存提示、单例打开同一文件 | **已实现** | `TextEditorTab` |
 | 树与 Tab 联动（双击打开） | **已实现** | — |
 | 外部变更自动刷新 | **未实现** | — |
@@ -83,7 +83,7 @@
 | 功能点 | 状态 | 说明 |
 |--------|------|------|
 | 单用户桌面 | **已实现** | — |
-| 崩溃恢复 / WAL | **未实现** | — |
+| 崩溃恢复 / WAL | **部分实现** | catalog 使用 SQLite WAL；打开工作区时恢复 Blob 提交日志并回收孤儿文件。没有完整的用户级恢复流程 |
 | 虚拟库专有导入导出格式 | **未实现** | 当前 ZIP + 目录 |
 
 ## 9. 自动化测试（目录树核心）

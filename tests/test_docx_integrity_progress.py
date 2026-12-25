@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fx.services.docx_integrity import DocxIntegrityTaskResult
+from fx.features.document_ops.infrastructure.docx_integrity import DocxIntegrityTaskResult
 from fx.ui.docx_integrity_progress import DocxIntegrityProgress
 
 

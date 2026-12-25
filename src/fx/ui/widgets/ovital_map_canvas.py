@@ -35,13 +35,13 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QDialog, QMenu, QWidget
 
-from fx.services.map_export.name_visibility import KEY_MASTER, NameVisibility
-from fx.services.map_export.sheet_edit import LineStyle, feature_style_key, normalize_visible_line_keys
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, SourceCrs
-from fx.services.map_annotations.model import AnnotationDocument, LineAnnotation
-from fx.services.map_annotations.symbols import SymbolLibrary
+from fx.features.map.infrastructure.map_export.name_visibility import KEY_MASTER, NameVisibility
+from fx.features.map.infrastructure.map_export.sheet_edit import LineStyle, feature_style_key, normalize_visible_line_keys
+from fx.features.map.infrastructure.ovital.model import GeometryKind, MapDocument, MapFeature, SourceCrs
+from fx.features.map.infrastructure.map_annotations.model import AnnotationDocument, LineAnnotation
+from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
 from fx.ui.widgets.line_style_dialog import LineStyleDialog
-from fx.services.ovital.projection import (
+from fx.features.map.infrastructure.ovital.projection import (
     MapCamera,
     WebMercatorProjector,
     corridor_rotation,

@@ -19,8 +19,8 @@ from PySide6.QtWidgets import QApplication
 from sqlmodel import Session
 
 from fx.persistence.session import catalog_engine, init_catalog_db
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.storage.port import StoragePort
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.storage.blob_store import StoragePort
 
 
 @pytest.fixture
@@ -69,11 +69,11 @@ def stable_crossing_prefs(monkeypatch: pytest.MonkeyPatch) -> None:
     本机偏好里改过「封网施工」目录名时，测试建的目录就命中不了场景，
     面板挂不上，用例会以完全无关的方式失败。
     """
-    from fx.domain.crossing_net import CrossingNetPrefs
+    from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs
 
     prefs = CrossingNetPrefs()
-    monkeypatch.setattr("fx.ui.tabs.dwg_preview_tab.read_crossing_net_prefs", lambda: prefs)
-    monkeypatch.setattr("fx.ui.crossing_net_prefs.read_crossing_net_prefs", lambda: prefs)
+    monkeypatch.setattr("fx.features.cad.presentation.dwg_preview_tab.read_crossing_net_prefs", lambda: prefs)
+    monkeypatch.setattr("fx.features.crossing_net.presentation.prefs.read_crossing_net_prefs", lambda: prefs)
 
 
 @pytest.fixture(autouse=True)
@@ -83,7 +83,7 @@ def isolate_map_runtime_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     测试改走临时目录和临时配置，避免污染工作区 ``.fx``，也避免用例互相串味。
     """
-    from fx.services.map_annotations.symbols import reset_default_symbol_library
+    from fx.features.map.infrastructure.map_annotations.symbols import reset_default_symbol_library
     from fx.ui.map_sheet_session import _SESSIONS, drop_session
 
     reset_default_symbol_library(tmp_path / "symbols")
@@ -99,7 +99,7 @@ def isolate_map_runtime_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
 def _release_leftover_cad_widgets() -> None:
     """测试结束时关掉残留的 CAD 画布，避免浮动条过滤器污染后续用例。"""
-    from fx.services.cad.service import harden_canvas_chrome, release_cad_canvas
+    from fx.features.cad.infrastructure.service import harden_canvas_chrome, release_cad_canvas
 
     harden_canvas_chrome()
     app = QApplication.instance()
@@ -120,7 +120,7 @@ def _release_leftover_cad_widgets() -> None:
 def isolate_cad_widgets() -> Generator[None, None, None]:
     """用例开始前加固 CAD 浮动条，结束后回收残留画布。"""
     try:
-        from fx.services.cad.service import harden_canvas_chrome
+        from fx.features.cad.infrastructure.service import harden_canvas_chrome
 
         harden_canvas_chrome()
     except Exception:  # noqa: BLE001

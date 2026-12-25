@@ -10,7 +10,7 @@ from fx.domain.template_generation import (
     WORD_TEMPLATE_SUFFIXES,
     template_cell_suffix,
 )
-from fx.services.batch_docx.row_selection import (
+from fx.features.batch_generation.infrastructure.batch_docx.row_selection import (
     rows_for_template_format,
     template_suffix_series,
 )

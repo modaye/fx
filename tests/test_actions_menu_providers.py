@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtWidgets import QMainWindow, QMenu
 
 from fx.domain.dtos import NodeDTO
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.action_registry import ActionContext
 from fx.ui.actions.create import CopyNodeProvider, NewFileProvider, target_folder_id_for_child_create
 from fx.ui.actions.file_menu import FileBasicContextMenuProvider

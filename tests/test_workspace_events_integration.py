@@ -13,9 +13,9 @@ from io import BytesIO
 import pytest
 from openpyxl import Workbook
 
-from fx.domain.crossing_net import CrossingNetPrefs
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.services.workspace_catalog import WorkspaceCatalog
+from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.workspace.catalog import WorkspaceCatalog
 from fx.services.workspace_events import (
     ContentVersions,
     NodeContentChanged,
@@ -95,7 +95,7 @@ def test_vfs_write_publishes_content_event(vfs: VirtualFsService, bus: Workspace
 
 def test_catalog_vfs_instances_share_versions_and_events(tmp_path, qapp) -> None:  # noqa: ARG001
     """``catalog.vfs()`` 每次新建实例，但代次和总线是同一个。"""
-    from fx.services.virtual_fs import ROOT_NODE_ID as ROOT
+    from fx.core.vfs.service import ROOT_NODE_ID as ROOT
 
     root = tmp_path / "workspace"
     root.mkdir()
@@ -176,8 +176,8 @@ def test_panel_reload_skips_stale_generation() -> None:
     """后台重读结果比已应用的旧时被丢弃，不覆盖更新的数据。"""
     from types import SimpleNamespace
 
-    from fx.services.crossing_net.points_store import CrossingPointsTable
-    from fx.ui.widgets.crossing_net_panel import CrossingNetPanel
+    from fx.features.crossing_net.infrastructure.points_store import CrossingPointsTable
+    from fx.features.crossing_net.presentation.panel import CrossingNetPanel
 
     panel = CrossingNetPanel.__new__(CrossingNetPanel)
     panel._applied_generation = 5

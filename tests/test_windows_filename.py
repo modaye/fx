@@ -11,7 +11,7 @@ from fx.domain.windows_filename import (
     sanitize_windows_relative_path,
     windows_filename_problem,
 )
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsError, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsError, VirtualFsService
 from fx.ui.system_open import write_temp_copy
 
 

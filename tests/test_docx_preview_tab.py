@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.signals import AppSignals
 from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
 

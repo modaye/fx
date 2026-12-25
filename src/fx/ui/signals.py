@@ -74,7 +74,7 @@ class AppSignals(QObject):
     """``task_id, current, total, status_text``"""
 
     generation_task_finished = Signal(str, object)
-    """``task_id, batch_result``：``batch_result`` 为 :class:`~fx.services.batch_docx.service.BatchDocxBatchResult`。"""
+    """``task_id, batch_result``：``batch_result`` 为 :class:`~fx.features.batch_generation.infrastructure.batch_docx.service.BatchDocxBatchResult`。"""
 
     generation_task_failed = Signal(str, str)
     """``task_id, message``"""

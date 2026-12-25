@@ -10,19 +10,19 @@ import pytest
 from openpyxl import Workbook
 from PySide6.QtWidgets import QApplication
 
-from fx.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
 from fx.domain.scene_rules import FEATURE_GENERAL_PLAN_HINT, RULE_CROSSING_NET
-from fx.services.cad import is_available
-from fx.services.crossing_net.batch_spans import (
+from fx.features.cad.infrastructure import is_available
+from fx.features.crossing_net.infrastructure.batch_spans import (
     create_span_folders_from_table,
     list_span_names_from_workbook,
     rename_span,
 )
-from fx.services.crossing_net.draw import draw_crossing_net
-from fx.services.crossing_net.points_store import CrossingPointsTable
+from fx.features.crossing_net.infrastructure.draw import draw_crossing_net
+from fx.features.crossing_net.infrastructure.points_store import CrossingPointsTable
 from fx.services.scene_rules import has_feature
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.ui.crossing_net_prefs import (
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.features.crossing_net.presentation.prefs import (
     read_crossing_net_prefs,
     read_scene_rules,
     write_crossing_net_prefs,
@@ -159,8 +159,8 @@ def test_draw_symbol_and_plan_toggles() -> None:
 
 def test_settings_dialog_constructs_with_vfs(vfs: VirtualFsService) -> None:
     _qapp()
-    from fx.ui.dialogs.crossing_net_settings_dialog import CrossingNetSettingsDialog
-    from fx.ui.dialogs.crossing_net_span_rename_dialog import CrossingNetSpanRenameDialog
+    from fx.features.crossing_net.presentation.settings_dialog import CrossingNetSettingsDialog
+    from fx.features.crossing_net.presentation.span_rename_dialog import CrossingNetSpanRenameDialog
 
     changed = {"n": 0}
 

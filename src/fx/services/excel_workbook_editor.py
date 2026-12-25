@@ -271,6 +271,17 @@ def _restore_formula_caches_in_sheet_xml(
     return ET.tostring(saved_root, encoding="utf-8", xml_declaration=True)
 
 
+def restore_untouched_formula_caches_after_openpyxl_save(
+    original_bytes: bytes,
+    saved_bytes: bytes,
+) -> bytes:
+    """恢复 ``openpyxl`` 保存后被清空的未改动公式缓存值。
+
+    这是 Excel 保存契约的公开入口。业务模块不得再导入以下划线开头的内部函数。
+    """
+    return _restore_untouched_formula_caches_after_openpyxl_save(original_bytes, saved_bytes)
+
+
 def _restore_untouched_formula_caches_after_openpyxl_save(
     original_bytes: bytes,
     saved_bytes: bytes,
@@ -510,4 +521,5 @@ __all__ = [
     "merge_data_only_cached_values_into_dataframe",
     "read_formula_grid_for_sheet",
     "recalculate_excel_workbook_with_xlwings",
+    "restore_untouched_formula_caches_after_openpyxl_save",
 ]

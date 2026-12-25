@@ -12,8 +12,8 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QIcon
 from PySide6.QtWidgets import QLabel, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from fx.services.map_annotations.model import LineAnnotation, PinAnnotation
-from fx.services.map_export.name_visibility import (
+from fx.features.map.infrastructure.map_annotations.model import LineAnnotation, PinAnnotation
+from fx.features.map.infrastructure.map_export.name_visibility import (
     KEY_DRAWN_LINES,
     KEY_MASTER,
     KEY_PINS,
@@ -27,7 +27,7 @@ from fx.services.map_export.name_visibility import (
     pin_key,
     project_feature_key,
 )
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature
+from fx.features.map.infrastructure.ovital.model import GeometryKind, MapDocument, MapFeature
 from fx.ui.icons import Icons
 from fx.ui.map_sheet_session import MapSheetSession
 from fx.ui.theme import tree_branch_expander_stylesheet

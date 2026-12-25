@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
 
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.tabs import DocxPreviewTabProvider, build_default_special_tab_registry
 from fx.ui.tabs.tab_registry import TabOpenContext
 

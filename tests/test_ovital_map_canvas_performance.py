@@ -13,7 +13,7 @@ import pytest
 from PySide6.QtCore import QPoint, QPointF
 from PySide6.QtGui import QColor, QImage
 
-from fx.services.ovital import (
+from fx.features.map.infrastructure.ovital import (
     FeatureStyle,
     GeometryKind,
     MapDocument,

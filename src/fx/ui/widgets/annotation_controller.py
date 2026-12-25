@@ -32,17 +32,17 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 
 from dataclasses import replace
 
-from fx.services.map_annotations.curves import smooth_curve
-from fx.services.map_annotations.geodesy import format_distance_m, path_length_m
-from fx.services.map_annotations.model import (
+from fx.features.map.infrastructure.map_annotations.curves import smooth_curve
+from fx.features.map.infrastructure.map_annotations.geodesy import format_distance_m, path_length_m
+from fx.features.map.infrastructure.map_annotations.model import (
     AnnotationDocument,
     LineAnnotation,
     PinAnnotation,
     SymbolDefinition,
     new_annotation_id,
 )
-from fx.services.map_annotations.symbols import SymbolLibrary
-from fx.ui.widgets.annotation_painter import length_label_rect, paint_lines, paint_pins
+from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
+from fx.features.map.drawing.annotation_painter import length_label_rect, paint_lines, paint_pins
 
 __all__ = ["AnnotationController", "InteractionMode"]
 

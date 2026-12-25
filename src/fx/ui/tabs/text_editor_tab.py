@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
 
 from fx.services.external_edit import ExternalEditCommit
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.services.workspace_events import NodeContentChanged, Origin, Topic, origin
 from fx.ui.external_edit_client import ExternalEditClient
 

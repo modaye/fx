@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 
-from fx.services.docx_integrity import DocxIntegrityTaskResult
+from fx.features.document_ops.infrastructure.docx_integrity import DocxIntegrityTaskResult
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.signals import AppSignals

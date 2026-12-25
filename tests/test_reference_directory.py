@@ -20,7 +20,7 @@ from fx.domain.types import NodeKind
 from fx.domain.windows_filename import windows_filename_problem
 from fx.services.reference_directory import ReferenceDirectoryService
 from fx.services.reference_live_table import live_tables
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsError, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsError, VirtualFsService
 from fx.ui.tree_payload_registry import ReferenceLinkPayload
 
 
@@ -236,7 +236,7 @@ def test_plan_places_the_directory_at_workspace_root(vfs: VirtualFsService) -> N
 
 
 def test_reference_directory_operations_see_matched_files(vfs: VirtualFsService) -> None:
-    from fx.services.docx_integrity import collect_docx_files_in_subtree
+    from fx.features.document_ops.infrastructure.docx_integrity import collect_docx_files_in_subtree
     from fx.ui.document_actions.folder_export import collect_files_for_folder_export
 
     source = vfs.create_folder(ROOT_NODE_ID, "本次人员")

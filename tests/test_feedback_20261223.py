@@ -8,14 +8,14 @@ import pytest
 from openpyxl import Workbook, load_workbook
 from PySide6.QtGui import QImage
 
-from fx.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.crossing_net.points_store import load_crossing_points
-from fx.services.cad import is_available
-from fx.services.map_context.model import ContextBundle, ContextCategory, ContextFeature
-from fx.services.map_context.overpass import _category_of, parse_overpass_payload, refine_context_bundle
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.map_export.renderer import layout_sheet_labels, sheet_frame
-from fx.services.map_export.sheet_edit import (
+from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.crossing_net.infrastructure.points_store import load_crossing_points
+from fx.features.cad.infrastructure import is_available
+from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
+from fx.features.map.infrastructure.map_context.overpass import _category_of, parse_overpass_payload, refine_context_bundle
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.features.map.infrastructure.map_export.renderer import layout_sheet_labels, sheet_frame
+from fx.features.map.infrastructure.map_export.sheet_edit import (
     LEGEND_CELLS,
     SheetFacts,
     SheetPolyline,
@@ -23,10 +23,10 @@ from fx.services.map_export.sheet_edit import (
     construction_visible_line_keys,
     legend_cells_for_sheet,
 )
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.tabs import build_default_special_tab_registry
-from fx.ui.tabs.dwg_preview_tab import DwgPreviewTab
+from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
 from fx.ui.tabs.tab_registry import TabOpenContext
 
 
@@ -261,7 +261,7 @@ def test_existing_span_row_point_write_stays_fast() -> None:
     import time
     from io import BytesIO
 
-    from fx.services.crossing_net.points_store import build_crossing_point_bytes
+    from fx.features.crossing_net.infrastructure.points_store import build_crossing_point_bytes
 
     wb = Workbook()
     ws = wb.active

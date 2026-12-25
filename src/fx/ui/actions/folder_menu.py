@@ -8,7 +8,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
 
 from fx.domain.reference_directory import spec_from_extra
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.actions.delete import add_delete_submenu
 from fx.ui.dialogs.local_path_picker import pick_local_files, pick_local_folders
@@ -139,7 +139,7 @@ class FolderBasicContextMenuProvider(ActionProvider):
         menu.addAction(act_word)
 
         def _cert_validity() -> None:
-            from fx.ui.cert_scan_ui import run_cert_scan_for_folder
+            from fx.features.certificates.presentation.scan_ui import run_cert_scan_for_folder
 
             run_cert_scan_for_folder(w, ctx.vfs, parent.id)
 
@@ -152,7 +152,7 @@ class FolderBasicContextMenuProvider(ActionProvider):
         menu.addAction(act_cert)
 
         def _cert_info() -> None:
-            from fx.ui.cert_info_extract_ui import run_cert_info_extract_for_folder
+            from fx.features.certificates.presentation.info_extract_ui import run_cert_info_extract_for_folder
 
             run_cert_info_extract_for_folder(w, ctx.vfs, parent.id)
 

@@ -11,11 +11,11 @@ import pandas as pd
 from docx.opc.exceptions import PackageNotFoundError
 from loguru import logger
 
-from fx.services.batch_docx.context import row_context
-from fx.services.batch_docx.paths import materialize_template_path_outcome
+from fx.features.batch_generation.infrastructure.batch_docx.context import row_context
+from fx.features.batch_generation.infrastructure.batch_docx.paths import materialize_template_path_outcome
 from fx.services.template_engine import build_default_registry
 from fx.services.template_engine.base import DocumentRenderer, RendererRegistry
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 @dataclass(slots=True)

@@ -15,9 +15,9 @@ from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
 from fx.domain.windows_filename import sanitize_windows_filename
-from fx.services.map_context import ContextBundle
-from fx.services.map_export import ImageFormat
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.map.infrastructure.map_context import ContextBundle
+from fx.features.map.infrastructure.map_export import ImageFormat
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.dialogs.map_export_preview_dialog import MapExportPreviewPane
 from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings
 from fx.ui.document_actions.common import notify_vfs_file_created
@@ -393,6 +393,17 @@ class OvitalMapExportTab(QWidget):
         )
         worker.finished.connect(lambda w=worker: self._drop_preview_worker(w))
         worker.start()
+        board = getattr(self._host, "background_tasks", None)
+        if board is not None:
+            task_id = f"map-export-{id(worker)}"
+            board.register(task_id, lambda _task_id, current=worker: current.requestInterruption())
+            board.track(
+                task_id,
+                name="地图出图",
+                cancellable=True,
+                workspace_bound=True,
+                running=worker.isRunning,
+            )
         return worker
 
     def _context_key(self, settings: MapExportSettings) -> tuple[object, ...]:
@@ -535,6 +546,11 @@ class OvitalMapExportTab(QWidget):
 
     def _drop_preview_worker(self, worker: MapExportWorker) -> None:
         self._preview_workers.pop(id(worker), None)
+        board = getattr(self._host, "background_tasks", None)
+        if board is not None:
+            board.unregister(f"map-export-{id(worker)}")
+        if self._export_worker is worker:
+            self._export_worker = None
         worker.deleteLater()
 
     def event(self, event: QEvent) -> bool:  # type: ignore[override]

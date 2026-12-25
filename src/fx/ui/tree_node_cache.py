@@ -16,7 +16,7 @@ from typing import Any
 from fx.domain.dtos import NodeDTO
 from fx.services.directory_visibility import DirectoryVisibilityPolicy
 from fx.services.excel_metadata import is_workbook_node, visible_sheet_names
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +69,7 @@ class TreeNodeCache:
         return True
 
     def filter_nodes(self, nodes: list[NodeDTO]) -> list[NodeDTO]:
-        from fx.services.map_annotations.sidecar import visible_nodes
+        from fx.features.map.infrastructure.map_annotations.sidecar import visible_nodes
 
         nodes = visible_nodes(nodes)
         if self._visibility is None:

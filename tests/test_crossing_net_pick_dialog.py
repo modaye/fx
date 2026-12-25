@@ -8,8 +8,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from fx.domain.crossing_net import CrossingPointField, CrossingPointKind, XY
-from fx.ui.dialogs.crossing_net_pick_dialog import (
+from fx.features.crossing_net.domain.crossing_net import CrossingPointField, CrossingPointKind, XY
+from fx.features.crossing_net.presentation.pick_dialog import (
     CrossingNetPickDialog,
     CrossingNetPointPicker,
     _resolve_canvas_viewport,
@@ -20,7 +20,7 @@ def test_resolve_viewport_property() -> None:
     """CadCanvas.viewport 是属性，应直接返回视口控件。"""
     from cad_editor import CadCanvas
 
-    from fx.services.cad.service import release_cad_canvas
+    from fx.features.cad.infrastructure.service import release_cad_canvas
 
     canvas = CadCanvas(with_palette=False)
     try:
@@ -68,7 +68,7 @@ def test_pick_hides_dialog_and_hits_viewport(qapp: QApplication) -> None:
     assert dialog.isVisible()
     assert dialog._pick_filter is None
     dialog.close()
-    from fx.services.cad.service import release_cad_canvas
+    from fx.features.cad.infrastructure.service import release_cad_canvas
 
     release_cad_canvas(canvas)
 
@@ -92,7 +92,7 @@ def test_direct_picker_starts_host_snap(qapp: QApplication) -> None:
     picker.stop()
     if hasattr(canvas.viewport, "host_pick_active"):
         assert not canvas.viewport.host_pick_active
-    from fx.services.cad.service import release_cad_canvas
+    from fx.features.cad.infrastructure.service import release_cad_canvas
 
     release_cad_canvas(canvas)
 

@@ -13,8 +13,8 @@ import pytest
 from PySide6.QtCore import QModelIndex
 from PySide6.QtWidgets import QSplitter
 
-from fx.services.virtual_fs import ROOT_NODE_ID
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
+from fx.core.vfs.service import ROOT_NODE_ID
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.ui.document_area import DocumentAreaController
 from fx.ui.document_area_keys import TAB_KEY_PROPERTY, folder_tab_key
 from fx.ui.main_window import MainWindow

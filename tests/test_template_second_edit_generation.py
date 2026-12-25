@@ -8,10 +8,10 @@ from pathlib import Path
 import pandas as pd
 from docx import Document
 
-from fx.services.batch_docx.service import BatchDocxGenerationService
+from fx.features.batch_generation.infrastructure.batch_docx.service import BatchDocxGenerationService
 from fx.services.external_edit import ExternalEditService, ExternalEditWatch
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.services.workspace_catalog import open_workspace_vfs
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.workspace.catalog import open_workspace_vfs
 
 
 def _docx_bytes(marker: str) -> bytes:

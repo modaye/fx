@@ -13,8 +13,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 
-from fx.services.map_annotations.model import SymbolDefinition
-from fx.ui.widgets.annotation_painter import builtin_icon_name, icon_geometry
+from fx.features.map.infrastructure.map_annotations.model import SymbolDefinition
+from fx.features.map.drawing.annotation_painter import builtin_icon_name, icon_geometry
 
 __all__ = ["SYMBOL_MIME_TYPE", "symbol_icon"]
 

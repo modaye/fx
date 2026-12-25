@@ -8,10 +8,10 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString, Point, Polygon
 
-from fx.services.ovital.model import GeometryKind
-from fx.services.ovital.ovobj import read_ovobj_bytes
-from fx.services.ovital.ovobj_pyovobj import geodataframe_to_map_document
-from fx.services.ovital.reader import read_ovital_bytes
+from fx.features.map.infrastructure.ovital.model import GeometryKind
+from fx.features.map.infrastructure.ovital.ovobj import read_ovobj_bytes
+from fx.features.map.infrastructure.ovital.ovobj_pyovobj import geodataframe_to_map_document
+from fx.features.map.infrastructure.ovital.reader import read_ovital_bytes
 
 
 def test_geodataframe_to_map_document_keeps_point_line_polygon() -> None:

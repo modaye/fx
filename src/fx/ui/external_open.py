@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fx.services.external_edit import ExternalEditService
 from fx.services.external_edit.service import RegisteredCopyOutcome
-from fx.services.workspace_session import WorkspaceSession
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.system_open import open_local_default, write_temp_copy
 

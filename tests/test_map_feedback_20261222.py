@@ -8,11 +8,11 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QImage, QPainter
 
-from fx.services.map_annotations.model import AnnotationDocument, LineAnnotation
-from fx.services.map_context.model import ContextCategory
-from fx.services.map_context.overpass import _category_of, _national_or_provincial
-from fx.services.map_export import ExportOptions, ImageFormat, render_map_image
-from fx.services.map_export.renderer import (
+from fx.features.map.infrastructure.map_annotations.model import AnnotationDocument, LineAnnotation
+from fx.features.map.infrastructure.map_context.model import ContextCategory
+from fx.features.map.infrastructure.map_context.overpass import _category_of, _national_or_provincial
+from fx.features.map.infrastructure.map_export import ExportOptions, ImageFormat, render_map_image
+from fx.features.map.infrastructure.map_export.renderer import (
     _build_view,
     _is_main_line_name,
     _note_layout,
@@ -23,9 +23,9 @@ from fx.services.map_export.renderer import (
     sheet_frame,
     viewport_pixel_rect,
 )
-from fx.services.map_export.sheet_edit import SheetFacts, SheetPlace, SheetView
-from fx.services.map_export.sheet_edit import category_line_key, construction_visible_line_keys
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+from fx.features.map.infrastructure.map_export.sheet_edit import SheetFacts, SheetPlace, SheetView
+from fx.features.map.infrastructure.map_export.sheet_edit import category_line_key, construction_visible_line_keys
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
 from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings
 from fx.ui.widgets.annotation_controller import AnnotationController
 from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
@@ -150,7 +150,7 @@ def test_viewport_clips_project_line_outside_selection(qapp) -> None:  # noqa: A
             ),
         ),
     )
-    from fx.services.ovital.projection import WebMercatorProjector
+    from fx.features.map.infrastructure.ovital.projection import WebMercatorProjector
 
     projector = WebMercatorProjector(SourceCrs.WGS84)
     west, south = projector.project_one(105.8380, 32.4280)
@@ -263,8 +263,8 @@ def test_preview_overlays_annotation_line_instead_of_baking(qapp) -> None:  # no
 
 def test_fetch_context_reports_cache_progress(monkeypatch, tmp_path) -> None:
     """周边要素命中缓存时，进度要写明用了缓存，而不是一直停在获取中。"""
-    from fx.services.map_context import overpass as module
-    from fx.services.map_context.model import ContextBundle
+    from fx.features.map.infrastructure.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context.model import ContextBundle
 
     cached = ContextBundle(features=(), bounds=(105.8, 32.4, 105.9, 32.5), attribution="cache")
     monkeypatch.setattr(module, "_cache_path", lambda _bounds: tmp_path / "hit.json")
@@ -329,7 +329,7 @@ def test_overlapping_place_names_are_separated(qapp) -> None:  # noqa: ARG001
 
 def test_line_name_yields_to_place_name(qapp) -> None:  # noqa: ARG001
     """地名和路名仍压在一起时，收起路名。"""
-    from fx.services.map_export.sheet_edit import SheetPolyline
+    from fx.features.map.infrastructure.map_export.sheet_edit import SheetPolyline
 
     facts = SheetFacts(
         width=400,
@@ -373,7 +373,7 @@ def test_clip_polyline_to_quad_keeps_inside_diamond() -> None:
 
 def test_rotated_viewport_quad_clips_outside_aabb_corners(qapp) -> None:  # noqa: ARG001
     """走廊放平后按屏幕四角裁，外接盒角落里的线不进图。"""
-    from fx.services.ovital.projection import WebMercatorProjector, mercator_to_lonlat
+    from fx.features.map.infrastructure.ovital.projection import WebMercatorProjector, mercator_to_lonlat
 
     projector = WebMercatorProjector(SourceCrs.WGS84)
     center = projector.project_one(105.8450, 32.4350)
@@ -443,7 +443,7 @@ def test_rotated_viewport_quad_clips_outside_aabb_corners(qapp) -> None:  # noqa
 
 def test_unnamed_places_are_skipped(qapp) -> None:  # noqa: ARG001
     """没有名字的地名不再画空心圆。"""
-    from fx.services.map_context.model import ContextBundle, ContextFeature
+    from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextFeature
 
     context = ContextBundle(
         features=(
@@ -477,7 +477,7 @@ def test_unnamed_places_are_skipped(qapp) -> None:  # noqa: ARG001
 
 def test_preview_pin_shows_label_and_can_hide_lengths(qapp) -> None:  # noqa: ARG001
     """预览里设施要写出名称；长度总开关关掉后手绘线不再占长度文字的位置。"""
-    from fx.services.map_annotations.model import PinAnnotation
+    from fx.features.map.infrastructure.map_annotations.model import PinAnnotation
 
     result = render_map_image(
         _document(),
@@ -541,8 +541,8 @@ def test_preview_annotation_line_is_clipped_to_sheet_content(qapp) -> None:  # n
 
 def test_surrounding_query_uses_quad_corners_not_aabb() -> None:
     """走廊放平后，周边查询按斜框四角取经纬度范围，不用外接盒。"""
-    from fx.services.map_export import ExportOptions
-    from fx.services.ovital.projection import mercator_to_lonlat
+    from fx.features.map.infrastructure.map_export import ExportOptions
+    from fx.features.map.infrastructure.ovital.projection import mercator_to_lonlat
     from fx.ui.workers.map_export_worker import surrounding_query_bounds
 
     quad = (
@@ -581,7 +581,7 @@ def test_inner_viewport_reuses_cached_surroundings() -> None:
 
 def test_old_empty_name_prefs_use_construction_defaults(qapp) -> None:  # noqa: ARG001
     """旧偏好没写过名称隐藏键时，打开地图仍按施工图关掉塔号和村庄名。"""
-    from fx.services.map_export.name_visibility import KEY_TOWERS, place_name_key
+    from fx.features.map.infrastructure.map_export.name_visibility import KEY_TOWERS, place_name_key
     from fx.ui.map_export_prefs import MapExportPreviewPrefs, save_map_export_preview_prefs
     from fx.ui.map_sheet_session import MapSheetSession
 

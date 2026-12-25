@@ -12,8 +12,8 @@ from fx.services.template_marker_validation import (
     TemplateMarkerValidationResult,
     TemplateMarkerValidationService,
 )
-from fx.services.virtual_fs import VirtualFsService
-from fx.services.workspace_catalog import open_workspace_vfs
+from fx.core.vfs.service import VirtualFsService
+from fx.core.workspace.catalog import open_workspace_vfs
 
 
 class TemplateMarkerValidationWorker(QThread):

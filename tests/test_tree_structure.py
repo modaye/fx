@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtGui import QStandardItemModel
 
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.tree_model import VfsTreeModel
 from fx.ui.tree_structure import TreeModelHost, TreeStructureNotifier
 

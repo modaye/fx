@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from fx.domain.template_generation import BUCKET_OUTPUTS
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.user_preferences import read_file_conflict_strategy
 
 

@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.map_export.renderer import (
+from fx.features.map.infrastructure.map_export.renderer import (
     _legend_geom,
     _note_layout,
     _paint_sheet_border,
@@ -59,8 +59,8 @@ from fx.services.map_export.renderer import (
     paint_note_block,
     paint_title_block,
 )
-from fx.services.map_export.name_visibility import NameVisibility
-from fx.services.map_export.sheet_edit import (
+from fx.features.map.infrastructure.map_export.name_visibility import NameVisibility
+from fx.features.map.infrastructure.map_export.sheet_edit import (
     LEGEND_CELLS,
     LEGEND_COLUMNS,
     MARKER_SIZE,
@@ -85,9 +85,9 @@ from fx.services.map_export.sheet_edit import (
     normalize_visible_place_keys,
     resolved_line_styles,
 )
-from fx.ui.widgets.annotation_painter import draw_north_arrow, north_arrow_padding
+from fx.features.map.drawing.annotation_painter import draw_north_arrow, north_arrow_padding
 from fx.ui.map_export_prefs import MapExportPreviewPrefs
-from fx.services.map_annotations.model import LineAnnotation
+from fx.features.map.infrastructure.map_annotations.model import LineAnnotation
 from fx.ui.widgets.sheet_preview_items import (
     AnnotationLineItem,
     FactClipItem,
@@ -2048,7 +2048,7 @@ class ExportPreviewCanvas(QGraphicsView):
         self._applying_session = True
         try:
             self.replace_legend_cells(session.legend_cells, record_undo=False)
-            from fx.services.map_annotations.symbols import default_symbol_library
+            from fx.features.map.infrastructure.map_annotations.symbols import default_symbol_library
 
             library = default_symbol_library()
             kinds = {

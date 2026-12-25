@@ -11,7 +11,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QMessageBox
 
 from fx.domain.dtos import NodeDTO
-from fx.services.virtual_fs import RECYCLE_BIN_FOLDER_NAME, ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import RECYCLE_BIN_FOLDER_NAME, ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.host_shell import HostShell
 from fx.ui.icons import Icons

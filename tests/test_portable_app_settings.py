@@ -16,7 +16,7 @@ from fx.services.portable_app_settings import (
     SNAPSHOT_DIR_NAME,
     empty_portable_app_settings,
 )
-from fx.services.workspace_registry import export_workspace_to_zip, import_workspace_from_zip
+from fx.core.workspace.registry import export_workspace_to_zip, import_workspace_from_zip
 from fx.ui.portable_preferences import apply_portable_app_settings, capture_portable_app_settings
 from fx.ui.user_preferences import (
     DEFAULT_SYSTEM_TITLE,

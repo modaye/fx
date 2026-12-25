@@ -8,16 +8,16 @@ from io import BytesIO
 
 from openpyxl import Workbook, load_workbook
 
-from fx.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
-from fx.services import crossing_net as crossing_net_pkg
-from fx.services.crossing_net import points_store, xlsx_cells
-from fx.services.crossing_net.points_store import (
+from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.crossing_net.application import api as crossing_net_pkg
+from fx.features.crossing_net.infrastructure import points_store, xlsx_cells
+from fx.features.crossing_net.infrastructure.points_store import (
     build_crossing_point_bytes,
     load_crossing_points,
     save_crossing_point_bytes,
 )
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.ui.workers.crossing_point_save_worker import CrossingPointSaveWorker
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.features.crossing_net.presentation.point_save_worker import CrossingPointSaveWorker
 
 
 def _book_with_other_sheets() -> bytes:

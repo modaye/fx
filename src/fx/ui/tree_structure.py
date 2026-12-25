@@ -13,7 +13,7 @@ from loguru import logger
 from PySide6.QtCore import QModelIndex, Qt
 
 from fx.services.excel_metadata import is_workbook_node
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.tree_node_cache import TreeNodeCache
 from fx.ui.tree_payload_registry import TreePayloadRegistry
 
@@ -81,7 +81,7 @@ class TreeStructureNotifier:
         filt = getattr(self._nodes, "filter_nodes", None)
         if callable(filt):
             return list(filt(nodes))
-        from fx.services.map_annotations.sidecar import visible_nodes
+        from fx.features.map.infrastructure.map_annotations.sidecar import visible_nodes
 
         return visible_nodes(list(nodes))
 

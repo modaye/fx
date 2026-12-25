@@ -8,25 +8,25 @@ import pytest
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QFont, QFontMetrics
 
-from fx.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.crossing_net.points_store import build_crossing_point_bytes, save_crossing_point
-from fx.services.map_context.model import ContextBundle, ContextCategory, ContextFeature
-from fx.services.map_context.overpass import _category_of, refine_context_bundle
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.map_export.name_visibility import (
+from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.crossing_net.infrastructure.points_store import build_crossing_point_bytes, save_crossing_point
+from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
+from fx.features.map.infrastructure.map_context.overpass import _category_of, refine_context_bundle
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.features.map.infrastructure.map_export.name_visibility import (
     KEY_PINS,
     construction_hidden_name_keys,
     line_name_key,
 )
-from fx.services.map_export.renderer import (
+from fx.features.map.infrastructure.map_export.renderer import (
     NOTE_SIDE_GAP,
     default_title_origin,
     layout_sheet_labels,
     sheet_frame,
 )
-from fx.services.map_export.sheet_edit import SheetFacts, SheetPolyline, SheetView
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.features.map.infrastructure.map_export.sheet_edit import SheetFacts, SheetPolyline, SheetView
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 
@@ -389,7 +389,7 @@ def test_preview_note_does_not_cover_legend(qapp) -> None:  # noqa: ARG001
 
 def test_covering_cache_prefers_the_smallest_cover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """覆盖缓存应选刚好盖住当前范围的那份，并裁掉范围外的要素。"""
-    from fx.services.map_context import overpass
+    from fx.features.map.infrastructure.map_context import overpass
 
     cache_dir = tmp_path / "map-context"
     cache_dir.mkdir()
@@ -426,7 +426,7 @@ def test_old_covering_cache_still_hits_when_viewport_slightly_exceeds_envelope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """旧缓存没有查询盒时，视口比要素外包大几百米也要能用，不能整层变空。"""
-    from fx.services.map_context import overpass
+    from fx.features.map.infrastructure.map_context import overpass
 
     cache_dir = tmp_path / "map-context"
     cache_dir.mkdir()

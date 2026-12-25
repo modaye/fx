@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QObject
 
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.generation_task_center import GenerationTaskCenter
 
 
@@ -106,8 +106,8 @@ def test_on_task_finished_without_vfs_falls_back_to_node_id(vfs: VirtualFsServic
 
 def test_local_cert_results_can_be_selected_from_the_task_center() -> None:
     """导航面板写到本机的报告和信息表，要记在任务上，方便之后在资源管理器里选中。"""
-    from fx.services.cert_info_extract_result import CertInfoExtractResult, CertInfoFile
-    from fx.services.cert_scan_result import CertScanTaskResult
+    from fx.features.certificates.domain.info_extract_result import CertInfoExtractResult, CertInfoFile
+    from fx.features.certificates.domain.scan_result import CertScanTaskResult
     from fx.ui.local_output_reveal import primary_local_reveal_path
 
     center = GenerationTaskCenter()
@@ -154,7 +154,7 @@ def test_local_cert_results_can_be_selected_from_the_task_center() -> None:
 
 def test_workspace_cert_info_stays_on_the_tree_node() -> None:
     """工作区里的信息表仍用节点 id 定位，不当成本机路径。"""
-    from fx.services.cert_info_extract_result import CertInfoExtractResult, CertInfoFile
+    from fx.features.certificates.domain.info_extract_result import CertInfoExtractResult, CertInfoFile
 
     center = GenerationTaskCenter()
     center.on_task_started("vfs-info", "提取证件信息", "证件", 1)

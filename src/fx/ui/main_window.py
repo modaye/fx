@@ -32,7 +32,7 @@ from fx.license_gate import EXPIRY_WARNING_DAYS, license_summary
 from fx.paths import get_app_data_dir
 from fx.persistence.task_records import TaskRecordRepository
 from fx.ui.signals import AppSignals
-from fx.services.workspace_catalog import WorkspaceCatalog
+from fx.core.workspace.catalog import WorkspaceCatalog
 from fx.services.workspace_events import (
     NodeMetaChanged,
     Origin,
@@ -40,14 +40,14 @@ from fx.services.workspace_events import (
     WorkspaceEvents,
     origin,
 )
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
-from fx.services.workspace_session import WorkspaceSession
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.actions.registry import build_default_action_registry
-from fx.ui.cert_info_extract_ui import (
+from fx.features.certificates.presentation.info_extract_ui import (
     CertInfoExtractController,
     run_cert_info_extract_for_local_folder,
 )
-from fx.ui.cert_scan_ui import CertScanController, run_cert_scan_for_local_folder
+from fx.features.certificates.presentation.scan_ui import CertScanController, run_cert_scan_for_local_folder
 from fx.services.external_edit import ExternalEditCommit, ExternalEditService
 from fx.ui.background_tasks import BackgroundTaskBoard
 from fx.ui.dialogs.cert_profile_settings_dialog import load_cert_extract_rules
@@ -61,7 +61,7 @@ from fx.ui.local_import_controller import LocalImportController
 from fx.ui.main_window_chrome import ChromeDeps, MainWindowChrome
 from fx.ui.docx_integrity_ui import run_word_integrity_for_folder
 from fx.ui.components.status_bar import AppStatusBar
-from fx.services.docx_integrity import DocxIntegrityTaskResult
+from fx.features.document_ops.infrastructure.docx_integrity import DocxIntegrityTaskResult
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.workers.local_document_ops_worker import LocalDocumentOpKind
 from fx.ui.file_icon_registry import FileIconRegistry, build_default_file_icon_registry
@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
             open_workspace=self._open_workspace,
             notify=self._on_app_status_message,
             on_settings_restored=self._refresh_after_imported_settings,
+            task_board=None,
         )
 
         self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -127,12 +128,16 @@ class MainWindow(QMainWindow):
             signals=self._signals,
             task_center=self._generation_task_center,
         )
+        self.background_tasks = BackgroundTaskBoard()
+        self.background_tasks.bind_workspace_context(lambda: self._workspace.context)
+        self._workspace_actions.bind_task_board(self.background_tasks)
         self._cert_scan = CertScanController(
             status_bar=self._status_bar,
             signals=self._signals,
             task_center=self._generation_task_center,
             run_rules_provider=load_cert_rules,
             refresh_host=self,
+            task_board=self.background_tasks,
         )
         self._cert_info_extract = CertInfoExtractController(
             status_bar=self._status_bar,
@@ -140,8 +145,8 @@ class MainWindow(QMainWindow):
             task_center=self._generation_task_center,
             run_rules_provider=load_cert_extract_rules,
             refresh_host=self,
+            task_board=self.background_tasks,
         )
-        self.background_tasks = BackgroundTaskBoard()
         install_document_export_tasks(self.background_tasks)
         self._imports = LocalImportController(self, self.background_tasks)
         self._connect_app_signals()
@@ -396,24 +401,28 @@ class MainWindow(QMainWindow):
         return "工作空间"
 
     def _workspace_switch_blocked(self) -> bool:
-        """导入、证件任务或备份还在写当前库时，不能切库或删库。"""
-        if self._imports.is_running():
-            QMessageBox.information(self, "请稍候", "本地文件导入尚未结束，请等待完成或取消后再切换工作空间。")
-            return True
-        if self._cert_scan.is_running() or self._cert_info_extract.is_running():
-            QMessageBox.information(self, "请稍候", "证件扫描或信息提取尚未结束，请等待完成后再切换工作空间。")
-            return True
-        if self._workspace_actions.is_archive_busy():
-            QMessageBox.information(self, "请稍候", "工作空间备份尚未结束，请等待完成后再切换。")
-            return True
-        return False
+        """仍有任务在写当前工作区时，不能切库或删库。"""
+        self.background_tasks.snapshot()
+        context = self._workspace.context
+        running = self.background_tasks.shutdown.blocking_tasks(context)
+        if not running:
+            return False
+        names = "、".join(task.name for task in running)
+        QMessageBox.information(
+            self,
+            "请稍候",
+            f"以下任务尚未结束，请等待完成或取消后再切换工作空间：{names}",
+        )
+        return True
 
     def _open_workspace(self, workspace_id: str) -> None:
         if self._workspace.workspace_id == workspace_id and self._workspace.catalog is not None:
             return
         if self._workspace_switch_blocked():
             return
+        self._workspace.begin_quiesce()
         if not self._docs.reset():
+            self._workspace.abort_quiesce()
             return
         catalog = self._workspace.open(workspace_id)
         catalog.events = self._workspace_events
@@ -752,49 +761,47 @@ class MainWindow(QMainWindow):
         s = QSettings()
         s.setValue("main_window/geometry", self.saveGeometry())
         s.setValue("main_window/splitter_state", self._splitter.saveState())
+        self._workspace.begin_quiesce()
         self._workspace_events.close_all()
         self._workspace.close()
         self._external_edits.shutdown()
         super().closeEvent(event)
 
     def _confirm_background_tasks_for_close(self) -> bool:
-        """关窗前收掉证件扫描、信息提取和转 PDF 线程，避免拆掉仍在跑的 QThread。"""
-        running = []
-        if self._cert_scan.is_running():
-            running.append("检查证件有效期")
-        if self._cert_info_extract.is_running():
-            running.append("提取证件信息")
-        for slot_name, label in (("docx2pdf", "转换为 PDF"), ("layer-pdf", "双层 PDF")):
-            slot = self.background_tasks.slot(slot_name)
-            if slot is not None and slot.is_running():
-                running.append(label)
+        """关窗前询问任务运行时，并协作停止仍在跑的后台任务。"""
+        self.background_tasks.snapshot()
+        running = [
+            task
+            for task in self.background_tasks.shutdown.blocking_tasks()
+            if not task.task_id.startswith("local-import-")
+        ]
         if not running:
             return True
         answer = QMessageBox.question(
             self,
             "确认退出",
             "以下任务仍在进行：\n"
-            + "\n".join(f"　· {name}" for name in running)
+            + "\n".join(f"　· {task.name}" for task in running)
             + "\n\n选择「是」将取消这些任务并退出。\n选择「否」返回继续等待。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return False
-        stopped = True
-        if self._cert_scan.is_running() and not self._cert_scan.stop_for_shutdown():
-            stopped = False
-        if self._cert_info_extract.is_running() and not self._cert_info_extract.stop_for_shutdown():
-            stopped = False
-        for slot_name in ("docx2pdf", "layer-pdf"):
-            slot = self.background_tasks.slot(slot_name)
-            if slot is not None and slot.is_running():
-                slot.cancel(slot_name)
-                if slot.is_running():
-                    stopped = False
-        if not stopped:
+        self.background_tasks.shutdown.request_cancel_all(tuple(running))
+        for task in running:
+            if task.cancellable:
+                self.background_tasks.cancel(task.task_id)
+        self.background_tasks.snapshot()
+        leftover = [
+            task
+            for task in self.background_tasks.shutdown.blocking_tasks()
+            if not task.task_id.startswith("local-import-")
+        ]
+        if leftover:
             QMessageBox.warning(self, "无法退出", "后台任务尚未结束，请稍后再关闭窗口。")
-        return stopped
+            return False
+        return True
 
     def _confirm_external_copies_closed(self) -> bool:
         """

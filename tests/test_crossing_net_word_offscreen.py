@@ -12,7 +12,7 @@ def main() -> None:
 
     from cad_editor import CadCanvas, BG_PAPER
     from cad_editor.view_transform import ViewTransform
-    from fx.services.crossing_net.word_export import render_canvas_png
+    from fx.features.crossing_net.infrastructure.word_export import render_canvas_png
 
     canvas = CadCanvas(with_palette=False)
     canvas.resize(800, 600)

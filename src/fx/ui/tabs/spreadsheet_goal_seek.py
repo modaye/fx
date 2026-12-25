@@ -14,7 +14,7 @@ from fx.services.excel.header import detect_excel_header_layout
 from fx.services.excel_goal_seek_service import model_row_indices_to_excel_rows
 from fx.services.excel_metadata import is_workbook_extension
 from fx.services.workspace_events import Origin, origin
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.host_shell import HostShell
 from fx.ui.user_preferences import read_goal_seek_presets
@@ -92,6 +92,7 @@ class SpreadsheetGoalSeekController:
         self._actions = actions
         self._layout = layout
         self._worker: ExcelGoalSeekWorker | None = None
+        self._task_id: str | None = None
         self._buttons: dict[str, QPushButton] = {}
         self._alive = True
 
@@ -261,7 +262,18 @@ class SpreadsheetGoalSeekController:
         worker.failed.connect(on_failed)
         worker.finished_ok.connect(on_finished_ok)
         worker.finished.connect(self._forget_worker)
+        self._task_id = task_id
         worker.start()
+        board = getattr(sheet.feature_host(), "background_tasks", None)
+        if board is not None:
+            board.register(task_id, lambda _task_id, current=worker: current.requestInterruption())
+            board.track(
+                task_id,
+                name=title,
+                cancellable=True,
+                workspace_bound=True,
+                running=self.is_running,
+            )
 
     def shutdown(self) -> None:
         """关闭表格页时停掉尚未结束的求解。"""
@@ -284,6 +296,11 @@ class SpreadsheetGoalSeekController:
         worker.deleteLater()
 
     def _forget_worker(self) -> None:
+        task_id = self._task_id
+        board = getattr(self._sheet.feature_host(), "background_tasks", None)
+        if board is not None and task_id is not None:
+            board.unregister(task_id)
+        self._task_id = None
         self._worker = None
 
     def _set_buttons_enabled(self, enabled: bool) -> None:

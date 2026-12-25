@@ -10,8 +10,8 @@ import pytest
 from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
 from fx.persistence.repository import NodeRepository
-from fx.services.virtual_fs import VirtualFsService
-from fx.services.vfs.naming import (
+from fx.core.vfs.service import VirtualFsService
+from fx.core.vfs.naming import (
     NameIndex,
     accept_node_name,
     copy_name,
@@ -19,7 +19,7 @@ from fx.services.vfs.naming import (
     same_fs_name,
     unique_name,
 )
-from fx.services.vfs.spec import VirtualFsError
+from fx.core.vfs.spec import VirtualFsError
 
 _MOMENT = datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc)
 

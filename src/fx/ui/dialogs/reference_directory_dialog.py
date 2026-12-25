@@ -25,7 +25,7 @@ from fx.services.reference_directory import (
     ReferenceBindingPlan,
     ReferenceDirectoryService,
 )
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 class ReferenceDirectoryDialog(QDialog):

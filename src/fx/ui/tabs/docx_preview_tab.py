@@ -9,9 +9,9 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer
 from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
-from fx.services.docx_preview_http import DocxPreviewAssetServer
+from fx.features.document_ops.infrastructure.docx_preview_http import DocxPreviewAssetServer
 from fx.services.external_edit import ExternalEditCommit
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.external_edit_client import ExternalEditClient
 from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals

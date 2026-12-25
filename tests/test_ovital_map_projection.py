@@ -6,9 +6,9 @@ import math
 
 from PySide6.QtCore import QPointF
 
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, read_ovital_bytes
-from fx.services.ovital.model import SourceCrs
-from fx.services.ovital.projection import (
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, read_ovital_bytes
+from fx.features.map.infrastructure.ovital.model import SourceCrs
+from fx.features.map.infrastructure.ovital.projection import (
     MapCamera,
     WebMercatorProjector,
     parse_source_crs,

@@ -11,8 +11,8 @@ from PySide6.QtWidgets import QMenu, QTreeView
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import spec_from_extra
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.services.workspace_session import WorkspaceSession
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.action_registry import ActionContext, ActionRegistry
 from fx.ui.host_shell import HostShell
 from fx.ui.tree_model import VfsTreeModel

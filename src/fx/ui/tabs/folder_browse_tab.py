@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import spec_from_extra
 from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext, ActionRegistry
 from fx.ui.document_area_keys import folder_tab_key
 from fx.ui.file_icon_registry import FileIconRegistry

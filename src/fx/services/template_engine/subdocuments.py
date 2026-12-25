@@ -16,7 +16,7 @@ from docx.opc.exceptions import PackageNotFoundError
 from docxtpl import DocxTemplate
 from loguru import logger
 
-from fx.services.docx_numbering_fix import prepare_doc
+from fx.features.document_ops.infrastructure.docx_numbering_fix import prepare_doc
 
 # 批量 Word 物化子文档时使用的缓存目录片段（不在面向用户的错误信息中暴露完整路径）。
 _BATCH_DOCX_CACHE_DIR_MARKER = ".fx-cache/batch-docx"

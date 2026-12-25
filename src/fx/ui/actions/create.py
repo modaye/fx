@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
 
 from fx.domain.reference_directory import spec_from_extra
 from fx.services.template_library import TemplateLibraryService
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.dialogs.new_from_template_dialog import NewFromTemplateDialog
 from fx.ui.icons import Icons

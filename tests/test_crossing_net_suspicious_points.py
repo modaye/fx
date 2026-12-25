@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from fx.domain.crossing_net import (
+from fx.features.crossing_net.domain.crossing_net import (
     CrossingPointKind,
     SUSPICIOUS_COORD_ABS,
     XY,

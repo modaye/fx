@@ -18,7 +18,7 @@ from fx.ui.qt_lifetime import is_alive
 if TYPE_CHECKING:
     from PySide6.QtCore import QSortFilterProxyModel
     from PySide6.QtWidgets import QTableView
-    from fx.services.virtual_fs import VirtualFsService
+    from fx.core.vfs.service import VirtualFsService
     from fx.ui.models.dataframe_table_model import DataFrameTableModel
 
 MAX_COLUMNS_FOR_AUTO_RESIZE = 64

@@ -17,8 +17,8 @@ from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QMenu
 
-from fx.services.map_export import ExportOptions, ImageFormat
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.map.infrastructure.map_export import ExportOptions, ImageFormat
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext
 from fx.ui.document_actions.ovital_map_image import (
     ExportMapImageProvider,

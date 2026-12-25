@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.word_compare import WordPreview, WordPreviewBox, WordPreviewPage
+from fx.features.document_ops.infrastructure.word_compare import WordPreview, WordPreviewBox, WordPreviewPage
 
 _PAGE_GAP = 12
 _DIM = {

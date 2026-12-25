@@ -7,16 +7,16 @@ from io import BytesIO
 import pytest
 from openpyxl import Workbook
 
-from fx.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.cad import is_available
-from fx.services.crossing_net.draw import draw_crossing_net
-from fx.services.crossing_net.points_store import (
+from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.cad.infrastructure import is_available
+from fx.features.crossing_net.infrastructure.draw import draw_crossing_net
+from fx.features.crossing_net.infrastructure.points_store import (
     CrossingPointsTable,
     load_crossing_points,
     save_crossing_point,
 )
-from fx.services.crossing_net.scene import resolve_crossing_scene, save_result_dwg
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.crossing_net.infrastructure.scene import resolve_crossing_scene, save_result_dwg
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 def _xlsx_bytes_with_sheet(sheet_name: str = "跨越封网") -> bytes:
@@ -51,8 +51,8 @@ def test_save_and_load_crossing_point(vfs: VirtualFsService) -> None:
 def test_ensure_and_read_rope_tension_headers(vfs: VirtualFsService) -> None:
     from openpyxl import load_workbook
 
-    from fx.domain.crossing_net import HEADER_CONDUCTOR_TON, HEADER_GUIDE_ROPE_TON
-    from fx.services.crossing_net.points_store import ensure_rope_tension_headers
+    from fx.features.crossing_net.domain.crossing_net import HEADER_CONDUCTOR_TON, HEADER_GUIDE_ROPE_TON
+    from fx.features.crossing_net.infrastructure.points_store import ensure_rope_tension_headers
 
     folder = vfs.create_folder(ROOT_NODE_ID, "数据文件")
     book = vfs.create_file(folder.id, "data.xlsx", _xlsx_bytes_with_sheet())
@@ -83,7 +83,7 @@ def test_ensure_and_read_rope_tension_headers(vfs: VirtualFsService) -> None:
 
 
 def test_find_data_workbook_requires_sheet(vfs: VirtualFsService) -> None:
-    from fx.services.crossing_net.scene import find_data_workbook_node
+    from fx.features.crossing_net.infrastructure.scene import find_data_workbook_node
 
     data = vfs.create_folder(ROOT_NODE_ID, "数据文件")
     wb = Workbook()
@@ -95,7 +95,7 @@ def test_find_data_workbook_requires_sheet(vfs: VirtualFsService) -> None:
 
 
 def test_inspect_crossing_scene_explains_dxf_outside_role_folder(vfs: VirtualFsService) -> None:
-    from fx.services.crossing_net.scene import inspect_crossing_scene
+    from fx.features.crossing_net.infrastructure.scene import inspect_crossing_scene
 
     scene = vfs.create_folder(ROOT_NODE_ID, "跨越封网")
     span = vfs.create_folder(scene.id, "N23-N24")
@@ -160,7 +160,7 @@ def test_draw_and_save_result_dwg(vfs: VirtualFsService) -> None:
         scale_x=100.0,
     )
     doc = cadcore.CadDocument.new()
-    from fx.domain.crossing_net import HEADER_GUIDE_ROPE_TON, RopeTensionField, RopeTensionValue
+    from fx.features.crossing_net.domain.crossing_net import HEADER_GUIDE_ROPE_TON, RopeTensionField, RopeTensionValue
 
     table.points[CrossingPointKind.LEFT_NET_ANCHOR] = XY(10, 0)
     table.points[CrossingPointKind.RIGHT_NET_ANCHOR] = XY(90, 0)
@@ -252,7 +252,7 @@ def test_build_crossing_net_docx_bytes() -> None:
     from PySide6.QtCore import QByteArray, QBuffer, QIODevice
     from PySide6.QtGui import QImage, QColor
 
-    from fx.services.crossing_net.word_export import build_crossing_net_docx
+    from fx.features.crossing_net.infrastructure.word_export import build_crossing_net_docx
 
     image = QImage(32, 24, QImage.Format.Format_RGB32)
     image.fill(QColor("white"))
@@ -337,7 +337,7 @@ def test_save_overwrites_existing_span_row(vfs: VirtualFsService) -> None:
 
 
 def test_list_span_names_reads_header_below_title(vfs: VirtualFsService) -> None:
-    from fx.services.crossing_net.batch_spans import list_span_names_from_workbook
+    from fx.features.crossing_net.infrastructure.batch_spans import list_span_names_from_workbook
 
     folder = vfs.create_folder(ROOT_NODE_ID, "数据文件")
     book = vfs.create_file(folder.id, "date.xlsx", _xlsx_bytes_with_title_and_existing_points())
@@ -346,7 +346,7 @@ def test_list_span_names_reads_header_below_title(vfs: VirtualFsService) -> None
 
 
 def test_batch_create_and_rename_span(vfs: VirtualFsService) -> None:
-    from fx.services.crossing_net.batch_spans import (
+    from fx.features.crossing_net.infrastructure.batch_spans import (
         create_span_folders_from_table,
         list_span_names_from_workbook,
         rename_span,
@@ -413,7 +413,7 @@ def test_resolve_scene_rules_feature(vfs: VirtualFsService) -> None:
 def test_clone_cad_document_independent() -> None:
     import cadcore
 
-    from fx.services.crossing_net.document_clone import clone_cad_document
+    from fx.features.crossing_net.infrastructure.document_clone import clone_cad_document
 
     doc = cadcore.CadDocument.new()
     doc.add_line(0, 0, 10, 0)
@@ -489,7 +489,7 @@ def test_save_existing_point_keeps_other_sheet_xml(vfs: VirtualFsService) -> Non
 
 def test_ensure_rope_headers_skips_rewrite_when_present(vfs: VirtualFsService) -> None:
     """索力列已经在表头里时，打开面板不改工作簿字节。"""
-    from fx.services.crossing_net.points_store import ensure_rope_tension_headers
+    from fx.features.crossing_net.infrastructure.points_store import ensure_rope_tension_headers
 
     folder = vfs.create_folder(ROOT_NODE_ID, "数据文件")
     original = _xlsx_bytes_with_formula_sheet()

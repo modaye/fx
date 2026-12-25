@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from docx import Document
 
-from fx.services.word_compare import (
+from fx.features.document_ops.infrastructure.word_compare import (
     WordCompareUnavailableError,
     build_embedded_preview,
     compare_docx_paths,

@@ -5,11 +5,11 @@ from __future__ import annotations
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtCore import QRectF
 
-from fx.services.map_context.model import ContextBundle, ContextCategory, ContextFeature
-from fx.services.map_context.overpass import _category_of, parse_overpass_payload, refine_context_bundle
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.map_export.renderer import _paint_legend_symbol
-from fx.services.map_export.sheet_edit import (
+from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
+from fx.features.map.infrastructure.map_context.overpass import _category_of, parse_overpass_payload, refine_context_bundle
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.features.map.infrastructure.map_export.renderer import _paint_legend_symbol
+from fx.features.map.infrastructure.map_export.sheet_edit import (
     LegendCell,
     construction_visible_line_keys,
     construction_visible_place_keys,
@@ -17,7 +17,7 @@ from fx.services.map_export.sheet_edit import (
     normalize_visible_line_keys,
     normalize_visible_place_keys,
 )
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
 from fx.ui.map_sheet_session import MapSheetSession
 from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
 

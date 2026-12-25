@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QMenu, QWidget
 
 from fx.ui.dialogs.cert_profile_settings_dialog import CertProfileSettingsDialog
 from fx.ui.dialogs.cert_rule_settings_dialog import CertRuleSettingsDialog
-from fx.ui.dialogs.crossing_net_settings_dialog import CrossingNetSettingsDialog
+from fx.features.crossing_net.presentation.settings_dialog import CrossingNetSettingsDialog
 from fx.ui.dialogs.document_generation_settings_dialog import (
     DocumentGenerationSettingsDialog,
 )

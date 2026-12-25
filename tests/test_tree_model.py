@@ -16,8 +16,8 @@ from sqlmodel import Session
 
 from fx.domain.vfs_node_extra import DOCX_INTEGRITY_CORRUPT, FX_DOCX_INTEGRITY_KEY
 from fx.persistence.session import catalog_engine, init_catalog_db
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.storage.port import StoragePort
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.storage.blob_store import StoragePort
 from fx.ui.file_icon_registry import FileIconRegistry
 from fx.ui import tree_node_cache as tree_node_cache_module
 from fx.ui.tree_drag_drop import MIME_NODE_ID, MIME_NODE_IDS

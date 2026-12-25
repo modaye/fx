@@ -16,15 +16,15 @@ from pathlib import Path
 from loguru import logger
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QThread, Signal
 
-from fx.services.map_context import ContextBundle, fetch_context
-from fx.services.map_export import (
+from fx.features.map.infrastructure.map_context import ContextBundle, fetch_context
+from fx.features.map.infrastructure.map_export import (
     ExportOptions,
     ExportResult,
     ImageFormat,
     render_map_image,
 )
-from fx.services.ovital import OvitalMapError, read_ovital_bytes
-from fx.services.virtual_fs import VirtualFsService
+from fx.features.map.infrastructure.ovital import OvitalMapError, read_ovital_bytes
+from fx.core.vfs.service import VirtualFsService
 
 __all__ = [
     "MapExportWorker",
@@ -131,7 +131,7 @@ class MapExportWorker(QThread):
             if node is not None:
                 from dataclasses import replace
 
-                from fx.services.map_annotations.sidecar import load_annotations_for_map
+                from fx.features.map.infrastructure.map_annotations.sidecar import load_annotations_for_map
 
                 options = replace(options, annotations=load_annotations_for_map(self._vfs, node, data))
 
@@ -192,7 +192,7 @@ def surrounding_query_bounds(document, options: ExportOptions) -> tuple[float, f
     框选导出时只查框选这一块。有斜框四角时按四角取经纬度外包，
     不再用走廊放平后放大的外接盒。
     """
-    from fx.services.ovital.projection import mercator_to_lonlat
+    from fx.features.map.infrastructure.ovital.projection import mercator_to_lonlat
 
     if options.viewport_quad and len(options.viewport_quad) >= 4:
         xs = [float(point[0]) for point in options.viewport_quad[:4]]
@@ -216,7 +216,7 @@ def surrounding_query_bounds(document, options: ExportOptions) -> tuple[float, f
     bounds = document.bounds()
     if bounds is None:
         return None
-    from fx.services.ovital.projection import lonlat_bounds_to_wgs84
+    from fx.features.map.infrastructure.ovital.projection import lonlat_bounds_to_wgs84
 
     crs = options.source_crs or document.source_crs
     return lonlat_bounds_to_wgs84(bounds, crs)

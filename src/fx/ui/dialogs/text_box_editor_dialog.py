@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.map_annotations.model import (
+from fx.features.map.infrastructure.map_annotations.model import (
     AnchorCorner,
     TextBoxAnnotation,
     new_annotation_id,

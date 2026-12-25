@@ -12,7 +12,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox, QProgressDialog
 from fx.domain.dtos import NodeDTO
 from fx.domain.windows_filename import sanitize_windows_filename, sanitize_windows_relative_path
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.host_shell import HostShell
 from fx.ui.icons import Icons

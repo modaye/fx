@@ -34,14 +34,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.map_export import ExportOptions, ImageFormat
-from fx.services.map_export.sheet_edit import (
+from fx.features.map.infrastructure.map_export import ExportOptions, ImageFormat
+from fx.features.map.infrastructure.map_export.sheet_edit import (
     PlacedText,
     construction_visible_line_keys,
     construction_visible_place_keys,
 )
 from fx.ui.map_export_prefs import MapExportPreviewPrefs
-from fx.ui.widgets.tile_sources import (
+from fx.features.map.drawing.tile_sources import (
     AMAP_LABELS,
     AMAP_SATELLITE,
     ESRI_WORLD_IMAGERY,
@@ -536,7 +536,7 @@ class MapExportSettingsPanel(QWidget):
 
     def _show_labels(self) -> bool:
         """旧字段：还有线路名开着就视为打开。真正画不画看隐藏键。"""
-        from fx.services.map_export.name_visibility import NameVisibility
+        from fx.features.map.infrastructure.map_export.name_visibility import NameVisibility
 
         return NameVisibility(self._current_name_keys()).any_line_name_visible()
 
@@ -594,7 +594,7 @@ class MapExportSettingsPanel(QWidget):
             self._visible_line_keys = tuple(prefs.visible_line_keys)
         if prefs.visible_place_keys:
             self._visible_place_keys = tuple(prefs.visible_place_keys)
-        from fx.services.map_export.name_visibility import migrated_hidden_name_keys
+        from fx.features.map.infrastructure.map_export.name_visibility import migrated_hidden_name_keys
 
         self._hidden_name_keys = migrated_hidden_name_keys(
             prefs.hidden_name_keys,

@@ -8,14 +8,14 @@ from pathlib import Path
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QImage, QPainter
 
-from fx.services.map_annotations.model import AnnotationDocument, PinAnnotation, SymbolDefinition
-from fx.services.map_annotations.symbols import SymbolLibrary
-from fx.services.map_context.overpass import fetch_context
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.map_export.renderer import default_note_origin
-from fx.services.map_export.sheet_edit import LEGEND_CELLS, legend_cells_for_sheet
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
-from fx.ui.widgets.annotation_painter import icon_geometry, paint_pins
+from fx.features.map.infrastructure.map_annotations.model import AnnotationDocument, PinAnnotation, SymbolDefinition
+from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
+from fx.features.map.infrastructure.map_context.overpass import fetch_context
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.features.map.infrastructure.map_export.renderer import default_note_origin
+from fx.features.map.infrastructure.map_export.sheet_edit import LEGEND_CELLS, legend_cells_for_sheet
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+from fx.features.map.drawing.annotation_painter import icon_geometry, paint_pins
 
 
 def _document() -> MapDocument:
@@ -143,7 +143,7 @@ def test_paint_pins_falls_back_when_custom_image_missing(qapp, tmp_path: Path) -
 
 def test_fetch_context_reuses_covering_cache(monkeypatch, tmp_path: Path) -> None:
     """框选范围和上次整图缓存不完全相同时，仍应沿用盖住这块的本地缓存。"""
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     cache_dir = tmp_path / "map-context"
     cache_dir.mkdir()
@@ -178,7 +178,7 @@ def test_fetch_context_reuses_covering_cache(monkeypatch, tmp_path: Path) -> Non
 
 def test_note_and_legend_keep_side_gaps(qapp) -> None:  # noqa: ARG001
     """说明左侧留边，右侧和图例之间也留出小间隙。"""
-    from fx.services.map_export.renderer import _legend_geom, _note_layout
+    from fx.features.map.infrastructure.map_export.renderer import _legend_geom, _note_layout
 
     width, height = 1600, 1200
     heading = "工程简要说明"
@@ -199,14 +199,14 @@ def test_note_and_legend_keep_side_gaps(qapp) -> None:  # noqa: ARG001
     )
     geom = _legend_geom(width, cells)
     legend_left = max(8.0, width - geom.box_width - geom.margin)
-    from fx.services.map_export.renderer import NOTE_SIDE_GAP
+    from fx.features.map.infrastructure.map_export.renderer import NOTE_SIDE_GAP
 
     gap = NOTE_SIDE_GAP
     assert note.x() >= gap
     assert legend_left - (note.x() + note_width) >= gap
     assert legend_left + geom.box_width <= width - geom.margin + 0.5
 
-    from fx.services.map_export.renderer import fit_note_beside_legend
+    from fx.features.map.infrastructure.map_export.renderer import fit_note_beside_legend
 
     fitted_x, fitted_width = fit_note_beside_legend(
         note_x=note.x(),

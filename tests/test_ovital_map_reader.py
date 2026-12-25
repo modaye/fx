@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.ovital import (
+from fx.features.map.infrastructure.ovital import (
     GeometryKind,
     OvitalDecodeError,
     OvitalFormatError,
@@ -253,8 +253,8 @@ def test_real_ovkml_preview_sample() -> None:
     assert len(document.features) == 764
     assert document.point_count == 2639
     assert "CGCS2000" in document.coordinate_note
-    from fx.services.map_export.sheet_edit import feature_style_key
-    from fx.services.ovital.model import GeometryKind
+    from fx.features.map.infrastructure.map_export.sheet_edit import feature_style_key
+    from fx.features.map.infrastructure.ovital.model import GeometryKind
 
     routes = [
         feature

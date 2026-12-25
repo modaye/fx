@@ -166,7 +166,7 @@ def test_workspace_filter_box_submit_is_immediate(qtbot) -> None:
 
 
 def test_main_window_toolbar_hosts_the_filter_box(tmp_path, qapp) -> None:  # noqa: ARG001
-    from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
+    from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
     from fx.ui.document_area_keys import TAB_KEY_PROPERTY, TAB_KEY_WORKSPACE_FILTER
 
     app_paths = AppPaths(tmp_path / "appdata")

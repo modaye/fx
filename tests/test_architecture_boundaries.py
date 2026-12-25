@@ -1,0 +1,76 @@
+"""架构依赖边界。"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "fx"
+FEATURES = SRC / "features"
+_FORBIDDEN_DOMAIN = ("PySide6", "sqlmodel", "sqlalchemy", "fx.ui", "fx.presentation")
+
+
+def _imports(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.append(node.module)
+    return found
+
+
+def test_domain_modules_do_not_depend_on_qt_or_orm() -> None:
+    offenders: list[str] = []
+    domain_roots = [SRC / "domain", *FEATURES.glob("*/domain")]
+    for root in domain_roots:
+        if not root.exists():
+            continue
+        for path in root.rglob("*.py"):
+            if "_sys.modules[__name__]" in path.read_text(encoding="utf-8"):
+                continue
+            for module in _imports(path):
+                if module.startswith(_FORBIDDEN_DOMAIN):
+                    offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+
+
+def test_features_do_not_import_other_feature_internals() -> None:
+    offenders: list[str] = []
+    for feature_dir in FEATURES.iterdir():
+        if not feature_dir.is_dir():
+            continue
+        owner = feature_dir.name
+        for path in feature_dir.rglob("*.py"):
+            for module in _imports(path):
+                if not module.startswith("fx.features."):
+                    continue
+                parts = module.split(".")
+                if len(parts) < 3:
+                    continue
+                other = parts[2]
+                if other == owner:
+                    continue
+                layer = parts[3] if len(parts) > 3 else ""
+                if layer in {"infrastructure", "domain"}:
+                    offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+
+
+def test_core_vfs_and_workspace_do_not_import_qt_adapters() -> None:
+    offenders: list[str] = []
+    for folder in (SRC / "core" / "vfs", SRC / "core" / "workspace", SRC / "core" / "tasks"):
+        for path in folder.rglob("*.py"):
+            for module in _imports(path):
+                if module.startswith(("PySide6", "fx.ui", "fx.presentation")):
+                    offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    assert offenders == []
+
+
+def test_map_renderer_does_not_import_ui_widgets() -> None:
+    renderer = FEATURES / "map" / "infrastructure" / "map_export" / "renderer.py"
+    text = renderer.read_text(encoding="utf-8")
+    assert "fx.ui.widgets" not in text
+    fetcher = FEATURES / "map" / "infrastructure" / "map_export" / "tile_fetcher.py"
+    assert "fx.ui.widgets" not in fetcher.read_text(encoding="utf-8")

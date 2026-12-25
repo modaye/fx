@@ -13,7 +13,7 @@ from fx.domain.scene_rules import (
     FEATURE_OVITAL_MAP_TOOLS,
     RULE_GENERAL_PLAN,
 )
-from fx.ui.crossing_net_prefs import read_scene_rules, write_scene_rules
+from fx.features.crossing_net.presentation.prefs import read_scene_rules, write_scene_rules
 from fx.ui.dialogs.scene_rules_settings_dialog import SceneRulesSettingsDialog
 
 

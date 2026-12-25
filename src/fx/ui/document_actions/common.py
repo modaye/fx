@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from fx.domain.windows_filename import sanitize_windows_filename
-from fx.services.document_ops import (
+from fx.features.document_ops.infrastructure.document_ops import (
     recover_after_docx_to_pdf_worker_abort,
 )
 from fx.ui.background_tasks import DOCX2PDF_SLOT, LAYER_PDF_SLOT, BackgroundTaskBoard

@@ -7,14 +7,14 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal
 
 from fx.services.portable_app_settings import PortableAppSettings
-from fx.services.workspace_registry import import_workspace_from_zip, export_workspace_to_zip
+from fx.core.workspace.registry import import_workspace_from_zip, export_workspace_to_zip
 
 
 class WorkspaceExportBackupWorker(QThread):
     """
     将当前工作空间目录打包为 ZIP 字节流（默认扩展名 ``.tplx``，与 ``.zip`` 等价）。
 
-    与 :func:`~fx.services.workspace_registry.export_workspace_to_zip` 对应；
+    与 :func:`~fx.core.workspace.registry.export_workspace_to_zip` 对应；
     须在展示模态进度时使用，避免阻塞 UI 消息泵。
     """
 

@@ -7,9 +7,9 @@ from PySide6.QtCore import QBuffer, QElapsedTimer, QEventLoop, QIODevice, QPoint
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 
-from fx.services.map_export import ExportOptions
-from fx.services.map_export.sheet_edit import TextStyle
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.map.infrastructure.map_export import ExportOptions
+from fx.features.map.infrastructure.map_export.sheet_edit import TextStyle
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.dialogs.map_export_preview_dialog import ExportPreviewCanvas, MapExportPreviewDialog, preview_pixel_size
 from fx.ui.dialogs.map_export_settings_dialog import MapExportSettingsDialog
 from fx.ui.workers.map_export_worker import MapExportWorker

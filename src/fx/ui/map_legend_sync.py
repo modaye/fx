@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-from fx.services.map_annotations.symbols import SymbolLibrary
-from fx.services.map_export.sheet_edit import canonical_marker_kind
+from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
+from fx.features.map.infrastructure.map_export.sheet_edit import canonical_marker_kind
 from fx.ui.map_sheet_session import MapSheetSession
 
 __all__ = ["sync_library_from_session"]

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QMessageBox
 
-from fx.services.cad import CAD_MIME_TYPES, CAD_SUFFIX_SET
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.cad.infrastructure import CAD_MIME_TYPES, CAD_SUFFIX_SET
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.tabs import DwgPreviewTabProvider, build_default_special_tab_registry
 from fx.ui.tabs.tab_registry import TabOpenContext
 
@@ -81,7 +81,7 @@ def test_provider_priority_sits_between_pdf_and_spreadsheet() -> None:
 
 
 def test_registry_contains_dwg_provider_when_cadcore_available() -> None:
-    from fx.services.cad import is_available
+    from fx.features.cad.infrastructure import is_available
 
     registry = build_default_special_tab_registry()
     names = [type(provider).__name__ for provider in registry._providers]  # noqa: SLF001
@@ -220,7 +220,7 @@ def test_tab_close_with_changes_can_be_cancelled(
 
 def test_provider_creates_tab_type(qapp, vfs: VirtualFsService, workspace_root: Path) -> None:
     """Provider 产出的控件类型应为 DwgPreviewTab（依赖不可用时跳过）。"""
-    from fx.services.cad import is_available
+    from fx.features.cad.infrastructure import is_available
 
     if not is_available():
         pytest.skip("cadcore 不可用")
@@ -236,7 +236,7 @@ def test_provider_creates_tab_type(qapp, vfs: VirtualFsService, workspace_root: 
     )
     tab = DwgPreviewTabProvider().create_tab(ctx)
     try:
-        from fx.ui.tabs.dwg_preview_tab import DwgPreviewTab
+        from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
 
         assert isinstance(tab, DwgPreviewTab)
     finally:
@@ -262,7 +262,7 @@ def _build_tab_and_wait(
     """
     from PySide6.QtCore import QElapsedTimer, QEventLoop
 
-    from fx.ui.tabs.dwg_preview_tab import DwgPreviewTab
+    from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
 
     tab = DwgPreviewTab(node_id, vfs, host)  # type: ignore[arg-type]
     # 构造时已通过 QTimer.singleShot 排程加载；事件循环一跑就会启动，

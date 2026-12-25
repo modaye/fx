@@ -9,11 +9,11 @@ from openpyxl import Workbook
 
 from cad_editor.osnap import ObjectSnap
 from cad_editor.view_transform import ViewTransform
-from fx.services.crossing_net import scene as crossing_scene
+from fx.features.crossing_net.infrastructure import scene as crossing_scene
 from fx.services.excel import reader as excel_reader
 from fx.services.excel.ooxml import worksheet_declared_row_count
 from fx.services.excel.service import SpreadsheetService
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 def _wide_short_sheet(columns: int = 40, rows: int = 12) -> bytes:

@@ -3,7 +3,7 @@
 本文件负责工具栏与表格控件的搭建、工作表切换和外部编辑同步；后台线程的加载编排在
 :mod:`fx.ui.tabs.spreadsheet_preview_load`，可见列与自适应列宽的读写在
 :mod:`fx.ui.tabs.spreadsheet_columns`，行勾选与列宽右键菜单在
-:mod:`fx.ui.tabs.spreadsheet_table_chrome`，批量生成在 :mod:`fx.ui.tabs.spreadsheet_batch_generation`，
+:mod:`fx.ui.tabs.spreadsheet_table_chrome`，批量生成在 :mod:`fx.features.batch_generation.presentation.batch_generation`，
 变量求解在 :mod:`fx.ui.tabs.spreadsheet_goal_seek`。
 """
 
@@ -20,12 +20,12 @@ from fx.services.excel.service import SpreadsheetService
 from fx.services.excel_metadata import is_workbook_extension
 from fx.services.external_edit import ExternalEditCommit
 from fx.services.workspace_events import NodeContentChanged, Origin, Topic
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.external_edit_client import ExternalEditClient
 from fx.ui.dialogs.column_config_dialog import ColumnConfigDialog
 from fx.ui.host_shell import HostShell
-from fx.ui.tabs.spreadsheet_batch_generation import SpreadsheetBatchGenerationController
+from fx.features.batch_generation.presentation.batch_generation import SpreadsheetBatchGenerationController
 from fx.ui.tabs.spreadsheet_columns import SpreadsheetColumnConfigController
 from fx.ui.tabs.spreadsheet_goal_seek import SpreadsheetGoalSeekController
 from fx.ui.tabs.spreadsheet_preview_load import SpreadsheetPreviewLoader
@@ -478,8 +478,8 @@ class SpreadsheetTab(QWidget):
         sheet = self._sheet_combo.currentText()
         if sheet and "跨越封网" not in sheet:
             return
-        from fx.domain.crossing_net import POINT_FIELDS
-        from fx.services.crossing_net.points_store import CrossingPointsTable
+        from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS
+        from fx.features.crossing_net.infrastructure.points_store import CrossingPointsTable
 
         if not isinstance(table, CrossingPointsTable):
             return

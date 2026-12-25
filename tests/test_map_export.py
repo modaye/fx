@@ -15,28 +15,28 @@ from __future__ import annotations
 import pytest
 from PySide6.QtGui import QColor, QImage
 
-from fx.services.map_context import (
+from fx.features.map.infrastructure.map_context import (
     ContextBundle,
     ContextCategory,
     ContextFeature,
     build_overpass_query,
     parse_overpass_payload,
 )
-from fx.services.map_export import (
+from fx.features.map.infrastructure.map_export import (
     ExportOptions,
     covering_tile_keys,
     render_map_image,
     tile_pixel_rect,
 )
-from fx.services.map_export.renderer import sheet_frame
-from fx.services.ovital import (
+from fx.features.map.infrastructure.map_export.renderer import sheet_frame
+from fx.features.map.infrastructure.ovital import (
     GeometryKind,
     MapDocument,
     MapFeature,
     MapPart,
     SourceCrs,
 )
-from fx.ui.widgets.tile_sources import ESRI_WORLD_IMAGERY, TileGrid, TileSource
+from fx.features.map.drawing.tile_sources import ESRI_WORLD_IMAGERY, TileGrid, TileSource
 
 _GUANGYUAN = (105.84, 32.43)
 
@@ -231,7 +231,7 @@ def test_failed_endpoint_is_logged_at_debug_not_warning() -> None:
     """
     from loguru import logger
 
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     records: list[tuple[str, str]] = []
@@ -253,7 +253,7 @@ def test_partial_failure_produces_no_warning(monkeypatch) -> None:
     """有端点成功时，前面失败的端点不该产生任何 WARNING。"""
     from loguru import logger
 
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     calls: list[str] = []
@@ -297,7 +297,7 @@ def test_failed_endpoint_moves_to_the_back(monkeypatch) -> None:
 
     这是 502 反复出现在日志里的直接原因：每次都先试主端点、等它失败，再降级。
     """
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     calls: list[str] = []
@@ -338,7 +338,7 @@ def test_failed_endpoint_moves_to_the_back(monkeypatch) -> None:
 
 def test_endpoint_recovers_after_success(monkeypatch) -> None:
     """端点成功一次后就该恢复优先顺序，不能永久打入冷宫。"""
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     state = {"fail": True}
@@ -381,7 +381,7 @@ def test_empty_result_is_not_accepted_as_success(monkeypatch) -> None:
     （连"任意 way 限制 5 个"都是 0 要素）。如果把它当成功，用户导出图上会
     静悄悄地少掉整层河流道路，而日志里一切正常——这是最危险的失败模式。
     """
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     calls: list[str] = []
@@ -429,7 +429,7 @@ def test_html_error_page_is_rejected(monkeypatch) -> None:
     以 ``<?xml`` 开头，直接 ``json.loads`` 会抛异常，如果被吞掉就变成
     "0 个要素"静默降级。
     """
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     html = (
@@ -479,7 +479,7 @@ def test_empty_reply_plus_failure_is_not_trusted(monkeypatch) -> None:
 
     正确做法：返回 ``None``（表示"这次没取到"），而不是空 payload。
     """
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
 
@@ -514,7 +514,7 @@ def test_empty_reply_plus_failure_is_not_trusted(monkeypatch) -> None:
 
 def test_unanimous_empty_reply_is_trusted(monkeypatch) -> None:
     """所有端点都一致答复为空时，可以相信这块区域确实没有要素。"""
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
 
@@ -551,7 +551,7 @@ def test_total_budget_caps_the_wait(monkeypatch) -> None:
     实测：主端点 502 立刻失败，但两个超时端点会各耗满 20 秒，
     用户面对 63 秒的"正在获取周边要素"会以为程序卡死。
     """
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     calls: list[str] = []
@@ -581,7 +581,7 @@ def test_all_endpoints_failing_reports_network_failure(monkeypatch, tmp_path) ->
 
     两者都返回空 bundle，但提示完全不同：前者该建议重试，后者是正常情况。
     """
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
 
@@ -605,7 +605,7 @@ def test_network_failure_is_not_cached(monkeypatch, tmp_path) -> None:
     否则一次网络故障会被永久记成"这块地方没数据"，以后再也不查了——
     用户换到有网的机器上导出，周边要素仍然永远缺失。
     """
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     cache_file = tmp_path / "cache.json"
@@ -635,7 +635,7 @@ def test_covering_tiles_rejects_oversized_requests() -> None:
 
 def test_covering_tiles_covers_the_whole_bounds() -> None:
     """返回的瓦片必须完整盖住请求范围，边界不落空。"""
-    from fx.services.ovital.projection import tile_mercator_bounds
+    from fx.features.map.infrastructure.ovital.projection import tile_mercator_bounds
 
     bounds = (-1_600_000.0, 3_900_000.0, -1_400_000.0, 4_100_000.0)
     keys = covering_tile_keys(bounds, 6)
@@ -650,7 +650,7 @@ def test_covering_tiles_covers_the_whole_bounds() -> None:
 
 def test_tile_pixel_rect_maps_corners_to_export_pixels() -> None:
     """瓦片像素矩形要和世界坐标到像素的线性映射一致，否则影像和线路会错开。"""
-    from fx.services.ovital.projection import tile_mercator_bounds
+    from fx.features.map.infrastructure.ovital.projection import tile_mercator_bounds
 
     zoom, tx, ty = 10, 815, 415
     west, south, east, north = tile_mercator_bounds(tx, ty, zoom)
@@ -844,7 +844,7 @@ def test_missing_tiles_are_reported_when_offline(tmp_path, qapp, monkeypatch) ->
     这是实际踩到的坑：只缓存了 39 张瓦片，导出时缺 20 张，图上 78% 是底色，
     而 ``warnings`` 是空的——用户会以为那片空白是水面。
     """
-    import fx.services.map_export.renderer as renderer_module
+    import fx.features.map.infrastructure.map_export.renderer as renderer_module
 
     empty_cache = tmp_path / "empty-tiles"
     original_fetcher = renderer_module.TileFetcher
@@ -882,7 +882,7 @@ def test_basemap_tiles_are_drawn_inside_the_map_frame(qapp, monkeypatch) -> None
     内框不从整张图的左上角开始。若仍按整图宽高去算，绘制会直接报
     ``_View`` 没有 ``width``，或者把卫星图贴到留白上。
     """
-    import fx.services.map_export.renderer as renderer_module
+    import fx.features.map.infrastructure.map_export.renderer as renderer_module
 
     tile = QImage(256, 256, QImage.Format.Format_RGB32)
     tile.fill(QColor("#336699"))
@@ -941,7 +941,7 @@ def test_basemap_tiles_are_drawn_inside_the_map_frame(qapp, monkeypatch) -> None
 
 def test_legend_line_widths_default_to_one_pixel() -> None:
     """图例里每种线的默认宽度都是 1 像素，不再沿用参考图里更粗的线。"""
-    from fx.services.map_export.sheet_edit import DEFAULT_LINE_WIDTH, LEGEND_CELLS, default_line_styles
+    from fx.features.map.infrastructure.map_export.sheet_edit import DEFAULT_LINE_WIDTH, LEGEND_CELLS, default_line_styles
 
     styles = default_line_styles()
     assert styles
@@ -951,7 +951,7 @@ def test_legend_line_widths_default_to_one_pixel() -> None:
 
 def test_city_uses_a_star_and_town_uses_a_ring(qapp) -> None:
     """市、县用星，乡镇用圆。位置来自坐标，不靠图例格子去摆。"""
-    from fx.services.map_export.sheet_edit import place_mark_kind
+    from fx.features.map.infrastructure.map_export.sheet_edit import place_mark_kind
 
     assert place_mark_kind(ContextCategory.TOWN, "city") == "star"
     assert place_mark_kind(ContextCategory.TOWN, "county") == "star"
@@ -1105,7 +1105,7 @@ def test_split_context_lines_share_one_name(qapp) -> None:
     )
     assert hidden.facts is not None
     assert [line.label for line in hidden.facts.lines if line.key == "river" and line.label] == ["嘉陵江"]
-    from fx.services.map_export.renderer import _name_visibility
+    from fx.features.map.infrastructure.map_export.renderer import _name_visibility
 
     assert _name_visibility(ExportOptions(draw_feature_labels=False)).line_name_visible("river") is False
 
@@ -1218,7 +1218,7 @@ def test_preview_canvas_pans_even_over_line_labels(qapp) -> None:
 
 def test_hiding_a_line_kind_removes_it_from_the_export(qapp) -> None:
     """取消勾选河流后，成品里不再画河。事实数据仍保留，方便预览里随时勾回来。"""
-    from fx.services.map_export.sheet_edit import default_visible_line_keys
+    from fx.features.map.infrastructure.map_export.sheet_edit import default_visible_line_keys
 
     keys = tuple(key for key in default_visible_line_keys() if key != "river")
     style = (("river", "#ff00aa", 8.0),)
@@ -1404,7 +1404,7 @@ def test_preview_undo_restores_marker_and_does_not_record_each_pixel(qapp) -> No
 
 def test_legend_cells_support_add_remove_and_persist_in_edits(qapp) -> None:
     """图例可增删；改动能进 edits，撤销能恢复。"""
-    from fx.services.map_export.sheet_edit import LEGEND_CELLS, new_custom_legend_cell
+    from fx.features.map.infrastructure.map_export.sheet_edit import LEGEND_CELLS, new_custom_legend_cell
     from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
     result = render_map_image(
@@ -1474,7 +1474,7 @@ def test_sheet_legend_context_menu_opens_without_crash(qapp, monkeypatch) -> Non
     monkeypatch.setattr(canvas, "_popup_menu", fake_popup)
     from PySide6.QtCore import QPointF
 
-    from fx.services.map_export.renderer import _legend_geom
+    from fx.features.map.infrastructure.map_export.renderer import _legend_geom
 
     geom = _legend_geom(canvas._image.width(), canvas.legend_cells())
     local = QPointF(geom.pair + geom.pair / 2, geom.title_height + geom.row_height / 2)
@@ -1568,7 +1568,7 @@ def test_sheet_draws_tracked_title_note_and_construction_legend(qapp) -> None:
 
 def test_places_survive_when_the_line_query_fails(monkeypatch) -> None:
     """河流查询超时不能把已经取到的村庄一起丢掉，也不能把半成品写进缓存。"""
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     module.reset_endpoint_health()
     written: list[object] = []

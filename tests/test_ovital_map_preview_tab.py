@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Signal
 
-from fx.services.ovital import OVITAL_MIME_TYPES, OVITAL_SUFFIX_SET
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.map.infrastructure.ovital import OVITAL_MIME_TYPES, OVITAL_SUFFIX_SET
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.map_pin_names import set_pin_group_names_visible
 from fx.ui.tabs import OvitalMapPreviewTabProvider, build_default_special_tab_registry
 from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
@@ -326,7 +326,7 @@ def test_map_legend_hides_unchecked_project_line(qapp, vfs: VirtualFsService) ->
 
 def test_feature_icon_differs_by_geometry(qapp) -> None:  # noqa: ARG001
     """点、线、面的图标应不同，否则一眼分不出对象类型。"""
-    from fx.services.ovital import GeometryKind, MapFeature, MapPart
+    from fx.features.map.infrastructure.ovital import GeometryKind, MapFeature, MapPart
     from fx.ui.widgets.map_name_tree import _feature_icon
 
     point = MapFeature(id="p", name="塔", folder="", parts=(MapPart(GeometryKind.POINT, ((105.9, 31.8),)),))

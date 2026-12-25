@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.docx_embedded_images import (
+from fx.features.document_ops.infrastructure.docx_embedded_images import (
     DocxImageExtractError,
     enumerate_docx_images,
     extract_docx_images,

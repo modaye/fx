@@ -28,7 +28,7 @@ from fx.services.excel_metadata import (
     is_workbook_filename,
     list_sheet_names_from_path,
 )
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.dialogs.accept_reject_buttons import add_accept_reject_buttons
 from fx.ui.user_preferences import read_file_conflict_strategy
 

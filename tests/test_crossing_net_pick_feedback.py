@@ -11,8 +11,8 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from fx.domain.crossing_net import CrossingPointField, CrossingPointKind, XY
-from fx.ui.dialogs.crossing_net_pick_dialog import (
+from fx.features.crossing_net.domain.crossing_net import CrossingPointField, CrossingPointKind, XY
+from fx.features.crossing_net.presentation.pick_dialog import (
     CrossingNetPointPicker,
     _CanvasPointFilter,
 )
@@ -52,7 +52,7 @@ def _press(target, pos: QPoint, modifiers=Qt.KeyboardModifier.NoModifier) -> QMo
 
 def test_shift_click_reports_hint_instead_of_silence(qapp: QApplication, monkeypatch) -> None:
     """宿主拾取时按 Shift 点击被画布当作平移，必须提示，不能什么都不发生。"""
-    from fx.services.cad.service import release_cad_canvas
+    from fx.features.cad.infrastructure.service import release_cad_canvas
 
     canvas = _canvas(qapp)
     try:
@@ -75,7 +75,7 @@ def test_shift_click_reports_hint_instead_of_silence(qapp: QApplication, monkeyp
 
 def test_plain_click_still_picks(qapp: QApplication) -> None:
     """普通左键点击仍然正常回传坐标，不受提示逻辑影响。"""
-    from fx.services.cad.service import release_cad_canvas
+    from fx.features.cad.infrastructure.service import release_cad_canvas
 
     canvas = _canvas(qapp)
     try:
@@ -93,7 +93,7 @@ def test_plain_click_still_picks(qapp: QApplication) -> None:
 
 def test_filter_keeps_host_pick_on_plain_click(qapp: QApplication) -> None:
     """普通点击交给视口自己捕捉，事件过滤器不抢事件。"""
-    from fx.services.cad.service import release_cad_canvas
+    from fx.features.cad.infrastructure.service import release_cad_canvas
 
     canvas = _canvas(qapp)
     try:
@@ -112,7 +112,7 @@ def test_filter_keeps_host_pick_on_plain_click(qapp: QApplication) -> None:
 
 def test_esc_still_cancels(qapp: QApplication) -> None:
     """Esc 仍然取消拾取。"""
-    from fx.services.cad.service import release_cad_canvas
+    from fx.features.cad.infrastructure.service import release_cad_canvas
 
     canvas = _canvas(qapp)
     try:

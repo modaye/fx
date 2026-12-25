@@ -8,13 +8,13 @@ from pathlib import Path
 import pytest
 from openpyxl import Workbook
 
-from fx.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.crossing_net.points_store import _read_points_from_bytes, build_crossing_point_bytes
+from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.crossing_net.infrastructure.points_store import _read_points_from_bytes, build_crossing_point_bytes
 from fx.services.excel.reader import load_excel_sheet_for_display
-from fx.services.map_annotations.model import LineAnnotation
-from fx.services.map_context.model import ContextBundle, ContextCategory, ContextFeature
-from fx.services.map_context.overpass import refine_context_bundle
-from fx.services.ovital.model import GeometryKind, MapPart
+from fx.features.map.infrastructure.map_annotations.model import LineAnnotation
+from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
+from fx.features.map.infrastructure.map_context.overpass import refine_context_bundle
+from fx.features.map.infrastructure.ovital.model import GeometryKind, MapPart
 from fx.ui.map_sheet_session import MapSheetSession
 from fx.ui.widgets.map_name_tree import MapNameTree
 
@@ -222,7 +222,7 @@ def test_export_settings_keep_session_highway_color(qapp) -> None:
 
 def test_sheet_frame_keeps_ratio_at_the_same_aspect() -> None:
     """同一宽高比下，预览和保存必须用同一套图框比例。"""
-    from fx.services.map_export.renderer import sheet_frame
+    from fx.features.map.infrastructure.map_export.renderer import sheet_frame
 
     preview = sheet_frame(1600, 1200)
     saved = sheet_frame(1600, 1200)
@@ -261,7 +261,7 @@ def test_spreadsheet_preview_cache_reuses_same_bytes() -> None:
 
 def test_crossing_sheet_view_cache_reuses_parse() -> None:
     """点位表同一份字节第二次打开走缓存。"""
-    from fx.services.crossing_net.xlsx_cells import CrossingWorkbookView, clear_sheet_view_cache
+    from fx.features.crossing_net.infrastructure.xlsx_cells import CrossingWorkbookView, clear_sheet_view_cache
 
     clear_sheet_view_cache()
     raw = _formula_anchor_book()
@@ -273,7 +273,7 @@ def test_crossing_sheet_view_cache_reuses_parse() -> None:
 
 def test_cad_document_cache_returns_same_handle() -> None:
     """关掉未改动的图纸后，再打开同一份字节应拿回上次的文档。"""
-    from fx.services.cad.service import (
+    from fx.features.cad.infrastructure.service import (
         cad_bytes_digest,
         clear_cad_document_cache,
         remember_cad_document,
@@ -291,8 +291,8 @@ def test_cad_document_cache_returns_same_handle() -> None:
 
 def test_hidden_drawn_line_roundtrip_in_kml() -> None:
     """名称树关掉的手绘线写进 KML 后，再打开仍保持隐藏。"""
-    from fx.services.map_annotations.kml_store import merge_annotations_into_kml, read_annotations_from_kml
-    from fx.services.map_annotations.model import AnnotationDocument
+    from fx.features.map.infrastructure.map_annotations.kml_store import merge_annotations_into_kml, read_annotations_from_kml
+    from fx.features.map.infrastructure.map_annotations.model import AnnotationDocument
 
     line = LineAnnotation(
         id="L1",
@@ -312,7 +312,7 @@ def test_hidden_drawn_line_roundtrip_in_kml() -> None:
 
 def test_point_write_reuses_updated_sheet_view() -> None:
     """快写之后回读应直接用改过的点位表，不必把宽表 XML 再解析一遍。"""
-    from fx.services.crossing_net.xlsx_cells import CrossingWorkbookView, clear_sheet_view_cache
+    from fx.features.crossing_net.infrastructure.xlsx_cells import CrossingWorkbookView, clear_sheet_view_cache
 
     clear_sheet_view_cache()
     raw = _formula_anchor_book()

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from fx.domain.dtos import NodeDTO
 from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 @dataclass(frozen=True)

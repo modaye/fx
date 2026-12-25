@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from fx.services.cad import is_available, release_cad_canvas
-from fx.services.cad.service import create_cad_canvas, harden_canvas_chrome
+from fx.features.cad.infrastructure import is_available, release_cad_canvas
+from fx.features.cad.infrastructure.service import create_cad_canvas, harden_canvas_chrome
 
 
 @pytest.mark.skipif(not is_available(), reason="cadcore 不可用")

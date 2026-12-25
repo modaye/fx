@@ -12,35 +12,35 @@ import pytest
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QImage
 
-from fx.services.map_annotations import (
+from fx.features.map.infrastructure.map_annotations import (
     AnnotationDocument,
     LineAnnotation,
     PinAnnotation,
     merge_annotations_into_kml,
     read_annotations_from_kml,
 )
-from fx.services.map_annotations.curves import smooth_curve
-from fx.services.map_annotations.sidecar import (
+from fx.features.map.infrastructure.map_annotations.curves import smooth_curve
+from fx.features.map.infrastructure.map_annotations.sidecar import (
     is_annotation_sidecar,
     load_annotations_for_map,
     sidecar_file_name,
     visible_nodes,
     write_sidecar_annotations,
 )
-from fx.services.map_context.model import ContextBundle, ContextCategory, ContextFeature
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.map_export.renderer import _View
-from fx.services.map_export.sheet_edit import (
+from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.features.map.infrastructure.map_export.renderer import _View
+from fx.features.map.infrastructure.map_export.sheet_edit import (
     LEGEND_CELLS,
     canonical_marker_kind,
     construction_visible_line_keys,
     construction_visible_place_keys,
     marker_icon_name,
 )
-from fx.services.ovital import read_ovital_bytes
-from fx.services.ovital.model import GeometryKind, MapPart
-from fx.services.ovital.projection import MapCamera
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.map.infrastructure.ovital import read_ovital_bytes
+from fx.features.map.infrastructure.ovital.model import GeometryKind, MapPart
+from fx.features.map.infrastructure.ovital.projection import MapCamera
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.tree_node_cache import TreeNodeCache
 
 _KML = """<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document>
@@ -136,7 +136,7 @@ def test_rotated_box_uses_four_corners(qapp) -> None:
     canvas.set_document(document)
     canvas.fit_view()
     canvas.set_corridor_flat(True)
-    from fx.services.map_annotations.symbols import SymbolLibrary
+    from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
 
     controller = canvas.enable_annotations(SymbolLibrary())
     left, top, right, bottom = 120.0, 80.0, 360.0, 280.0
@@ -191,7 +191,7 @@ def test_north_arrow_label_stays_clear_of_the_needle(qapp) -> None:
     from PySide6.QtCore import QPointF
     from PySide6.QtGui import QColor, QImage, QPainter
 
-    from fx.ui.widgets.annotation_painter import draw_north_arrow, north_arrow_padding
+    from fx.features.map.drawing.annotation_painter import draw_north_arrow, north_arrow_padding
 
     size = 72.0
     pad = int(north_arrow_padding(size)) + 4
@@ -223,8 +223,8 @@ def test_legend_north_label_stays_clear_of_the_needle(qapp) -> None:
     from PySide6.QtCore import QRectF
     from PySide6.QtGui import QColor, QImage, QPainter
 
-    from fx.services.map_export.renderer import _paint_legend_symbol
-    from fx.ui.widgets.annotation_painter import legend_north_arrow_layout
+    from fx.features.map.infrastructure.map_export.renderer import _paint_legend_symbol
+    from fx.features.map.drawing.annotation_painter import legend_north_arrow_layout
 
     image = QImage(48, 48, QImage.Format.Format_ARGB32)
     image.fill(QColor("white"))
@@ -265,7 +265,7 @@ def test_north_arrow_follows_map_rotation(qapp) -> None:
     from PySide6.QtCore import QPointF
     from PySide6.QtGui import QColor, QImage, QPainter
 
-    from fx.ui.widgets.annotation_painter import draw_north_arrow
+    from fx.features.map.drawing.annotation_painter import draw_north_arrow
 
     size = 72.0
     image = QImage(120, 120, QImage.Format.Format_ARGB32)
@@ -407,7 +407,7 @@ def test_preview_restores_remembered_north(qapp) -> None:
 
 def test_save_commits_unfinished_line(qapp) -> None:
     """保存前要把还没双击结束的折线收进文档。"""
-    from fx.services.map_annotations.symbols import SymbolLibrary
+    from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
     from fx.ui.widgets.annotation_controller import InteractionMode
     from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
 

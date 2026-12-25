@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from fx.services.map_context.model import ContextBundle, ContextCategory, ContextFeature
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.map_export.name_visibility import (
+from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.features.map.infrastructure.map_export.name_visibility import (
     KEY_MASTER,
     KEY_TOWERS,
     NameVisibility,
@@ -15,7 +15,7 @@ from fx.services.map_export.name_visibility import (
     place_name_key,
     project_feature_key,
 )
-from fx.services.ovital.model import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+from fx.features.map.infrastructure.ovital.model import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
 
 
 def _point(feature_id: str, name: str, folder: str = "工程 / 塔位") -> MapFeature:
@@ -190,7 +190,7 @@ def test_hidden_project_feature_name_keeps_geometry_and_source_id(qapp) -> None:
 
 def test_replacing_legend_keeps_hidden_lines_and_shows_new_ones(qapp) -> None:
     """换图例表时，原来关掉的线条继续关着，新加的线条默认画出。"""
-    from fx.services.map_export.sheet_edit import LEGEND_CELLS, LegendCell
+    from fx.features.map.infrastructure.map_export.sheet_edit import LEGEND_CELLS, LegendCell
     from fx.ui.map_sheet_session import MapSheetSession
 
     session = MapSheetSession("legend-visibility", load_prefs=False)

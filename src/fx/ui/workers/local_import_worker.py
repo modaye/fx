@@ -10,9 +10,9 @@ from PySide6.QtCore import QThread, Signal
 from fx.domain.file_conflict import normalize_file_conflict_strategy
 from fx.services.excel_metadata import excel_import_file_extra, list_sheet_names_from_path
 from fx.services.local_import_filters import should_skip_local_import_filename
-from fx.services.vfs.local_import import is_link_like, iter_import_files
-from fx.services.virtual_fs import ImportCancelled
-from fx.services.workspace_catalog import open_workspace_vfs
+from fx.core.vfs.local_import import is_link_like, iter_import_files
+from fx.core.vfs.service import ImportCancelled
+from fx.core.workspace.catalog import open_workspace_vfs
 
 
 def _all_sheet_names(path: Path, picked: list[str] | None) -> list[str] | None:
@@ -83,10 +83,12 @@ class LocalImportWorker(QThread):
         jobs: list[tuple[Path, list[str] | None]],
         *,
         conflict_strategy: str = "auto_rename",
+        vfs_open: dict[str, object] | None = None,
         parent: QThread | None = None,
     ) -> None:
         super().__init__(parent)
         self._root = workspace_root.resolve()
+        self._vfs_open = dict(vfs_open or {})
         self._target_parent_id = target_parent_id
         self._jobs = jobs
         self._conflict = normalize_file_conflict_strategy(conflict_strategy)
@@ -120,7 +122,7 @@ class LocalImportWorker(QThread):
         def cancel_check() -> bool:
             return self.isInterruptionRequested()
 
-        with open_workspace_vfs(self._root) as vfs:
+        with open_workspace_vfs(self._root, **self._vfs_open) as vfs:
             done = 0
 
             def tick(fname: str) -> None:

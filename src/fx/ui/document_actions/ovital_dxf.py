@@ -4,13 +4,13 @@
 ## 为什么放在文档动作里
 
 和「转换为 PDF」同一层：都属于「选中一个源文件，产出另一种格式写回同目录」。
-解析与坐标换算全在 :mod:`fx.services.ovital.dxf_export`，这里只负责
+解析与坐标换算全在 :mod:`fx.features.map.infrastructure.ovital.dxf_export`，这里只负责
 取字节、选文件名、写回工作区、通报结果。
 
 ## 为什么不要求页签先打开
 
 用户可能直接在文件树上右键转换，不一定预览过。因此这里自己读节点字节、
-自己解析，不依赖已打开的 :class:`~fx.services.ovital.model.MapDocument`。
+自己解析，不依赖已打开的 :class:`~fx.features.map.infrastructure.ovital.model.MapDocument`。
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
 
 from fx.domain.windows_filename import sanitize_windows_filename
-from fx.services.ovital import OVITAL_SUFFIX_SET, read_ovital_bytes
-from fx.services.ovital.dxf_export import export_document_to_dxf
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.features.map.infrastructure.ovital import OVITAL_SUFFIX_SET, read_ovital_bytes
+from fx.features.map.infrastructure.ovital.dxf_export import export_document_to_dxf
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.dialogs.output_filename_dialog import OutputFilenameDialog
 from fx.ui.document_actions.common import (

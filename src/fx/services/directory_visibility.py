@@ -12,9 +12,9 @@ from fx.settings import FxAppSettings, get_app_settings
 
 if TYPE_CHECKING:
     from fx.domain.dtos import NodeDTO
-    from fx.services.virtual_fs import VirtualFsService
+    from fx.core.vfs.service import VirtualFsService
 
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 
 
 class DirectoryVisibilityPolicy:

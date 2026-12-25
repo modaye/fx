@@ -14,10 +14,10 @@ from types import SimpleNamespace
 import pytest
 from openpyxl import Workbook, load_workbook
 
-from fx.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.crossing_net.points_store import load_crossing_points, save_crossing_point_bytes
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.ui.widgets.crossing_net_panel import CrossingNetPanel
+from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.crossing_net.infrastructure.points_store import load_crossing_points, save_crossing_point_bytes
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.features.crossing_net.presentation.panel import CrossingNetPanel
 
 
 def _workbook_bytes(*, left_x: float | None = 855.786) -> bytes:
@@ -39,7 +39,7 @@ def _workbook_bytes(*, left_x: float | None = 855.786) -> bytes:
 
 def _panel(vfs: VirtualFsService, book_id: str) -> CrossingNetPanel:
     """只装配点位读写需要的那部分面板，不建控件。"""
-    from fx.domain.crossing_net import CrossingSceneMatch
+    from fx.features.crossing_net.domain.crossing_net import CrossingSceneMatch
 
     context = SimpleNamespace(
         data_workbook=vfs.get(book_id),

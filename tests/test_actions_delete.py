@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtWidgets import QMainWindow, QMenu, QMessageBox
 
 from fx.domain.dtos import NodeDTO
-from fx.services.virtual_fs import RECYCLE_BIN_FOLDER_NAME, ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import RECYCLE_BIN_FOLDER_NAME, ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext
 from fx.ui.actions import delete as delete_module
 from fx.ui.actions.delete import (

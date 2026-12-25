@@ -17,7 +17,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Signal
 
-from fx.services.map_annotations import (
+from fx.features.map.infrastructure.map_annotations import (
     AnchorCorner,
     AnnotationDocument,
     LineAnnotation,
@@ -26,7 +26,7 @@ from fx.services.map_annotations import (
     merge_annotations_into_kml,
     read_annotations_from_kml,
 )
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.map_sheet_session import session_for
 from fx.ui.tabs.ovital_map_export_tab import OvitalMapExportTab
 from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
@@ -284,7 +284,7 @@ def test_export_options_carry_annotations(kml_tab, monkeypatch) -> None:
 
     漏传这一项的结果是：屏幕上摆好的图标在导出图里全没了。
     """
-    from fx.services.map_export import ExportOptions
+    from fx.features.map.infrastructure.map_export import ExportOptions
 
     tab, _node, _vfs, _host = kml_tab
     tab._on_add_symbol_at_center("office")
@@ -294,7 +294,7 @@ def test_export_options_carry_annotations(kml_tab, monkeypatch) -> None:
         captured["options"] = options
         raise SystemExit("提前结束，不真的画图")
 
-    monkeypatch.setattr("fx.services.map_export.renderer.render_map_image", fake_export)
+    monkeypatch.setattr("fx.features.map.infrastructure.map_export.renderer.render_map_image", fake_export)
     # 直接把标注传给导出流程验证选项组装，不经过对话框与线程。
     options = ExportOptions(
         width=800,
@@ -311,7 +311,7 @@ def test_text_box_can_be_added_and_saved(kml_tab, monkeypatch) -> None:
     annotations = tab._annotations
 
     # 绕过对话框，直接塞一个说明框——对话框本身另有测试。
-    from fx.services.map_annotations import new_annotation_id
+    from fx.features.map.infrastructure.map_annotations import new_annotation_id
 
     annotations.document.texts.append(
         TextBoxAnnotation(
@@ -372,8 +372,8 @@ def test_export_sheet_marker_writes_back_lonlat(qapp, kml_tab, monkeypatch) -> N
     from PySide6.QtCore import QBuffer, QIODevice, QPointF
     from PySide6.QtGui import QImage
 
-    from fx.services.map_export import ExportOptions, render_map_image
-    from fx.services.ovital.reader import read_ovital_bytes
+    from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+    from fx.features.map.infrastructure.ovital.reader import read_ovital_bytes
 
     monkeypatch.setattr(OvitalMapExportTab, "_start_preview", lambda self, _settings: None)
     tab, node, vfs, host = kml_tab

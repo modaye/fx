@@ -79,7 +79,7 @@ def test_completed_task_survives_restart(repository: TaskRecordRepository) -> No
 
 def test_local_output_paths_survive_restart(repository: TaskRecordRepository) -> None:
     """本机结果路径要随任务记录一起留下，下次打开还能选中。"""
-    from fx.services.cert_scan_result import CertScanTaskResult
+    from fx.features.certificates.domain.scan_result import CertScanTaskResult
 
     center = GenerationTaskCenter(repository=repository)
     center.on_task_started("local", "证件有效期扫描", "证件", 1)

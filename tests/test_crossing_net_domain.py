@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from fx.domain.crossing_net import (
+from fx.features.crossing_net.domain.crossing_net import (
     HEADER_GUIDE_ROPE_TON,
     CrossingNetPrefs,
     CrossingPointKind,

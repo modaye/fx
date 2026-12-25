@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from fx.persistence.session import registry_engine
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
-from fx.services.workspace_session import WorkspaceSession, WorkspaceSessionError
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
+from fx.core.workspace.session import WorkspaceSession, WorkspaceSessionError
 
 
 @pytest.fixture

@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fx.services.docx_preview_http import DocxPreviewAssetServer
+from fx.features.document_ops.infrastructure.docx_preview_http import DocxPreviewAssetServer
 from fx.ui.qt_webview import initialize_qt_webview
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]

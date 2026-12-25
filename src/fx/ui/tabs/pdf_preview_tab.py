@@ -8,7 +8,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.services.external_edit import ExternalEditCommit
 from fx.ui.external_edit_client import ExternalEditClient
 from fx.ui.host_shell import HostShell

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 
-from fx.services.map_annotations.symbols import default_symbol_library
-from fx.services.map_export.name_visibility import line_name_key, place_name_key
+from fx.features.map.infrastructure.map_annotations.symbols import default_symbol_library
+from fx.features.map.infrastructure.map_export.name_visibility import line_name_key, place_name_key
 from fx.ui.map_sheet_session import MapSheetSession
 from fx.ui.widgets.legend_panel import LegendPanel
 from fx.ui.widgets.map_name_tree import MapNameTree

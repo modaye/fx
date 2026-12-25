@@ -31,9 +31,9 @@ from fx.services.image_codec import (
     ImageFormat,
     RenderedFrame,
 )
-from fx.services.vfs.naming import unique_name
-from fx.services.vfs.spec import VirtualFsError
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.naming import unique_name
+from fx.core.vfs.spec import VirtualFsError
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.tabs.preview_toolbar_styles import TOOLBAR_BUTTON_STYLE

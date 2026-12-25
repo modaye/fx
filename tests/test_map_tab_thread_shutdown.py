@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Signal
 
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.tabs.ovital_map_export_tab import OvitalMapExportTab
 from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
 
@@ -61,7 +61,7 @@ def test_closing_tab_stops_export_worker(qapp, vfs: VirtualFsService) -> None:
     ``QThread: Destroyed while thread is still running``，且线程里未释放的
     网络连接可能让进程在退出时卡住。
     """
-    from fx.services.map_export import ExportOptions
+    from fx.features.map.infrastructure.map_export import ExportOptions
     from fx.ui.workers.map_export_worker import MapExportWorker
 
     folder = vfs.create_folder(ROOT_NODE_ID, "地图")
@@ -116,7 +116,7 @@ def test_destroyed_signals_are_disconnected(qapp, vfs: VirtualFsService) -> None
     线程可能在等待结束后才真正返回，那时页签已经释放，
     回调打到已销毁的控件上会二次崩溃。
     """
-    from fx.services.map_export import ExportOptions
+    from fx.features.map.infrastructure.map_export import ExportOptions
     from fx.ui.workers.map_export_worker import MapExportWorker
 
     folder = vfs.create_folder(ROOT_NODE_ID, "地图")

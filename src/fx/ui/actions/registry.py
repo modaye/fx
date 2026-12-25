@@ -10,15 +10,15 @@ from fx.ui.actions.folder_menu import FolderBasicContextMenuProvider
 from fx.ui.actions.python_info import PythonFileActionProvider
 from fx.ui.actions.reference_directory import ReferenceDirectoryProvider
 from fx.ui.document_actions.folder_export import FolderExportProvider
-from fx.ui.document_actions.merge import MergeDocxProvider, MergePdfProvider
-from fx.ui.document_actions.multi_file_convert import MultiFileLocalActionsProvider
+from fx.features.document_ops.presentation.merge import MergeDocxProvider, MergePdfProvider
+from fx.features.document_ops.presentation.multi_file_convert import MultiFileLocalActionsProvider
 from fx.ui.document_actions.ovital_dxf import ExportOvitalDxfProvider
 from fx.ui.document_actions.ovital_map_image import ExportMapImageProvider
-from fx.ui.document_actions.pdf_export import (
+from fx.features.document_ops.presentation.pdf_export import (
     ExportDocxDoubleLayerPdfProvider,
     ExportDocxPdfProvider,
 )
-from fx.ui.document_actions.word_compare import CompareDocxProvider
+from fx.features.document_ops.presentation.word_compare_action import CompareDocxProvider
 
 __all__ = ["build_default_action_registry"]
 

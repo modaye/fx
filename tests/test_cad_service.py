@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.cad import (
+from fx.features.cad.infrastructure import (
     CAD_MIME_TYPES,
     CAD_SUFFIX_SET,
     CAD_SUFFIXES,
@@ -14,7 +14,7 @@ from fx.services.cad import (
     diagnose,
     is_available,
 )
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 # 真实图纸放在 cad-editor 的产物目录；缺失时跳过依赖真实字节的用例。
 _REAL_DWG = Path(r"F:\ai20260401\cad-editor\artifacts\n63_roundtrip.dwg")

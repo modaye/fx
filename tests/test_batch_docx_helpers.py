@@ -11,15 +11,15 @@ import pandas as pd
 import pytest
 
 from fx.domain.template_generation import DEFAULT_OUTPUT_NAME_RULE, OUTPUT_FILENAME_COLUMN
-from fx.services.batch_docx.context import collect_subdoc_paths, row_context
-from fx.services.batch_docx.output import (
+from fx.features.batch_generation.infrastructure.batch_docx.context import collect_subdoc_paths, row_context
+from fx.features.batch_generation.infrastructure.batch_docx.output import (
     build_output_name,
     planned_output_collides_existing_file,
 )
-from fx.services.batch_docx.paths import materialize_template_path_outcome, workspace_cache_dir
-from fx.services.batch_docx.service import BatchDocxGenerationService, user_facing_row_error
+from fx.features.batch_generation.infrastructure.batch_docx.paths import materialize_template_path_outcome, workspace_cache_dir
+from fx.features.batch_generation.infrastructure.batch_docx.service import BatchDocxGenerationService, user_facing_row_error
 from fx.services.template_engine.base import RendererRegistry, TemplateFormat
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 
 
 def fake_render_bytes(content: bytes) -> MagicMock:
@@ -50,7 +50,7 @@ def _stub_registry(renderer: MagicMock) -> MagicMock:
 
 
 def test_generation_skips_reload_when_workspace_bytes_match() -> None:
-    from fx.ui.workers.batch_docx_generation_worker import resolve_generation_dataframe
+    from fx.features.batch_generation.presentation.generation_worker import resolve_generation_dataframe
 
     snapshot = pd.DataFrame({"a": ["旧"]})
     raw = b"same-bytes"
@@ -73,7 +73,7 @@ def test_generation_skips_reload_when_workspace_bytes_match() -> None:
 
 
 def test_generation_reloads_when_workspace_bytes_change() -> None:
-    from fx.ui.workers.batch_docx_generation_worker import resolve_generation_dataframe
+    from fx.features.batch_generation.presentation.generation_worker import resolve_generation_dataframe
 
     snapshot = pd.DataFrame({"a": ["旧"]})
     out = resolve_generation_dataframe(
@@ -87,7 +87,7 @@ def test_generation_reloads_when_workspace_bytes_change() -> None:
 
 
 def test_generation_fails_when_fresh_sheet_drops_checked_row() -> None:
-    from fx.ui.workers.batch_docx_generation_worker import (
+    from fx.features.batch_generation.presentation.generation_worker import (
         GenerationSourceError,
         resolve_generation_dataframe,
     )
@@ -362,7 +362,7 @@ def test_materialize_template_outcome_read_failure_contains_node_id(
     """树中已定位节点但 read_file_bytes 失败时，失败信息须带 node_id 便于对照日志。"""
     from unittest.mock import patch
 
-    from fx.services.virtual_fs import VirtualFsError
+    from fx.core.vfs.service import VirtualFsError
 
     fold = vfs.create_folder(ROOT_NODE_ID, "p")
     tpl = vfs.create_file(fold.id, "t.docx", b"x")

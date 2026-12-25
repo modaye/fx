@@ -20,7 +20,7 @@ from fx.domain.reference_directory import (
 )
 from fx.services.excel.service import SpreadsheetService
 from fx.services.reference_live_table import cell_text, live_tables
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsError, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsError, VirtualFsService
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,13 +12,13 @@ from openpyxl import load_workbook
 from sqlmodel import Session
 
 from fx.persistence.session import catalog_engine, init_catalog_db
-from fx.services.cert_info_extract import (
+from fx.features.certificates.application.info_extract import (
     CertInfoExtractOptions,
     collect_info_targets_in_subtree,
     run_cert_info_extract,
 )
-from fx.services.virtual_fs import VirtualFsService
-from fx.storage.port import StoragePort
+from fx.core.vfs.service import VirtualFsService
+from fx.core.storage.blob_store import StoragePort
 from fx_certscan.cert_profile import default_profile_set
 from fx_certscan.rules import RuleSet, Strategy, ValidityRule, default_rules
 
@@ -254,7 +254,7 @@ def test_extract_column_width_follows_preference(
 
     def width_of(enabled: bool) -> float:
         monkeypatch.setattr(
-            "fx.services.cert_info_extract.cert_extract_fit_columns",
+            "fx.features.certificates.application.info_extract.cert_extract_fit_columns",
             lambda: enabled,
         )
         result = run_cert_info_extract(

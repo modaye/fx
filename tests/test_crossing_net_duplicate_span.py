@@ -11,9 +11,9 @@ from io import BytesIO
 
 from openpyxl import Workbook
 
-from fx.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.crossing_net.points_store import _read_points_from_bytes, build_crossing_point_bytes
-from fx.services.crossing_net.xlsx_cells import CrossingWorkbookView
+from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.crossing_net.infrastructure.points_store import _read_points_from_bytes, build_crossing_point_bytes
+from fx.features.crossing_net.infrastructure.xlsx_cells import CrossingWorkbookView
 
 
 def _book(rows: list[tuple[str, float | None, float | None]]) -> bytes:

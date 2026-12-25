@@ -26,22 +26,22 @@ from PySide6.QtWidgets import (
 )
 
 from fx.domain.scene_rules import FEATURE_OVITAL_MAP_TOOLS
-from fx.services.map_annotations import (
+from fx.features.map.infrastructure.map_annotations import (
     AnnotationDocument,
     merge_annotations_into_kml,
     read_annotations_from_kml,
 )
-from fx.services.map_annotations.sidecar import (
+from fx.features.map.infrastructure.map_annotations.sidecar import (
     load_annotations_for_map,
     read_sidecar_annotations,
     write_sidecar_annotations,
 )
-from fx.services.map_annotations.symbols import default_symbol_library
-from fx.services.ovital.model import MapDocument, SourceCrs
+from fx.features.map.infrastructure.map_annotations.symbols import default_symbol_library
+from fx.features.map.infrastructure.ovital.model import MapDocument, SourceCrs
 from fx.services.scene_rules import has_feature
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.services.workspace_events import Origin, origin
-from fx.ui.crossing_net_prefs import read_scene_rules
+from fx.features.crossing_net.presentation.prefs import read_scene_rules
 from fx.ui.host_shell import HostShell
 from fx.ui.map_legend_sync import sync_library_from_session
 from fx.ui.map_pin_names import set_pin_group_names_visible, set_pin_name_visible
@@ -757,7 +757,7 @@ class OvitalMapPreviewTab(QWidget):
         except ValueError as exc:
             QMessageBox.warning(self, "无法上传", str(exc))
             return
-        from fx.services.map_export.sheet_edit import LegendCell
+        from fx.features.map.infrastructure.map_export.sheet_edit import LegendCell
 
         cells = list(self._session.legend_cells)
         if all(cell.kind != symbol.key for cell in cells):
@@ -777,7 +777,7 @@ class OvitalMapPreviewTab(QWidget):
 
     def _seed_session_from_library(self) -> None:
         """打开地图时，把符号库里已有的自定义名称和图标写进会话，两页看到同一套。"""
-        from fx.services.map_export.sheet_edit import canonical_marker_kind
+        from fx.features.map.infrastructure.map_export.sheet_edit import canonical_marker_kind
 
         for cell in self._session.legend_cells:
             if cell.role != "marker":
@@ -805,7 +805,7 @@ class OvitalMapPreviewTab(QWidget):
         """双击图例线条，改颜色和线宽。地图页和出图页用同一只对话框。"""
         from PySide6.QtWidgets import QDialog
 
-        from fx.services.map_export.sheet_edit import LineStyle, default_line_styles
+        from fx.features.map.infrastructure.map_export.sheet_edit import LineStyle, default_line_styles
         from fx.ui.widgets.line_style_dialog import LineStyleDialog
 
         defaults = default_line_styles(self._session.legend_cells)
@@ -825,7 +825,7 @@ class OvitalMapPreviewTab(QWidget):
 
     def _legend_cell_for(self, kind: str):
         """按符号 key 取出图例格；自定义符号没有格子时临时拼一格给对话框用。"""
-        from fx.services.map_export.sheet_edit import LegendCell, default_legend_label
+        from fx.features.map.infrastructure.map_export.sheet_edit import LegendCell, default_legend_label
 
         for cell in self._session.legend_cells:
             if cell.kind == kind:
@@ -853,7 +853,7 @@ class OvitalMapPreviewTab(QWidget):
 
     def _on_legend_reset_symbol(self, kind: str) -> None:
         """恢复内置名称和图标，并清掉符号库里的覆盖。"""
-        from fx.services.map_export.sheet_edit import default_legend_label
+        from fx.features.map.infrastructure.map_export.sheet_edit import default_legend_label
 
         default = default_legend_label(kind, self._session.legend_cells) or self._symbol_library.fallback(kind).label
         self._session.set_label(kind, default)

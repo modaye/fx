@@ -12,7 +12,7 @@ import pytest
 from sqlmodel import Session
 
 from fx.persistence.repository import NodeRepository
-from fx.services.virtual_fs import (
+from fx.core.vfs.service import (
     FX_RECYCLE_BIN_MARKER_KEY,
     FX_TRASHED_FROM_PARENT_ID_KEY,
     ROOT_NODE_ID,

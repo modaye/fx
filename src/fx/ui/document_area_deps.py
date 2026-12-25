@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fx.services.workspace_session import WorkspaceSession
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.action_registry import ActionRegistry
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.file_icon_registry import FileIconRegistry

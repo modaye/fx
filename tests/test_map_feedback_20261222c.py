@@ -18,11 +18,11 @@ from fx.services.excel_metadata import (
     excel_import_file_extra,
     visible_sheet_names,
 )
-from fx.services.map_context.model import ContextBundle, ContextCategory, ContextFeature
-from fx.services.map_context.overpass import parse_overpass_payload, refine_context_bundle
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.map_export.renderer import _context_line_label
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
+from fx.features.map.infrastructure.map_context.overpass import parse_overpass_payload, refine_context_bundle
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.features.map.infrastructure.map_export.renderer import _context_line_label
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
 from fx.services.excel_metadata import is_workbook_filename
 
 

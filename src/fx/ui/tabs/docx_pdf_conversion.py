@@ -14,7 +14,7 @@ from typing import Protocol
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
-from fx.ui.workers.docx2pdf_worker import Docx2PdfWorker
+from fx.features.document_ops.presentation.docx2pdf_worker import Docx2PdfWorker
 
 __all__ = ["DocxPdfConversion", "DocxPdfSink"]
 

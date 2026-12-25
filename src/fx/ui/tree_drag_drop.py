@@ -13,7 +13,7 @@ from loguru import logger
 from PySide6.QtCore import QByteArray, QMimeData, QModelIndex, Qt, QTimer
 
 from fx.domain.dtos import NodeDTO
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.actions.delete import normalize_delete_targets
 from fx.ui.sidebar_tree_debug import sidebar_tree_debug_enabled
 
@@ -23,7 +23,7 @@ MIME_NODE_IDS = "application/x-fx-node-ids"
 
 def _visible_child_ids(vfs: VirtualFsService, parent_id: str) -> list[str]:
     """目录树上看得到的子节点。旁路标注文件不参与行号计算。"""
-    from fx.services.map_annotations.sidecar import visible_nodes
+    from fx.features.map.infrastructure.map_annotations.sidecar import visible_nodes
 
     return [node.id for node in visible_nodes(list(vfs.list_children_ordered(parent_id)))]
 

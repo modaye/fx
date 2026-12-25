@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QWidget
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui import tree_context_menu
 from fx.ui.tree_context_menu import TreeContextMenuController
 

@@ -8,19 +8,19 @@ import pytest
 from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import QApplication
 
-from fx.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.crossing_net.points_store import build_crossing_point_bytes
+from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.crossing_net.infrastructure.points_store import build_crossing_point_bytes
 from fx.services.excel.service import SpreadsheetService
-from fx.services.map_annotations.model import PinAnnotation
-from fx.services.map_annotations.symbols import SymbolLibrary
-from fx.services.map_context.overpass import fetch_context
-from fx.services.map_export import ExportOptions, ImageFormat, render_map_image
-from fx.services.map_export.renderer import (
+from fx.features.map.infrastructure.map_annotations.model import PinAnnotation
+from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
+from fx.features.map.infrastructure.map_context.overpass import fetch_context
+from fx.features.map.infrastructure.map_export import ExportOptions, ImageFormat, render_map_image
+from fx.features.map.infrastructure.map_export.renderer import (
     NOTE_SIDE_GAP,
     default_note_origin,
     fit_note_beside_legend,
 )
-from fx.services.ovital import read_ovital_bytes
+from fx.features.map.infrastructure.ovital import read_ovital_bytes
 from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings
 from fx.ui.map_legend_sync import sync_library_from_session
 from fx.ui.map_sheet_session import MapSheetSession
@@ -82,7 +82,7 @@ def test_boxed_preview_draws_checked_surrounding_lines(qapp) -> None:  # noqa: A
     """框选预览勾选画出后，周边线要出现在图幅对象里，不能只剩线路路径。"""
     if not _GUANGYUAN.is_file():
         pytest.skip("没有广元地图样本")
-    from fx.services.ovital.projection import WebMercatorProjector
+    from fx.features.map.infrastructure.ovital.projection import WebMercatorProjector
     from fx.ui.workers.map_export_worker import surrounding_query_bounds
 
     document = read_ovital_bytes(_GUANGYUAN.read_bytes(), filename="g.ovkml")
@@ -191,7 +191,7 @@ def test_tall_note_stays_inside_bottom_frame(qapp) -> None:  # noqa: ARG001
     heading = "工程简要说明"
     body = "\n".join(["啥的萨达撒萨达萨达撒撒大声地洒水大的撒大萨达"] * 12)
     origin = default_note_origin(width, height, heading, body, "Microsoft YaHei")
-    from fx.services.map_export.renderer import _note_layout
+    from fx.features.map.infrastructure.map_export.renderer import _note_layout
 
     *_rest, _note_width, note_height = _note_layout(
         heading,
@@ -246,7 +246,7 @@ def test_pyinstaller_collects_cad_preview_packages() -> None:
 
 def test_map_canvas_cache_tracks_symbol_size(qapp, tmp_path: Path) -> None:  # noqa: ARG001
     """符号尺寸变了，地图静止缓存要失效，缩小后的图标才能画出来。"""
-    from fx.services.ovital import read_ovital_bytes
+    from fx.features.map.infrastructure.ovital import read_ovital_bytes
 
     canvas = OvitalMapCanvas(basemap=False)
     canvas.resize(400, 300)

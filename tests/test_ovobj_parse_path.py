@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-from fx.services.ovital import ovobj as ovobj_mod
-from fx.services.ovital.errors import OvitalDecodeError, OvitalFormatError
+from fx.features.map.infrastructure.ovital import ovobj as ovobj_mod
+from fx.features.map.infrastructure.ovital.errors import OvitalDecodeError, OvitalFormatError
 
 
 def _plain_ovobj() -> bytes:
@@ -74,7 +74,7 @@ def test_late_zlib_stream_is_still_detected() -> None:
     """压缩流出现在文件靠后位置时也要认出来，不能只看开头几百字节。"""
     import zlib
 
-    from fx.services.ovital.ovobj_pyovobj import _looks_compressed
+    from fx.features.map.infrastructure.ovital.ovobj_pyovobj import _looks_compressed
 
     payload = zlib.compress(b"hello ovobj " * 200)
     # 前面垫 4KB 的头部字节，模拟载荷不在文件开头
@@ -85,7 +85,7 @@ def test_late_zlib_stream_is_still_detected() -> None:
 
 def test_plain_sample_with_78_bytes_is_not_misjudged() -> None:
     """未压缩样本里碰巧出现 0x78 也不能直接当成压缩流，要有第二个字节配得上。"""
-    from fx.services.ovital.ovobj_pyovobj import _looks_compressed
+    from fx.features.map.infrastructure.ovital.ovobj_pyovobj import _looks_compressed
 
     # 0x78 后面跟 0x00，不构成 zlib 头
     tricky = b"OviO" + b"\x78\x00" * 32

@@ -9,8 +9,8 @@ from __future__ import annotations
 from loguru import logger
 from PySide6.QtCore import QObject, QThread, Signal
 
-from fx.services.ovital import OvitalMapError, read_ovital_bytes
-from fx.services.virtual_fs import VirtualFsService
+from fx.features.map.infrastructure.ovital import OvitalMapError, read_ovital_bytes
+from fx.core.vfs.service import VirtualFsService
 
 __all__ = ["OvitalMapLoadWorker"]
 

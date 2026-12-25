@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.ui.main_window import MainWindow
 
 

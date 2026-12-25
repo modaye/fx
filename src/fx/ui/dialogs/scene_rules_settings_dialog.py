@@ -15,14 +15,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.domain.crossing_net import normalize_prefs
+from fx.features.crossing_net.domain.crossing_net import normalize_prefs
 from fx.domain.scene_rules import (
     RULE_CROSSING_NET,
     RULE_GENERAL_PLAN,
     SceneRule,
     merge_rule_folder_name,
 )
-from fx.ui.crossing_net_prefs import (
+from fx.features.crossing_net.presentation.prefs import (
     read_crossing_net_prefs,
     read_scene_rules,
     write_crossing_net_prefs,

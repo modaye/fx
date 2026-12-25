@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QAbstractItemView, QWidget
 from fx.domain.dtos import NodeDTO
 from fx.services.directory_visibility import get_directory_visibility_policy
 from fx.services.excel_metadata import is_workbook_filename
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.services.workspace_events import (
     NodeContentChanged,
     NodeMetaChanged,
@@ -25,7 +25,7 @@ from fx.services.workspace_events import (
     Origin,
     Topic,
 )
-from fx.services.workspace_session import WorkspaceSession
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.action_registry import ActionRegistry
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.document_area import DocumentAreaController

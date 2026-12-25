@@ -10,9 +10,9 @@ import pytest
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
-from fx.services.virtual_fs import VirtualFsService
-from fx.services.vfs.recycle_bin import RecycleBinHost, RecycleBinService
-from fx.services.vfs.spec import (
+from fx.core.vfs.service import VirtualFsService
+from fx.core.vfs.recycle_bin import RecycleBinHost, RecycleBinService
+from fx.core.vfs.spec import (
     FX_RECYCLE_BIN_MARKER_KEY,
     FX_TRASHED_FROM_PARENT_ID_KEY,
     RECYCLE_BIN_FOLDER_NAME,

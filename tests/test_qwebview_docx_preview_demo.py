@@ -8,7 +8,7 @@ from urllib.request import urlopen
 
 import pytest
 
-from fx.services.docx_preview_http import DocxPreviewAssetServer, docx_preview_asset_dir
+from fx.features.document_ops.infrastructure.docx_preview_http import DocxPreviewAssetServer, docx_preview_asset_dir
 from scripts.demo_qwebview_docx_preview import default_docx_path, resolve_docx_path
 
 

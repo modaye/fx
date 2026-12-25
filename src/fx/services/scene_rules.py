@@ -12,7 +12,7 @@ from fx.domain.scene_rules import (
     match_nearest_scene,
 )
 from fx.domain.dtos import NodeDTO
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.word_compare import (
+from fx.features.document_ops.infrastructure.word_compare import (
     WordChangeItem,
     WordCompareResult,
     format_change_list,
@@ -50,7 +50,7 @@ def test_format_change_list_with_items() -> None:
 
 
 def test_compare_docx_paths_requires_extension(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from fx.services import word_compare
+    from fx.features.document_ops.infrastructure import word_compare
 
     def _boom() -> None:
         raise word_compare.WordCompareUnavailableError("missing")

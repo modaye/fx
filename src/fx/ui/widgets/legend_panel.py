@@ -22,9 +22,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.map_annotations.model import SymbolDefinition
-from fx.services.map_annotations.symbols import SymbolLibrary
-from fx.services.map_export.sheet_edit import (
+from fx.features.map.infrastructure.map_annotations.model import SymbolDefinition
+from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
+from fx.features.map.infrastructure.map_export.sheet_edit import (
     LEGEND_CELLS,
     LegendCell,
     canonical_marker_kind,

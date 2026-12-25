@@ -6,8 +6,8 @@
 
 from __future__ import annotations
 
-from fx.services.map_annotations.symbols import default_symbol_library
-from fx.services.map_export.sheet_edit import MARKER_SIZE, canonical_marker_kind
+from fx.features.map.infrastructure.map_annotations.symbols import default_symbol_library
+from fx.features.map.infrastructure.map_export.sheet_edit import MARKER_SIZE, canonical_marker_kind
 from fx.ui.map_legend_sync import sync_library_from_session
 from fx.ui.map_sheet_session import MapSheetSession
 
@@ -65,11 +65,11 @@ def test_export_pin_uses_library_size(qapp) -> None:  # noqa: ARG001
     """导出时图钉按符号库里的尺寸画：改过尺寸的图标明显更大。"""
     from PySide6.QtGui import QImage, QPainter
 
-    from fx.services.map_annotations.model import AnnotationDocument, PinAnnotation
-    from fx.services.map_annotations.symbols import default_symbol_library
-    from fx.services.map_export import ExportOptions, render_map_image
-    from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
-    from fx.ui.widgets.annotation_painter import paint_pins
+    from fx.features.map.infrastructure.map_annotations.model import AnnotationDocument, PinAnnotation
+    from fx.features.map.infrastructure.map_annotations.symbols import default_symbol_library
+    from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+    from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+    from fx.features.map.drawing.annotation_painter import paint_pins
 
     def _ink(size_px: int) -> int:
         library = default_symbol_library()

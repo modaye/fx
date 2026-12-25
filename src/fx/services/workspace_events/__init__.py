@@ -5,9 +5,9 @@
 
 from __future__ import annotations
 
-from fx.services.workspace_events.bus import SubscriptionHandle, WorkspaceEvents
-from fx.services.workspace_events.snapshots import WorkspaceSnapshots
-from fx.services.workspace_events.types import (
+from fx.presentation.adapters.qt_workspace_events import SubscriptionHandle, WorkspaceEvents
+from fx.core.workspace.snapshots import WorkspaceSnapshots
+from fx.core.events.workspace_types import (
     NodeContentChanged,
     NodeMetaChanged,
     NodeStructureChanged,
@@ -16,7 +16,7 @@ from fx.services.workspace_events.types import (
     current_origin,
     origin,
 )
-from fx.services.workspace_events.versions import ContentVersions
+from fx.core.workspace.versions import ContentVersions
 
 __all__ = [
     "ContentVersions",

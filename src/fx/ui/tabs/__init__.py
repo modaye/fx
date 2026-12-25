@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from loguru import logger
 
-from fx.services.cad import CAD_MIME_TYPES, CAD_SUFFIX_SET
-from fx.services.cad import is_available as cad_available
+from fx.features.cad.infrastructure import CAD_MIME_TYPES, CAD_SUFFIX_SET
+from fx.features.cad.infrastructure import is_available as cad_available
 from fx.services.image_codec import DEFAULT_IMAGE_CATALOG
-from fx.services.ovital import OVITAL_MIME_TYPES, OVITAL_SUFFIX_SET
+from fx.features.map.infrastructure.ovital import OVITAL_MIME_TYPES, OVITAL_SUFFIX_SET
 from fx.ui.tabs.docx_preview_tab import DocxPreviewTab
-from fx.ui.tabs.dwg_preview_tab import DwgPreviewTab
+from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 from fx.ui.tabs.image_preview_tab import ImagePreviewTab
 from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab

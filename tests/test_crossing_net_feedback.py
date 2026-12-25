@@ -19,14 +19,14 @@ from PySide6.QtCore import QObject, QPoint, Qt, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
 
-from fx.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
-from fx.services.cad import is_available
-from fx.services.crossing_net.points_store import load_crossing_points, save_crossing_point
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
+from fx.features.cad.infrastructure import is_available
+from fx.features.crossing_net.infrastructure.points_store import load_crossing_points, save_crossing_point
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.signals import AppSignals
-from fx.ui.tabs.dwg_preview_tab import DwgPreviewTab
+from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
 from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
-from fx.ui.widgets.crossing_net_panel import CrossingNetPanel
+from fx.features.crossing_net.presentation.panel import CrossingNetPanel
 
 
 class _ExternalEdits(QObject):
@@ -322,7 +322,7 @@ def test_feedback_host_pick_snaps_to_endpoint(qapp) -> None:
 
     picked: list[tuple[float, float, str]] = []
     viewport.point_picked.connect(lambda x, y, kind: picked.append((x, y, kind)))
-    from fx.ui.dialogs.crossing_net_pick_dialog import CrossingNetPointPicker
+    from fx.features.crossing_net.presentation.pick_dialog import CrossingNetPointPicker
 
     picker = CrossingNetPointPicker(canvas)
     picker.start()
@@ -351,7 +351,7 @@ def test_feedback_host_pick_snaps_to_endpoint(qapp) -> None:
         viewport.height(),
     )
     assert abs(raw_x - 855.786) > 1e-4 or abs(raw_y - 256.349) > 1e-4
-    from fx.services.cad.service import release_cad_canvas
+    from fx.features.cad.infrastructure.service import release_cad_canvas
 
     release_cad_canvas(canvas)
 

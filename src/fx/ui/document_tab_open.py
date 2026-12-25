@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QTabWidget
 
 from fx.domain.reference_directory import spec_from_extra
 from fx.services.directory_visibility import get_directory_visibility_policy
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.reference_table_watch import watch_spreadsheet_tab
 from fx.ui.document_area_deps import DocumentAreaDeps
 from fx.ui.document_area_keys import (

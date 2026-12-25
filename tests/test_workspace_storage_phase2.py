@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from fx.domain.storage_spec import blob_rel_key_for, digest_from_blob_key, new_blob_rel_key
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.services.workspace_catalog import WorkspaceCatalog
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.workspace.catalog import WorkspaceCatalog
 from fx.services.workspace_events import (
     ContentVersions,
     NodeContentChanged,
@@ -17,7 +17,7 @@ from fx.services.workspace_events import (
     WorkspaceEvents,
     WorkspaceSnapshots,
 )
-from fx.storage.port import StoragePort
+from fx.core.storage.blob_store import StoragePort
 
 
 def _pump(qapp, ms: int = 300) -> None:

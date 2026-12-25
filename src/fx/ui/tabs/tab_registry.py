@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from PySide6.QtWidgets import QWidget
 
 from fx.domain.dtos import NodeDTO
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.host_shell import HostShell
 
 

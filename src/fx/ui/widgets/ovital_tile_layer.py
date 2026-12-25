@@ -36,12 +36,12 @@ from PySide6.QtGui import QPainter, QPixmap, QPolygonF, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from fx.paths import get_app_data_dir
-from fx.services.ovital.projection import (
+from fx.features.map.infrastructure.ovital.projection import (
     TILE_PIXELS,
     gcj02_mercator_to_wgs84_mercator,
     tile_mercator_bounds,
 )
-from fx.ui.widgets.tile_sources import (
+from fx.features.map.drawing.tile_sources import (
     ESRI_WORLD_IMAGERY,
     TileGrid,
     TileSource,
@@ -62,37 +62,7 @@ _TILE_CORNERS = (
 )
 
 
-def tile_world_quad(
-    tx: int,
-    ty: int,
-    zoom: int,
-    grid: TileGrid = TileGrid.WGS84,
-) -> tuple[tuple[float, float], ...]:
-    """
-    瓦片四角在世界坐标（WGS84 墨卡托米）中的位置。
-
-    顺序是左上、右上、右下、左下，与 :data:`_TILE_CORNERS` 一一对应。
-    对 ``WGS84`` 网格直接返回 ``mercantile`` 的矩形角点；对 ``GCJ02`` 网格
-    把角点逐个纠偏，因此结果一般**不再是矩形**。
-
-    参数:
-        tx: 瓦片列号。
-        ty: 瓦片行号。
-        zoom: 级别。
-        grid: 瓦片编号所在网格。
-
-    返回:
-        四个 ``(x, y)`` 世界坐标。
-    """
-    west, south, east, north = tile_mercator_bounds(tx, ty, zoom)
-    corners = ((west, north), (east, north), (east, south), (west, south))
-    if not grid.needs_correction:
-        return corners
-    xs = [corner[0] for corner in corners]
-    ys = [corner[1] for corner in corners]
-    fixed_x, fixed_y = gcj02_mercator_to_wgs84_mercator(xs, ys)
-    return tuple((float(x), float(y)) for x, y in zip(fixed_x, fixed_y, strict=True))
-
+from fx.features.map.drawing.tile_geometry import tile_world_quad
 
 def tile_draw_transform(
     view: QTransform,

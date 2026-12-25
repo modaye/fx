@@ -22,13 +22,13 @@ from PySide6.QtWidgets import (
 from fx.constants import DEFAULT_WORKSPACE_DISPLAY_NAME
 from fx.domain.dtos import WorkspaceSummaryDTO
 from fx.domain.windows_filename import sanitize_windows_filename
-from fx.services.workspace_registry import (
+from fx.core.workspace.registry import (
     WORKSPACE_ARCHIVE_EXTENSION,
     WORKSPACE_ARCHIVE_FILE_FILTER,
     AppPaths,
     WorkspaceRegistryService,
 )
-from fx.services.workspace_session import WorkspaceSession
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.dialogs.workspace_switch_dialog import WorkspaceSwitchDialog
 from fx.ui.workers.workspace_archive_worker import (
     WorkspaceExportBackupWorker,
@@ -51,6 +51,7 @@ class WorkspaceActions:
         open_workspace: Callable[[str], None],
         notify: Callable[[str, int], None],
         on_settings_restored: Callable[[], None] | None = None,
+        task_board=None,  # noqa: ANN001
     ) -> None:
         self._parent = parent
         self._app_paths = app_paths
@@ -59,7 +60,13 @@ class WorkspaceActions:
         self._open_workspace = open_workspace
         self._notify = notify
         self._on_settings_restored = on_settings_restored
+        self._task_board = task_board
+        self._archive_task_id: str | None = None
         self._archive_worker: WorkspaceExportBackupWorker | WorkspaceImportBackupWorker | None = None
+
+    def bind_task_board(self, task_board) -> None:  # noqa: ANN001
+        """主窗口创建任务板之后再接入，避免构造顺序互相卡住。"""
+        self._task_board = task_board
 
     def new_workspace(self) -> None:
         name, ok = QInputDialog.getText(self._parent, "新建工作空间", "显示名称:")
@@ -261,6 +268,16 @@ class WorkspaceActions:
         worker.finished.connect(lambda w=worker: self._finalize_archive_worker(w))
         worker.finished.connect(progress.close)
         progress.show()
+        if self._task_board is not None:
+            task_id = f"workspace-archive-{id(worker)}"
+            self._archive_task_id = task_id
+            self._task_board.track(
+                task_id,
+                name="工作空间备份",
+                cancellable=False,
+                workspace_bound=True,
+                running=self.is_archive_busy,
+            )
         worker.start()
 
     def _finalize_archive_worker(
@@ -269,4 +286,7 @@ class WorkspaceActions:
     ) -> None:
         if self._archive_worker is worker:
             self._archive_worker = None
+        if self._task_board is not None and self._archive_task_id is not None:
+            self._task_board.untrack(self._archive_task_id)
+            self._archive_task_id = None
         worker.deleteLater()

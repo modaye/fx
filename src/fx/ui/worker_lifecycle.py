@@ -15,8 +15,9 @@ def stop_qthread(
     allow_terminate: bool = True,
 ) -> bool:
     """
-    停止后台线程：先 ``requestInterruption()`` 短暂等待，仍未结束则 ``terminate()``。
+    停止后台线程：先 ``requestInterruption()`` 短暂等待。
 
+    新路径默认只协作取消。``allow_terminate=True`` 只留给无法协作的遗留入口；
     ``allow_terminate=False`` 时只协作等待，避免强杀正在写库或走 COM 的线程。
 
     Returns:
