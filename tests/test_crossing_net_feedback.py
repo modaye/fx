@@ -132,17 +132,8 @@ def _column_values(tab: SpreadsheetTab, header_part: str) -> list[str]:
 
 
 @pytest.fixture(autouse=True)
-def _stable_crossing_prefs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """测试固定默认场景名，避免本机偏好把目录规则改掉。"""
-    prefs = CrossingNetPrefs()
-    monkeypatch.setattr(
-        "fx.ui.tabs.dwg_preview_tab.read_crossing_net_prefs",
-        lambda: prefs,
-    )
-    monkeypatch.setattr(
-        "fx.ui.crossing_net_prefs.read_crossing_net_prefs",
-        lambda: prefs,
-    )
+def _stable_crossing_prefs() -> None:
+    """场景名由 conftest 的 ``stable_crossing_prefs`` 统一固定，这里保留兼容名字。"""
 
 
 def test_feedback_save_updates_open_spreadsheet(

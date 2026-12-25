@@ -62,6 +62,21 @@ def root_id() -> str:
 
 
 @pytest.fixture(autouse=True)
+def stable_crossing_prefs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    跨越封网的场景名固定为默认值。
+
+    本机偏好里改过「封网施工」目录名时，测试建的目录就命中不了场景，
+    面板挂不上，用例会以完全无关的方式失败。
+    """
+    from fx.domain.crossing_net import CrossingNetPrefs
+
+    prefs = CrossingNetPrefs()
+    monkeypatch.setattr("fx.ui.tabs.dwg_preview_tab.read_crossing_net_prefs", lambda: prefs)
+    monkeypatch.setattr("fx.ui.crossing_net_prefs.read_crossing_net_prefs", lambda: prefs)
+
+
+@pytest.fixture(autouse=True)
 def isolate_map_runtime_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     """
     地图预览会把图例覆盖写进应用数据，也会读本机记住的出图偏好。
