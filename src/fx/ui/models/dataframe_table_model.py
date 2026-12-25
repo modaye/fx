@@ -10,7 +10,7 @@ import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt
 from PySide6.QtGui import QColor
 
-from fx.services.validity_row_highlight import (
+from fx.features.certificates.application.api import (
     ValidityHighlightSettings,
     ValidityRowTier,
     compute_row_validity_tiers,
@@ -26,7 +26,6 @@ from fx.ui.user_preferences import (
 )
 
 
-_ZEBRA_BACKGROUND = QColor("#FAFAFA")
 _STALE_FORMULA_BACKGROUND = QColor("#FFF4CC")
 
 
@@ -264,8 +263,6 @@ class DataFrameTableModel(QAbstractTableModel):
                 return exp
             if (row, col) in self._stale_formula_cells:
                 return _STALE_FORMULA_BACKGROUND
-            if row % 2 == 1:
-                return _ZEBRA_BACKGROUND
             return None
 
         return None

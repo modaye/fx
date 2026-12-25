@@ -6,8 +6,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 
 from fx.domain.vfs_node_extra import DOCX_INTEGRITY_CORRUPT, FX_DOCX_INTEGRITY_KEY
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.settings import FxAppSettings
 from fx.ui.file_icon_registry import build_default_file_icon_registry
 from fx.ui.tabs.folder_browse_model import FolderTableModel
@@ -15,7 +15,7 @@ from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 
 
 class _StubBrowseHost(QWidget):
-    """只实现 FolderBrowseTab 用到的宿主能力（见 ``fx.ui.host_shell``）。"""
+    """只实现 FolderBrowseTab 用到的宿主能力（见 ``fx.presentation.ports.host``）。"""
 
     def __init__(self) -> None:
         super().__init__()

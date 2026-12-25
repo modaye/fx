@@ -1,0 +1,11 @@
+本地前端预览依赖（离线演示用，运行时不访问外网）
+
+- jszip 3.10.1
+  文件: jszip.min.js
+  许可: MIT 或 GPL-3.0，见 jszip.LICENSE.txt
+  来源: https://unpkg.com/jszip@3.10.1/dist/jszip.min.js
+
+- docx-preview 0.4.1
+  文件: docx-preview.min.js
+  许可: Apache-2.0，见 docx-preview.LICENSE.txt
+  来源: https://unpkg.com/docx-preview@0.4.1/dist/docx-preview.min.js

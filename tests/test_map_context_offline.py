@@ -18,15 +18,15 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.map_context import (
+from fx.features.map.infrastructure.map_context import (
     LOCAL_ATTRIBUTION,
     SUPPORTED_SUFFIXES,
     build_index,
     load_offline_context,
     read_local_file,
 )
-from fx.services.map_context.model import ContextCategory
-from fx.services.ovital import GeometryKind
+from fx.features.map.infrastructure.map_context.model import ContextCategory
+from fx.features.map.infrastructure.ovital import GeometryKind
 
 _GUANGYUAN = (105.830, 32.425, 105.875, 32.445)
 
@@ -324,7 +324,7 @@ def test_fetch_context_prefers_offline_over_network(tmp_path: Path, monkeypatch)
     工地没网，本地数据是可靠来源；在线端点又经常限流。顺序反了会让
     每次导出都先等一遍网络超时。
     """
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     path = _write_geojson(tmp_path, [_line([[105.8400, 32.4300], [105.8500, 32.4400]], waterway="river")])
     called: list[int] = []
@@ -342,7 +342,7 @@ def test_fetch_context_prefers_offline_over_network(tmp_path: Path, monkeypatch)
 
 def test_fetch_context_offline_without_data_reports_clearly(tmp_path: Path, monkeypatch) -> None:
     """完全离线且没本地数据时，说明要告诉用户该配什么。"""
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     monkeypatch.setattr(module, "_cache_path", lambda _bounds: tmp_path / "none.json")
     bundle = module.fetch_context(_GUANGYUAN, allow_network=False)
@@ -352,7 +352,7 @@ def test_fetch_context_offline_without_data_reports_clearly(tmp_path: Path, monk
 
 def test_cache_takes_precedence_over_offline(tmp_path: Path, monkeypatch) -> None:
     """有缓存时直接命中，连本地文件都不读——缓存是最快的。"""
-    from fx.services.map_context import overpass as module
+    from fx.features.map.infrastructure.map_context import overpass as module
 
     cache_file = tmp_path / "cache.json"
     cache_file.write_text(

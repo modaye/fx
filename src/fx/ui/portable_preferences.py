@@ -1,7 +1,7 @@
 """把 QSettings 里的「设置」偏好收进 / 还原自工作空间备份。
 
 只处理 ``preferences/`` 前缀。窗口几何（``main_window/``）留在本机。
-JSON 配置文件的名单见 :data:`fx.services.portable_app_settings.PORTABLE_APP_DATA_FILES`。
+JSON 配置文件的名单见 :data:`fx.core.settings.portable_app_settings.PORTABLE_APP_DATA_FILES`。
 """
 
 from __future__ import annotations
@@ -9,10 +9,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSettings
-
 from fx.paths import get_app_data_dir
-from fx.services.portable_app_settings import (
+from fx.presentation.adapters.qt_settings import user_settings
+from fx.core.settings.portable_app_settings import (
     PORTABLE_APP_DATA_FILES,
     PREFERENCES_PREFIX,
     PortableAppSettings,
@@ -29,7 +28,7 @@ __all__ = [
 def capture_portable_app_settings(app_data_dir: Path | None = None) -> PortableAppSettings:
     """读取当前本机配置，供打进工作空间备份。"""
     root = app_data_dir if app_data_dir is not None else get_app_data_dir()
-    settings = QSettings()
+    settings = user_settings()
     settings.sync()
     preferences: dict[str, dict[str, object]] = {}
     for raw_key in settings.allKeys():
@@ -96,7 +95,7 @@ def _decode_setting(payload: dict[str, object]) -> Any:
 
 def _replace_preferences(encoded: dict[str, dict[str, object]]) -> None:
     """整组替换 ``preferences/``，使备份里没保存过的项回到程序默认。"""
-    settings = QSettings()
+    settings = user_settings()
     for raw_key in list(settings.allKeys()):
         key = str(raw_key).replace("\\", "/")
         if key.startswith(PREFERENCES_PREFIX):

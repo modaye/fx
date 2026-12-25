@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Word 预览</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #e8e8e8;
+      color: #222;
+      font: 13px/1.45 "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    /* 状态行只在出错时显示；正常加载与完成由宿主页签处理，不占预览空间。 */
+    #status { display: none; }
+    #status.error {
+      display: block;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      padding: 8px 12px;
+      background: #f7f7f7;
+      border-bottom: 1px solid #d0d0d0;
+      color: #b00020;
+    }
+    #container { padding: 12px 0 24px; }
+  </style>
+</head>
+<body>
+  <div id="status">正在加载文档…</div>
+  <div id="container"></div>
+  <script src="/vendor/jszip.min.js"></script>
+  <script src="/vendor/docx-preview.min.js"></script>
+  <script>
+    window.__previewState = {
+      ready: false,
+      ok: false,
+      error: "",
+      textLength: 0,
+      pageCount: 0,
+      text: ""
+    };
+
+    function setStatus(message, isError) {
+      const status = document.getElementById("status");
+      status.textContent = message;
+      status.className = isError ? "error" : "";
+    }
+
+    async function startPreview() {
+      try {
+        if (typeof JSZip === "undefined") {
+          throw new Error("JSZip 未能加载");
+        }
+        if (typeof docx === "undefined" || typeof docx.renderAsync !== "function") {
+          throw new Error("docx-preview 未能加载");
+        }
+        const response = await fetch("/document.docx");
+        if (!response.ok) {
+          throw new Error("读取文档失败: HTTP " + response.status);
+        }
+        const buffer = await response.arrayBuffer();
+        const container = document.getElementById("container");
+        // 渲染期间把已画出的页数写进状态，宿主据此在状态栏显示进度。
+        const progressTimer = setInterval(() => {
+          if (!window.__previewState.ready) {
+            window.__previewState.pageCount = container.querySelectorAll("section.docx").length;
+          }
+        }, 300);
+        try {
+          await renderDocument(buffer, container);
+        } finally {
+          clearInterval(progressTimer);
+        }
+        finishPreview(container);
+      } catch (err) {
+        failPreview(err);
+      }
+    }
+
+    function renderDocument(buffer, container) {
+      return docx.renderAsync(buffer, container, null, {
+          className: "docx",
+          inWrapper: true,
+          breakPages: true,
+          renderHeaders: true,
+          renderFooters: true,
+          renderFootnotes: true,
+          useBase64URL: true
+        });
+    }
+
+    function finishPreview(container) {
+      const text = (container.innerText || "").trim();
+      const pageCount = container.querySelectorAll("section.docx").length;
+      window.__previewState = {
+        ready: true,
+        ok: true,
+        error: "",
+        textLength: text.length,
+        pageCount: pageCount,
+        text: text.slice(0, 2000)
+      };
+      setStatus("预览完成：约 " + pageCount + " 页，" + text.length + " 个字符", false);
+    }
+
+    function failPreview(err) {
+      const message = String(err && err.message ? err.message : err);
+      window.__previewState = {
+        ready: true,
+        ok: false,
+        error: message,
+        textLength: 0,
+        pageCount: 0,
+        text: ""
+      };
+      setStatus("预览失败: " + message, true);
+    }
+
+    startPreview();
+  </script>
+</body>
+</html>

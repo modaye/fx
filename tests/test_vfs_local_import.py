@@ -10,9 +10,9 @@ import pytest
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
-from fx.services.virtual_fs import VirtualFsService
-from fx.services.vfs.local_import import ImportHost, LocalImporter
-from fx.services.vfs.spec import ImportCancelled, VirtualFsError
+from fx.core.vfs.service import VirtualFsService
+from fx.core.vfs.local_import import ImportHost, LocalImporter
+from fx.core.vfs.spec import ImportCancelled, VirtualFsError
 
 _MOMENT = datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -34,7 +34,7 @@ def _dto(node_id: str, name: str, *, folder: bool) -> NodeDTO:
 
 
 class _Host:
-    """记录新建目录与写入请求；冲突消解本身由 :mod:`fx.services.vfs.conflicts` 负责，此处只模拟 ``skip``。"""
+    """记录新建目录与写入请求；冲突消解本身由 :mod:`fx.core.vfs.conflicts` 负责，此处只模拟 ``skip``。"""
 
     def __init__(self) -> None:
         self.names: dict[str, set[str]] = {"root": set()}
@@ -60,6 +60,18 @@ class _Host:
         self.names[node_id] = set()
         self.take(parent_id, name)
         return _dto(node_id, name, folder=True)
+
+    def create_folder_resolving_name_conflict(
+        self,
+        parent_id: str,
+        name: str,
+        conflict: str = "auto_rename",
+    ) -> NodeDTO | None:
+        if conflict == "skip" and self.child_name_exists(parent_id, name):
+            return None
+        if self.child_name_exists(parent_id, name):
+            name = f"{name}_2"
+        return self.create_folder(parent_id, name)
 
     def write_file_resolving_name_conflict(
         self,

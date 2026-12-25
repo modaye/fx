@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.document_ops import convert_docx_to_pdf_docx2pdf
+from fx.features.document_ops.infrastructure.document_ops import convert_docx_to_pdf_docx2pdf
 
 
 def test_convert_docx_to_pdf_docx2pdf_writes_pdf(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

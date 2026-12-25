@@ -8,6 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
+
 _LOG = logging.getLogger(__name__)
 
 
@@ -33,7 +35,7 @@ def _user_message_for_layer_failure(exc: BaseException) -> str:
     return msg
 
 
-class LayerDoublePdfWorker(QThread):
+class LayerDoublePdfWorker(QThread, TaskBoundMixin):
     """
     将单个 Word/Excel 转为双层 PDF（页面栅格化为图像层，并根据 OCR 写入可选中透明文本层）。
 
@@ -77,6 +79,9 @@ class LayerDoublePdfWorker(QThread):
         docx = self._docx.resolve()
         pdf = self._pdf.resolve()
         try:
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
             _LOG.info(
                 "Layer 双层 PDF 开始 docx=%s pdf_out=%s dpi=%s",
                 docx,
@@ -93,11 +98,17 @@ class LayerDoublePdfWorker(QThread):
                 output_path=str(pdf),
             )
             resolved = Path(out).resolve()
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
             _LOG.info("Layer 双层 PDF 完成: %s", resolved)
             self._emit_status("转换完成，等待写入…")
+            self.note_success(str(resolved))
             self.finished_ok.emit(str(resolved))
         except Exception as e:  # noqa: BLE001
-            self.failed.emit(_user_message_for_layer_failure(e))
+            message = _user_message_for_layer_failure(e)
+            self.note_failure(message)
+            self.failed.emit(message)
 
 
 __all__ = ["LayerDoublePdfWorker"]

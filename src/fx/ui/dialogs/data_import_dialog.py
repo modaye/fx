@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import openpyxl
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
@@ -22,9 +21,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.excel.service import SpreadsheetService
-from fx.services.excel_metadata import EXCEL_VISIBLE_SHEETS_KEY, is_workbook_filename
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.document.excel.service import SpreadsheetService
+from fx.core.document.excel.metadata import (
+    excel_import_file_extra,
+    is_workbook_filename,
+    list_sheet_names_from_path,
+)
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.dialogs.accept_reject_buttons import add_accept_reject_buttons
 from fx.ui.user_preferences import read_file_conflict_strategy
 
@@ -194,9 +197,7 @@ class DataImportDialog(QDialog):
         for fpath in self._files:
             if is_workbook_filename(fpath.name):
                 try:
-                    wb = openpyxl.load_workbook(str(fpath), read_only=True)
-                    sheets = list(wb.sheetnames)
-                    wb.close()
+                    sheets = list_sheet_names_from_path(fpath)
                 except Exception:  # noqa: BLE001
                     sheets = []
 
@@ -289,6 +290,13 @@ class DataImportDialog(QDialog):
             out.setdefault(fp, []).append(str(sheet_name))
         return out
 
+    def _workbook_all_sheets(self, path: Path) -> list[str] | None:
+        """导入当时工作簿里的全部工作表名，用来区分用户排除与后来新增。"""
+        try:
+            return list_sheet_names_from_path(path)
+        except Exception:  # noqa: BLE001
+            return None
+
     def _do_import(self) -> None:
         imported_ids: list[str] = []
 
@@ -310,7 +318,11 @@ class DataImportDialog(QDialog):
             except OSError as e:
                 QMessageBox.warning(self, "导入失败", f"读取 {p.name} 失败:\n{e}")
                 continue
-            extra = {EXCEL_VISIBLE_SHEETS_KEY: list(visible_sheets)}
+            extra = excel_import_file_extra(
+                p.name,
+                list(visible_sheets),
+                all_sheet_names=self._workbook_all_sheets(p),
+            )
             try:
                 dto = self._vfs.write_file_resolving_name_conflict(
                     self._parent_id,

@@ -11,16 +11,16 @@ import time
 
 import pytest
 from PySide6.QtCore import QPoint, QPointF
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QColor, QImage
 
-from fx.services.ovital import (
+from fx.features.map.infrastructure.ovital import (
     FeatureStyle,
     GeometryKind,
     MapDocument,
     MapFeature,
     MapPart,
 )
-from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
+from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
 
 
 def _dense_document(count: int = 60_000) -> MapDocument:
@@ -216,7 +216,7 @@ def test_on_screen_rejects_huge_coordinates() -> None:
     """视口判定不能依赖 ``int()``：超大坐标要判为不可见而不是抛异常。"""
     from PySide6.QtCore import QRect
 
-    from fx.ui.widgets.ovital_map_canvas import _grid_index, _on_screen
+    from fx.features.map.presentation.widgets.map_canvas import _grid_index, _on_screen
 
     rect = QRect(0, 0, 800, 600)
     assert _on_screen(QPointF(400, 300), rect) is True
@@ -261,3 +261,47 @@ def test_file_style_overrides_folder_colour(qapp) -> None:  # noqa: ARG001
     # 没有样式的地物仍按文件夹配色，并且线宽回到默认值。
     assert plain_item.color.name() == canvas.color_for_folder("测试").name()
     assert plain_item.line_width == pytest.approx(1.4)
+
+
+def _ink_pixels(canvas: OvitalMapCanvas) -> int:
+    """和底色不同的像素数。点位圆点和文字都会算进去。"""
+    image = QImage(canvas.size(), QImage.Format.Format_RGB32)
+    canvas.render(image, QPoint())
+    background = QColor("#F7F9FB").rgb()
+    count = 0
+    for y in range(image.height()):
+        for x in range(image.width()):
+            if image.pixel(x, y) != background:
+                count += 1
+    return count
+
+
+def test_label_and_point_switches_are_independent(qapp) -> None:  # noqa: ARG001
+    """关掉塔号后圆点仍在；关掉塔位后圆点消失。拖动时圆点跟着塔位开关走。"""
+    points = MapFeature(
+        id="dots",
+        name="塔位甲",
+        folder="塔位",
+        parts=(MapPart(GeometryKind.POINT, ((105.0, 31.0), (105.02, 31.01))),),
+    )
+    document = MapDocument(name="点", source_format="ovkml", coordinate_note="", features=(points,))
+    canvas = OvitalMapCanvas(basemap=False)
+    canvas.resize(400, 300)
+    canvas.set_document(document)
+
+    shown = _ink_pixels(canvas)
+    canvas.set_labels_visible(False)
+    labels_hidden = _ink_pixels(canvas)
+    assert shown > labels_hidden
+    assert labels_hidden > 0
+
+    canvas.set_points_visible(False)
+    assert _ink_pixels(canvas) == 0
+
+    canvas.set_points_visible(True)
+    canvas._interacting = True  # noqa: SLF001
+    canvas._invalidate_cache()  # noqa: SLF001
+    assert _ink_pixels(canvas) > 0
+    canvas.set_points_visible(False)
+    canvas._invalidate_cache()  # noqa: SLF001
+    assert _ink_pixels(canvas) == 0

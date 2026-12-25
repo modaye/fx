@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.actions.delete import normalize_delete_targets
 
 

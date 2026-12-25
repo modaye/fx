@@ -5,8 +5,8 @@ from __future__ import annotations
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
 
-from fx.services.reference_directory import ReferenceDirectoryService
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsError
+from fx.core.vfs.reference_directory import ReferenceDirectoryService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsError
 from fx.ui.action_registry import ActionContext, ActionProvider
 from fx.ui.dialogs.reference_directory_dialog import ReferenceDirectoryDialog
 from fx.ui.icons import Icons

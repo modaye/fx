@@ -15,22 +15,22 @@ from openpyxl.comments import Comment
 from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Border, Font, PatternFill, Side
 
-from fx.services.batch_docx.service import BatchDocxGenerationService
-from fx.services.template_engine.excel.cells import (
+from fx.features.batch_generation.infrastructure.batch_docx.service import BatchDocxGenerationService
+from fx.core.document.templates.excel.cells import (
     build_variable_source,
     extract_jinja_variables,
 )
-from fx.services.template_engine.excel.regions import (
+from fx.core.document.templates.excel.regions import (
     adjust_formula_rows,
     find_loop_regions,
 )
-from fx.services.template_engine.excel.service import ExcelTemplateEngine
-from fx.services.template_engine.excel.values import (
+from fx.core.document.templates.excel.service import ExcelTemplateEngine
+from fx.core.document.templates.excel.values import (
     CellTypeHint,
     CellValueCoercer,
     parse_cell_reference,
 )
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 THIN = Side(style="thin")
 BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)

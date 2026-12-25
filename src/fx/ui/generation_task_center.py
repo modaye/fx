@@ -15,9 +15,9 @@ from PySide6.QtCore import QObject, Signal
 from loguru import logger
 
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
-from fx.services.docx_integrity import DocxIntegrityTaskResult
-from fx.services.template_marker_validation import TemplateMarkerValidationResult
-from fx.services.virtual_fs import VirtualFsService
+from fx.features.document_ops.application.api import DocxIntegrityTaskResult
+from fx.features.batch_generation.application.api import TemplateMarkerValidationResult
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.local_output_reveal import collect_local_output_paths, primary_local_reveal_path
 
 
@@ -30,7 +30,7 @@ def _is_cert_scan_result(result: Any) -> bool:
     """
     判断是否为证件扫描结果。
 
-    用类名判断而非 ``isinstance``：``fx.services.cert_scan_result`` 会导入
+    用类名判断而非 ``isinstance``：``fx.features.certificates.domain.scan_result`` 会导入
     ``fx_certscan``，在模块顶层引入会让本模块在无 OCR 依赖的环境下也强依赖它。
     """
     return type(result).__name__ == "CertScanTaskResult"

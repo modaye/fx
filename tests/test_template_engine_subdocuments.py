@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from docx import Document
 
-from fx.services.template_engine.subdocuments import apply_subdocuments, resolve_subdoc_path
+from fx.core.document.templates.subdocuments import apply_subdocuments, resolve_subdoc_path
 
 
 def test_resolve_subdoc_path_falls_back_from_relative_to_basename(tmp_path: Path) -> None:

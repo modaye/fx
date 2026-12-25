@@ -5,8 +5,8 @@ from __future__ import annotations
 from PySide6.QtGui import QColor
 
 from fx.domain.reference_directory import spec_from_extra
-from fx.services.reference_directory import ReferenceDirectoryService
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.reference_directory import ReferenceDirectoryService
+from fx.core.vfs.service import VirtualFsService
 
 REFERENCE_FOLDER_COLOR = QColor("#6A1B9A")
 PROJECTION_TEXT_COLOR = QColor("#1565C0")

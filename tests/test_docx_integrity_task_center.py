@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from fx.services.docx_integrity import DocxIntegrityTaskResult
+from fx.features.document_ops.infrastructure.docx_integrity import DocxIntegrityTaskResult
 from fx.ui.generation_task_center import GenerationTaskCenter
 
 

@@ -10,10 +10,10 @@ import pytest
 from sqlmodel import Session
 
 from fx.persistence.session import catalog_engine, init_catalog_db
-from fx.services.cert_scan import collect_image_files_in_subtree, run_cert_scan
-from fx.services.cert_scan_result import CertScanTaskResult, status_label
-from fx.services.virtual_fs import VirtualFsService
-from fx.storage.port import StoragePort
+from fx.features.certificates.application.scan import collect_image_files_in_subtree, run_cert_scan
+from fx.features.certificates.domain.scan_result import CertScanTaskResult, status_label
+from fx.core.vfs.service import VirtualFsService
+from fx.core.storage.blob_store import StoragePort
 from fx_certscan.rules import RuleSet, Strategy, ValidityRule
 from fx_certscan.types import CertStatus
 
@@ -407,7 +407,7 @@ def _png_bytes(color: str, size: tuple[int, int] = (40, 30)) -> bytes:
 
 def test_collect_targets_separates_images_and_docx(vfs_fixture: VirtualFsService) -> None:
     """候选目标分成图片与 Word 两类，便于界面预估工作量。"""
-    from fx.services.cert_scan import collect_scan_targets_in_subtree
+    from fx.features.certificates.application.scan import collect_scan_targets_in_subtree
 
     vfs = vfs_fixture
     folder = vfs.ensure_folder("root", "证件")
@@ -436,7 +436,7 @@ def test_scan_includes_docx_images_by_default(vfs_fixture: VirtualFsService) -> 
 
 def test_scan_can_exclude_docx_images(vfs_fixture: VirtualFsService) -> None:
     """用户取消勾选后，Word 完全不被扫描。"""
-    from fx.services.cert_scan import CertScanOptions
+    from fx.features.certificates.application.scan import CertScanOptions
 
     vfs = vfs_fixture
     folder = vfs.ensure_folder("root", "证件")

@@ -13,8 +13,8 @@ import pytest
 from PySide6.QtCore import QModelIndex
 from PySide6.QtWidgets import QSplitter
 
-from fx.services.virtual_fs import ROOT_NODE_ID
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
+from fx.core.vfs.service import ROOT_NODE_ID
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.ui.document_area import DocumentAreaController
 from fx.ui.document_area_keys import TAB_KEY_PROPERTY, folder_tab_key
 from fx.ui.main_window import MainWindow
@@ -103,10 +103,14 @@ def test_second_click_replaces_the_pending_target(
 def test_double_click_cancels_the_pending_single_click_open(
     area: TreeAreaController, window: MainWindow, qtbot
 ) -> None:
-    """双击只对 Word 文件生效：目录只取消挂起的单击目标，不留半个 Tab。"""
+    """双击会先取消挂起的单击，避免同一个节点开两次。
+
+    现在所有类型都是单击即预览，双击走同一入口；因此双击只保留双击那一个 Tab，
+    被取消的单击目标不会在防抖到期后再打开一次。
+    """
     vfs = window.workspace.require_vfs()
     clicked = vfs.create_folder(ROOT_NODE_ID, "待取消")
-    doubled = vfs.create_folder(ROOT_NODE_ID, "双击无动作")
+    doubled = vfs.create_folder(ROOT_NODE_ID, "双击目标")
     area.on_node_created(ROOT_NODE_ID, clicked.id)
     area.on_node_created(ROOT_NODE_ID, doubled.id)
     docs = window.document_area
@@ -115,8 +119,11 @@ def test_double_click_cancels_the_pending_single_click_open(
     area.view.doubleClicked.emit(area.model.index_for_node_id(doubled.id))
 
     qtbot.wait(_DEBOUNCE_MS + 120)
-    assert docs.tabs.count() == 1
-    assert folder_tab_key(clicked.id) not in _tab_keys(docs)
+    keys = _tab_keys(docs)
+    assert folder_tab_key(clicked.id) not in keys, "被双击取消的单击不能再打开"
+    assert folder_tab_key(doubled.id) in keys
+    # 导航页恒占一个 Tab，所以「只开了双击这一个」是 2 而不是 1。
+    assert docs.tabs.count() == 2
 
 
 def test_expand_and_collapse_recursively_update_expanded_state(

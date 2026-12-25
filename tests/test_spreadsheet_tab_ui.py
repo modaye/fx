@@ -9,6 +9,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QFrame, QWidget
 
 from fx.ui.tabs.spreadsheet_tab_ui import (
+    SpreadsheetCellDelegate,
     SpreadsheetTabUi,
     SpreadsheetTabUiHooks,
     build_spreadsheet_tab_ui,
@@ -85,11 +86,15 @@ def test_preview_table_is_read_only_and_unsorted(qtbot) -> None:  # noqa: ANN001
     assert ui.table.model() is ui.proxy
     assert ui.proxy.sourceModel() is ui.model
     assert ui.proxy.filterKeyColumn() == -1
-    assert ui.table.alternatingRowColors()
+    # 隔行底色会盖住选中态，改用网格线区分行；焦点虚线框也由代理去掉。
+    assert not ui.table.alternatingRowColors()
+    assert ui.table.showGrid()
+    assert isinstance(ui.table.itemDelegate(), SpreadsheetCellDelegate)
     assert not ui.table.wordWrap()
     assert not ui.table.isSortingEnabled()
     assert ui.table.editTriggers() == ui.table.EditTrigger.NoEditTriggers
     assert ui.table.selectionBehavior() == ui.table.SelectionBehavior.SelectItems
+    assert ui.table.selectionMode() == ui.table.SelectionMode.ExtendedSelection
     assert ui.table.horizontalHeader().defaultSectionSize() == 120
     assert not ui.table.horizontalHeader().stretchLastSection()
     assert not ui.table.horizontalHeader().isSortIndicatorShown()
@@ -101,7 +106,11 @@ def test_preview_frame_wraps_table_with_border_style(qtbot) -> None:  # noqa: AN
     frame = ui.table.parentWidget()
     assert isinstance(frame, QFrame)
     assert frame.objectName() == "spreadsheetPreviewFrame"
-    assert "border: 1px solid #E0E0E0" in frame.styleSheet()
+    # 预览框跟表体一致：直角、细边框、白底，不再用圆角。
+    sheet = frame.styleSheet()
+    assert "border: 1px solid #D4D4D4" in sheet
+    assert "border-radius: 0" in sheet
+    assert "background-color: #FFFFFF" in sheet
 
 
 def test_search_and_sheet_combo_forward_to_hooks(qtbot) -> None:  # noqa: ANN001

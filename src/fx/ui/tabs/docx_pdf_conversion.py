@@ -14,7 +14,9 @@ from typing import Protocol
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
-from fx.ui.workers.docx2pdf_worker import Docx2PdfWorker
+from fx.features.document_ops.presentation.docx2pdf_worker import Docx2PdfWorker
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
 
 __all__ = ["DocxPdfConversion", "DocxPdfSink"]
 
@@ -94,6 +96,12 @@ class DocxPdfConversion:
         worker.finished_ok.connect(lambda p, s=seq, ext=generation: self._on_ready(s, p, ext))
         worker.failed.connect(lambda err, s=seq: self._on_failed(s, err))
         worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+        attach_task_worker(
+            self._sink.conversion_parent(),
+            worker,
+            name="Word 预览转 PDF",
+            workspace_bound=True,
+        )
         worker.start()
 
     def shutdown(self) -> None:
@@ -106,7 +114,11 @@ class DocxPdfConversion:
             return
         worker.blockSignals(True)
         if worker.isRunning():
-            worker.wait(300_000)
+            request_worker_cancel(worker)
+            if not worker.wait(300_000):
+                worker.setParent(None)
+                worker.finished.connect(worker.deleteLater)
+                return
         worker.setParent(None)
         worker.deleteLater()
 

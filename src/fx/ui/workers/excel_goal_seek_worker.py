@@ -10,16 +10,17 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from fx.domain.goal_seek import MatchedGoalSeek
-from fx.services.excel_goal_seek_service import run_matched_goal_seek
+from fx.core.document.excel.goal_seek import run_matched_goal_seek
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
-class ExcelGoalSeekWorker(QThread):
+class ExcelGoalSeekWorker(QThread, TaskBoundMixin):
     """
     执行 Goal Seek 后读回完整字节。
 
     若传入 ``workbook_path``（例如外部 Excel 已打开的临时副本），则直接在该路径上求解并
     读回，避免另写一份临时文件导致「预览已更新、外部窗口仍是旧值」。
-    否则将 ``workbook_bytes`` 写入临时文件再求解（与 :class:`ExcelRecalcWorker` 相同，COM 仅在子线程）。
+    否则将 ``workbook_bytes`` 写入临时文件再求解，COM 仅在子线程执行。
     """
 
     progress = Signal(int, int, str)
@@ -93,11 +94,16 @@ class ExcelGoalSeekWorker(QThread):
                 self._matched,
                 excel_rows=self._excel_rows,
                 progress=_progress,
-                cancel_check=self.isInterruptionRequested,
+                cancel_check=self.is_cancel_requested,
             )
             new_bytes = p.read_bytes()
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            self.note_success(new_bytes)
             self.finished_ok.emit(new_bytes, ok, fail)
         except Exception as e:  # noqa: BLE001
+            self.note_failure(str(e))
             self.failed.emit(str(e))
         finally:
             if tmp_path:

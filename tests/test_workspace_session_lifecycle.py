@@ -1,0 +1,197 @@
+"""WorkspaceSession 生命周期状态机：打开前置条件、写入门禁与新任务准入。"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from fx.core.tasks.runtime import TaskRuntime, TaskState
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsError, VirtualFsService
+from fx.core.workspace.catalog import WorkspaceCatalog
+from fx.core.workspace.context import WorkspaceState
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
+from fx.core.workspace.session import WorkspaceSession, WorkspaceSessionError
+from fx.persistence.session import registry_engine
+
+
+@pytest.fixture
+def registry(tmp_path: Path) -> Iterator[WorkspaceRegistryService]:
+    app_paths = AppPaths(tmp_path / "appdata")
+    service = WorkspaceRegistryService(app_paths)
+    service.ensure_schema()
+    try:
+        yield service
+    finally:
+        registry_engine(app_paths.app_data_dir).dispose()
+
+
+def _close_for_reopen(session: WorkspaceSession) -> None:
+    """按蓝图顺序把已打开会话收到 CLOSED，供再次 ``open()``。"""
+    session.begin_quiesce()
+    session.close()
+    assert session.state is WorkspaceState.CLOSED
+
+
+def test_open_requires_closed_session(registry: WorkspaceRegistryService) -> None:
+    first = registry.create_workspace("甲")
+    second = registry.create_workspace("乙")
+    session = WorkspaceSession(registry)
+    session.open(first.id)
+    try:
+        with pytest.raises(WorkspaceSessionError, match="关闭"):
+            session.open(second.id)
+        assert session.workspace_id == first.id
+        assert session.state is WorkspaceState.OPEN
+    finally:
+        session.close()
+
+
+def test_reopen_after_quiesce_drain_and_close(registry: WorkspaceRegistryService) -> None:
+    first = registry.create_workspace("甲")
+    second = registry.create_workspace("乙")
+    session = WorkspaceSession(registry)
+    session.open(first.id)
+    first_context = session.context
+    assert first_context is not None
+    _close_for_reopen(session)
+
+    session.open(second.id)
+    try:
+        second_context = session.context
+        assert second_context is not None
+        assert second_context.generation == first_context.generation + 1
+        assert session.state is WorkspaceState.OPEN
+        assert not session.accepts(first_context)
+    finally:
+        session.close()
+
+
+def test_opening_failure_returns_to_closed(
+    registry: WorkspaceRegistryService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created = registry.create_workspace("会失败")
+    session = WorkspaceSession(registry)
+
+    def _boom(self: WorkspaceCatalog, *_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("catalog 打开失败")
+
+    monkeypatch.setattr(WorkspaceCatalog, "__init__", _boom)
+    with pytest.raises(RuntimeError, match="catalog 打开失败"):
+        session.open(created.id)
+    assert session.state is WorkspaceState.CLOSED
+    assert session.catalog is None
+    assert session.workspace_id is None
+
+
+def test_write_guard_allows_open_and_quiescing(registry: WorkspaceRegistryService) -> None:
+    created = registry.create_workspace("可写")
+    session = WorkspaceSession(registry)
+    session.open(created.id)
+    context = session.context
+    assert context is not None
+    guard = session.write_guard_for(context)
+    try:
+        guard()
+        session.require_vfs().create_file(ROOT_NODE_ID, "open.txt", b"open")
+        session.begin_quiesce()
+        assert session.state is WorkspaceState.QUIESCING
+        guard()
+        session.require_vfs().create_file(ROOT_NODE_ID, "quiesce.txt", b"drain")
+    finally:
+        session.close()
+
+
+def test_write_guard_rejects_draining_and_closed(registry: WorkspaceRegistryService) -> None:
+    created = registry.create_workspace("禁写")
+    session = WorkspaceSession(registry)
+    session.open(created.id)
+    context = session.context
+    assert context is not None
+    guard = session.write_guard_for(context)
+    observed: list[WorkspaceState] = []
+    real_close = WorkspaceCatalog.close
+
+    def _spy_close(self: WorkspaceCatalog) -> None:
+        observed.append(session.state)
+        with pytest.raises(VirtualFsError, match="不允许写入"):
+            guard()
+        real_close(self)
+
+    session.begin_quiesce()
+    catalog = session.require_catalog()
+    catalog.close = _spy_close.__get__(catalog, WorkspaceCatalog)  # type: ignore[method-assign]
+    session.close()
+    assert observed == [WorkspaceState.DRAINING]
+    assert session.state is WorkspaceState.CLOSED
+    with pytest.raises(VirtualFsError, match="不允许写入"):
+        guard()
+
+
+def test_write_guard_rejects_opening(
+    registry: WorkspaceRegistryService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created = registry.create_workspace("打开中")
+    session = WorkspaceSession(registry)
+    seen: list[WorkspaceState] = []
+    real_recover = VirtualFsService.recover_blob_commits
+
+    def _spy_recover(self: VirtualFsService) -> int:
+        seen.append(session.state)
+        guard = self._write_guard
+        assert guard is not None
+        with pytest.raises(VirtualFsError, match="不允许写入"):
+            guard()
+        return real_recover(self)
+
+    monkeypatch.setattr(VirtualFsService, "recover_blob_commits", _spy_recover)
+    session.open(created.id)
+    try:
+        assert seen
+        assert all(state is WorkspaceState.OPENING for state in seen)
+        assert session.state is WorkspaceState.OPEN
+    finally:
+        session.close()
+
+
+def test_stale_generation_still_rejected_while_open(registry: WorkspaceRegistryService) -> None:
+    first = registry.create_workspace("甲")
+    second = registry.create_workspace("乙")
+    session = WorkspaceSession(registry)
+    session.open(first.id)
+    stale = session.context
+    assert stale is not None
+    _close_for_reopen(session)
+    session.open(second.id)
+    try:
+        guard = session.write_guard_for(stale)
+        with pytest.raises(VirtualFsError, match="拒绝旧任务写入"):
+            guard()
+    finally:
+        session.close()
+
+
+def test_quiescing_refuses_new_workspace_tasks(registry: WorkspaceRegistryService) -> None:
+    created = registry.create_workspace("静默")
+    session = WorkspaceSession(registry)
+    session.open(created.id)
+    context = session.context
+    assert context is not None
+    runtime = TaskRuntime()
+    runtime.bind_workspace_session(session)
+    try:
+        task_id, _token = runtime.start("打开中可启动", workspace=context, binds_workspace=True)
+        runtime.finish(task_id, TaskState.SUCCEEDED)
+        session.begin_quiesce()
+        with pytest.raises(RuntimeError, match="拒绝新"):
+            runtime.start("静默中新任务", workspace=context, binds_workspace=True)
+        unbound_id, _unbound = runtime.start("本地文件任务", binds_workspace=False)
+        runtime.finish(unbound_id, TaskState.SUCCEEDED)
+        session.abort_quiesce()
+        resumed_id, _resumed = runtime.start("取消静默后可启动", workspace=context, binds_workspace=True)
+        runtime.finish(resumed_id, TaskState.SUCCEEDED)
+    finally:
+        session.close()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fx.services.template_library import TemplateLibraryService
+from fx.core.workspace.template_library import TemplateLibraryService
 
 
 def test_template_library_crud(tmp_path: Path) -> None:

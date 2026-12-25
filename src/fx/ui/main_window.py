@@ -12,7 +12,6 @@ from pathlib import Path
 from PySide6.QtCore import (
     QLibraryInfo,
     QModelIndex,
-    QSettings,
     Qt,
     QTranslator,
 )
@@ -30,19 +29,28 @@ from fx.constants import DEFAULT_WORKSPACE_DISPLAY_NAME
 from fx.domain.dtos import NodeDTO
 from fx.license_gate import EXPIRY_WARNING_DAYS, license_summary
 from fx.paths import get_app_data_dir
-from fx.persistence.task_records import TaskRecordRepository
+from fx.presentation.adapters.qt_settings import user_settings
 from fx.ui.signals import AppSignals
-from fx.services.workspace_catalog import WorkspaceCatalog
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
-from fx.services.workspace_session import WorkspaceSession
+from fx.core.workspace.catalog import WorkspaceCatalog
+from fx.core.events.workspace_types import (
+    NodeMetaChanged,
+    Origin,
+    Topic,
+    origin,
+)
+from fx.presentation.adapters.qt_workspace_events import QtWorkspaceEventAdapter
+from fx.core.workspace.context import WorkspaceState
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.actions.registry import build_default_action_registry
-from fx.ui.cert_info_extract_ui import (
+from fx.features.certificates.presentation.info_extract_ui import (
     CertInfoExtractController,
     run_cert_info_extract_for_local_folder,
 )
-from fx.ui.cert_scan_ui import CertScanController, run_cert_scan_for_local_folder
-from fx.services.external_edit import ExternalEditCommit, ExternalEditService
-from fx.ui.background_tasks import BackgroundTaskBoard
+from fx.features.certificates.presentation.scan_ui import CertScanController, run_cert_scan_for_local_folder
+from fx.core.external_edit.types import ExternalEditCommit
+from fx.presentation.adapters.qt_external_edit import ExternalEditService
+from fx.presentation.adapters.qt_task_runtime import BackgroundTaskBoard
 from fx.ui.dialogs.cert_profile_settings_dialog import load_cert_extract_rules
 from fx.ui.dialogs.cert_rule_settings_dialog import load_cert_rules
 from fx.ui.dialogs.local_document_ops_dialog import show_local_document_ops_dialog
@@ -54,7 +62,7 @@ from fx.ui.local_import_controller import LocalImportController
 from fx.ui.main_window_chrome import ChromeDeps, MainWindowChrome
 from fx.ui.docx_integrity_ui import run_word_integrity_for_folder
 from fx.ui.components.status_bar import AppStatusBar
-from fx.services.docx_integrity import DocxIntegrityTaskResult
+from fx.features.document_ops.application.api import DocxIntegrityTaskResult
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.workers.local_document_ops_worker import LocalDocumentOpKind
 from fx.ui.file_icon_registry import FileIconRegistry, build_default_file_icon_registry
@@ -93,6 +101,8 @@ class MainWindow(QMainWindow):
         self.resize(1200, 700)
         registry = WorkspaceRegistryService(app_paths)
         self._workspace = WorkspaceSession(registry)
+        self._workspace_events = QtWorkspaceEventAdapter(self)
+        """工作区变更总线。页签订阅它，而不是各自连专用信号。"""
         self._action_registry = build_default_action_registry()
         self._file_icons = build_default_file_icon_registry()
         self._special_tabs: SpecialTabRegistry = build_default_special_tab_registry()
@@ -104,6 +114,7 @@ class MainWindow(QMainWindow):
             open_workspace=self._open_workspace,
             notify=self._on_app_status_message,
             on_settings_restored=self._refresh_after_imported_settings,
+            task_board=None,
         )
 
         self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -118,12 +129,17 @@ class MainWindow(QMainWindow):
             signals=self._signals,
             task_center=self._generation_task_center,
         )
+        self.background_tasks = BackgroundTaskBoard()
+        self.background_tasks.bind_workspace_context(lambda: self._workspace.context)
+        self.background_tasks.bind_workspace_session(self._workspace)
+        self._workspace_actions.bind_task_board(self.background_tasks)
         self._cert_scan = CertScanController(
             status_bar=self._status_bar,
             signals=self._signals,
             task_center=self._generation_task_center,
             run_rules_provider=load_cert_rules,
             refresh_host=self,
+            task_board=self.background_tasks,
         )
         self._cert_info_extract = CertInfoExtractController(
             status_bar=self._status_bar,
@@ -131,8 +147,8 @@ class MainWindow(QMainWindow):
             task_center=self._generation_task_center,
             run_rules_provider=load_cert_extract_rules,
             refresh_host=self,
+            task_board=self.background_tasks,
         )
-        self.background_tasks = BackgroundTaskBoard()
         install_document_export_tasks(self.background_tasks)
         self._imports = LocalImportController(self, self.background_tasks)
         self._connect_app_signals()
@@ -276,6 +292,26 @@ class MainWindow(QMainWindow):
         self._signals.generation_task_finished.connect(self._on_generation_task_finished_navigate)
         self._signals.generation_task_failed.connect(self._on_generation_task_failed_navigate)
         self._status_bar.task_cancel_requested.connect(self._on_task_cancel_requested)
+        # 旧信号仍被个别页签直接连接，保留它，但统一转成总线事件。
+        # 订阅方按 (节点, 代次) 去重，因此不会与 VFS 发布的那一次重复刷新。
+        self._signals.external_content_changed.connect(self._on_legacy_content_changed)
+
+    def _on_legacy_content_changed(self, node_id: str) -> None:
+        """
+        把旧的 ``external_content_changed`` 桥接进总线。
+
+        正常路径下 VFS 已经推进过代次，这里沿用当前代次，订阅方按代次去重后不会重复刷新。
+        若代次仍是 0，说明这次改动来自没有接总线的写入方（例如工作线程的临时 catalog），
+        此时补推进一代，否则订阅方会把它当成“没有变化”丢掉。
+        """
+        versions = self._workspace.versions
+        if versions is None:
+            self._workspace_events.publish_content(node_id, 1, Origin.USER)
+            return
+        generation = versions.current(node_id)
+        if generation == 0:
+            generation = versions.bump(node_id)
+        self._workspace_events.publish_content(node_id, generation, Origin.USER)
 
     def _on_task_cancel_requested(self, task_id: str) -> None:
         """状态栏「取消」。已登记的任务自己停止；其余交给批量生成等订阅方。"""
@@ -290,6 +326,11 @@ class MainWindow(QMainWindow):
     def workspace_catalog(self) -> WorkspaceCatalog | None:
         """当前打开的工作区目录。未打开时为 None。"""
         return self._workspace.catalog
+
+    @property
+    def workspace_events(self) -> QtWorkspaceEventAdapter:
+        """工作区变更总线。订阅文件内容变化统一走它。"""
+        return self._workspace_events
 
     def workspace_root(self) -> Path | None:
         """当前工作区的磁盘根目录；未打开时为 ``None``（供后台线程重建会话）。"""
@@ -361,10 +402,36 @@ class MainWindow(QMainWindow):
             return summary.name.strip()
         return "工作空间"
 
+    def _workspace_switch_blocked(self) -> bool:
+        """仍有任务在写当前工作区时，不能切库或删库。"""
+        self.background_tasks.snapshot()
+        context = self._workspace.context
+        running = self.background_tasks.shutdown.blocking_tasks(context)
+        if not running:
+            return False
+        names = "、".join(task.name for task in running)
+        QMessageBox.information(
+            self,
+            "请稍候",
+            f"以下任务尚未结束，请等待完成或取消后再切换工作空间：{names}",
+        )
+        return True
+
     def _open_workspace(self, workspace_id: str) -> None:
+        if self._workspace.workspace_id == workspace_id and self._workspace.catalog is not None:
+            return
+        if self._workspace_switch_blocked():
+            return
+        self._workspace.begin_quiesce()
+        if not self._docs.reset():
+            self._workspace.abort_quiesce()
+            return
+        if self._workspace.state is not WorkspaceState.CLOSED:
+            self._workspace.close()
         catalog = self._workspace.open(workspace_id)
+        catalog.events = self._workspace_events
+        self._workspace_events.clear()
         self._tree_area.bind_workspace(catalog.vfs())
-        self._docs.reset()
         self._bind_task_history(catalog)
         display = self._workspace_display_name()
         self.apply_main_window_title(workspace_display=display)
@@ -375,7 +442,7 @@ class MainWindow(QMainWindow):
     def _bind_task_history(self, catalog: WorkspaceCatalog) -> None:
         """把任务中心切到该工作空间的历史记录库（随工作区走，跨会话保留）。"""
         try:
-            repository = TaskRecordRepository(catalog.session)
+            repository = catalog.task_record_repository()
         except Exception:  # noqa: BLE001
             logger.warning("任务历史仓库初始化失败，本次仅在会话内保留任务记录", exc_info=True)
             self._generation_task_center.attach_repository(None)
@@ -409,6 +476,7 @@ class MainWindow(QMainWindow):
     def notify_file_decoration_refresh(self, node_id: str) -> None:
         """节点 ``extra`` 等影响图标的数据变更后，刷新目录树与已打开的文件夹浏览 Tab。"""
         self._tree_area.notify_file_decoration_refresh(node_id)
+        self._workspace_events.publish(NodeMetaChanged(node_id, frozenset(), Origin.USER))
 
     def on_tree_node_created(self, parent_id: str, child_id: str) -> None:
         """VFS 已新建子节点后的增量更新。"""
@@ -416,10 +484,16 @@ class MainWindow(QMainWindow):
 
     def on_tree_import_finished(self, parent_id: str, result: NodeDTO | None) -> None:
         """导入本地文件/目录完成后更新树（单个文件因「跳过」策略未写入时 ``result`` 为 ``None``）。"""
+        catalog = self._workspace.catalog
+        if catalog is not None:
+            catalog.expire_cached_nodes()
         self._tree_area.on_import_finished(parent_id, result)
 
     def apply_batch_created_nodes(self, node_ids: list[str]) -> None:
         """批量生成的新文件按各自父节点增量插入树，避免整树重建。"""
+        catalog = self._workspace.catalog
+        if catalog is not None:
+            catalog.expire_cached_nodes()
         self._tree_area.apply_batch_created_nodes(node_ids)
 
     def resync_tree_folders_for_ids(self, folder_ids: Iterable[str]) -> None:
@@ -472,11 +546,9 @@ class MainWindow(QMainWindow):
     # -- 标题、导航面板与已打开数据表的批量刷新 --
     def _refresh_after_imported_settings(self) -> None:
         """工作空间备份里的应用设置写回之后，让已经打开的界面跟上。"""
-        from PySide6.QtCore import QSettings
-
         from fx.ui.user_preferences import apply_ocr_engine_preferences
 
-        QSettings().sync()
+        user_settings().sync()
         apply_ocr_engine_preferences()
         self.apply_main_window_title()
         self.refresh_navigation_panel_actions()
@@ -527,7 +599,7 @@ class MainWindow(QMainWindow):
 
     def _restore_layout_state(self) -> None:
         """从 QSettings 恢复窗口几何与分割条比例。"""
-        s = QSettings()
+        s = user_settings()
         g = s.value("main_window/geometry")
         if g is not None:
             self.restoreGeometry(g)
@@ -651,7 +723,8 @@ class MainWindow(QMainWindow):
         if self._workspace.catalog is None:
             msg = "工作区未打开"
             raise RuntimeError(msg)
-        self._workspace.require_vfs().write_file_bytes(node_id, data)
+        with origin(Origin.EXTERNAL_EXCEL):
+            self._workspace.require_vfs().write_file_bytes(node_id, data)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._imports.is_running():
@@ -667,7 +740,7 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-            if not self._imports.stop_for_shutdown(cooperative_ms=500, terminate_wait_ms=15_000):
+            if not self._imports.stop_for_shutdown(cooperative_ms=8000, terminate_wait_ms=15_000):
                 QMessageBox.warning(
                     self,
                     "无法退出",
@@ -681,13 +754,56 @@ class MainWindow(QMainWindow):
         if not self._confirm_external_copies_closed():
             event.ignore()
             return
-        s = QSettings()
+        if not self._confirm_background_tasks_for_close():
+            event.ignore()
+            return
+        if not self._docs.close_all_tabs():
+            event.ignore()
+            return
+        s = user_settings()
         s.setValue("main_window/geometry", self.saveGeometry())
         s.setValue("main_window/splitter_state", self._splitter.saveState())
-        self._docs.close_all_tabs()
+        self._workspace.begin_quiesce()
+        self._workspace_events.close_all()
         self._workspace.close()
         self._external_edits.shutdown()
         super().closeEvent(event)
+
+    def _confirm_background_tasks_for_close(self) -> bool:
+        """关窗前询问任务运行时，并协作停止仍在跑的后台任务。"""
+        self.background_tasks.snapshot()
+        running = [
+            task
+            for task in self.background_tasks.shutdown.blocking_tasks()
+            if not task.task_id.startswith("local-import-")
+        ]
+        if not running:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "确认退出",
+            "以下任务仍在进行：\n"
+            + "\n".join(f"　· {task.name}" for task in running)
+            + "\n\n选择「是」将取消这些任务并退出。\n选择「否」返回继续等待。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self.background_tasks.shutdown.request_cancel_all(tuple(running))
+        for task in running:
+            if task.cancellable:
+                self.background_tasks.cancel(task.task_id)
+        self.background_tasks.snapshot()
+        leftover = [
+            task
+            for task in self.background_tasks.shutdown.blocking_tasks()
+            if not task.task_id.startswith("local-import-")
+        ]
+        if leftover:
+            QMessageBox.warning(self, "无法退出", "后台任务尚未结束，请稍后再关闭窗口。")
+            return False
+        return True
 
     def _confirm_external_copies_closed(self) -> bool:
         """
@@ -721,6 +837,43 @@ class MainWindow(QMainWindow):
         return False
 
 
+def _explain_ocr_startup_failure() -> None:
+    """
+    OCR 引擎起不来时，把最可能的原因写进日志。
+
+    实测现场：``oar-ocr-json.exe`` 静态依赖 ``DirectML.dll``，
+    而 exe 旁的 ``DirectML.dll`` 是断开的符号链接或 0 字节文件，
+    子进程一启动就以 0xC0000135（缺 DLL）退出，终端只剩引擎自己 print 的一行关闭提示。
+    ``resolve_oarocr_exe`` 已经会尝试修复；这里只在修复后仍不可用时记一条日志。
+    """
+    try:
+        from layer.paths import resolve_oarocr_exe
+
+        exe = resolve_oarocr_exe()
+    except Exception:  # noqa: BLE001
+        return
+    if exe is None:
+        return
+    dll = exe.parent / "DirectML.dll"
+    if dll.is_symlink() and not dll.exists():
+        logger.warning(
+            "DirectML.dll 是断开的符号链接：{}。OCR 子进程会以缺 DLL 退出，"
+            "证书扫描与证书信息提取不可用，其它功能不受影响。",
+            dll,
+        )
+        return
+    if not dll.exists():
+        # 目录里没有该文件时，Windows 会加载 System32 自带的 DirectML.dll。
+        return
+    size = dll.stat().st_size
+    if size == 0:
+        logger.warning(
+            "DirectML.dll 是 0 字节（损坏）：{}。OCR 子进程会以缺 DLL 退出，"
+            "证书扫描与证书信息提取不可用，其它功能不受影响。请重新获取该 DLL。",
+            dll,
+        )
+
+
 def bootstrap_or_open_workspace(app_paths: AppPaths) -> str:
     """确保注册表存在并返回应打开的工作空间 id。"""
     return WorkspaceRegistryService(app_paths).ensure_active_workspace(DEFAULT_WORKSPACE_DISPLAY_NAME)
@@ -729,9 +882,17 @@ def bootstrap_or_open_workspace(app_paths: AppPaths) -> str:
 def launch() -> None:
     import sys
 
+    from fx.ui.qt_webview import initialize_qt_webview
+
+    initialize_qt_webview()
+    from fx.features.map.sidecar_hooks import register_map_sidecar_hooks
+    from fx.presentation.adapters.qt_settings import install_qt_settings_store
+
+    register_map_sidecar_hooks()
     app = QApplication(sys.argv)
     app.setOrganizationName("FX")
     app.setApplicationName("VirtualFileWorkspace")
+    install_qt_settings_store()
 
     from fx.ui.user_preferences import apply_ocr_engine_preferences
 
@@ -755,10 +916,6 @@ def launch() -> None:
     if translator.load("qtbase_zh_CN", translations_dir):
         app.installTranslator(translator)
         app._fx_qt_translator = translator  # type: ignore[attr-defined]
-    # 在 MainWindow 之前用独立隐藏窗口预热 WebEngine，避免挂到主窗后再初始化导致合成闪烁。
-    # from fx.ui.web_engine_preload import prewarm_web_engine_standalone_before_main_window
-    # 注释，现在最新版本不用预加载webengine了
-    # prewarm_web_engine_standalone_before_main_window(app)
     app_paths = AppPaths(get_app_data_dir())
     wid = bootstrap_or_open_workspace(app_paths)
     win = MainWindow(app_paths, wid)
@@ -775,8 +932,11 @@ def launch() -> None:
                 from layer.ocr.engine import warm_ocr_engine
 
                 warm_ocr_engine()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                # 预热失败不影响使用：第一次扫描时会再试。
+                # 但要留下原因，否则终端只剩引擎子进程的噪音，排查无从下手。
+                logger.warning("OCR 预热失败（不影响扫描，首次使用会重试）: {}", exc)
+                _explain_ocr_startup_failure()
 
         threading.Thread(target=_run, name="ocr-warmup", daemon=True).start()
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.tabs.folder_browse_nav import folder_tab_title, path_segments, visible_parent_id
 
 

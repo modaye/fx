@@ -3,27 +3,33 @@
 本文件负责工具栏与表格控件的搭建、工作表切换和外部编辑同步；后台线程的加载编排在
 :mod:`fx.ui.tabs.spreadsheet_preview_load`，可见列与自适应列宽的读写在
 :mod:`fx.ui.tabs.spreadsheet_columns`，行勾选与列宽右键菜单在
-:mod:`fx.ui.tabs.spreadsheet_table_chrome`，批量生成在 :mod:`fx.ui.tabs.spreadsheet_batch_generation`，
+:mod:`fx.ui.tabs.spreadsheet_table_chrome`，批量生成在 :mod:`fx.features.batch_generation.presentation.batch_generation`，
 变量求解在 :mod:`fx.ui.tabs.spreadsheet_goal_seek`。
 """
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QMessageBox, QTabWidget, QWidget
 
-from fx.services.excel.service import SpreadsheetService
-from fx.services.excel_metadata import is_workbook_extension
-from fx.services.external_edit import ExternalEditCommit
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.document.excel.service import SpreadsheetService
+from fx.core.document.excel.metadata import is_workbook_extension
+from fx.core.external_edit.types import ExternalEditCommit
+from fx.core.events.workspace_types import (
+    NodeContentChanged,
+    Origin,
+    Topic,
+)
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.external_edit_client import ExternalEditClient
 from fx.ui.dialogs.column_config_dialog import ColumnConfigDialog
-from fx.ui.host_shell import HostShell
-from fx.ui.tabs.spreadsheet_batch_generation import SpreadsheetBatchGenerationController
+from fx.presentation.ports.host import HostShell
+from fx.features.batch_generation.presentation.batch_generation import SpreadsheetBatchGenerationController
 from fx.ui.tabs.spreadsheet_columns import SpreadsheetColumnConfigController
 from fx.ui.tabs.spreadsheet_goal_seek import SpreadsheetGoalSeekController
 from fx.ui.tabs.spreadsheet_preview_load import SpreadsheetPreviewLoader
@@ -78,6 +84,12 @@ class SpreadsheetTab(QWidget):
         self._prepare_spreadsheet_destroy_done: bool = False
         # 最近一次成功加载的工作表名；批量生成进行中阻止切换表时用于恢复下拉框。
         self._fx_last_committed_sheet: str | None = None
+        self._reload_timer = QTimer(self)
+        self._reload_timer.setSingleShot(True)
+        self._reload_timer.setInterval(180)
+        self._reload_timer.timeout.connect(self._reload_from_vfs_now)
+        self._content_subscription = None
+        """工作区内容订阅。页签销毁时随 owner 一起断开。"""
 
         self._setup_ui()
         self._chrome = SpreadsheetTableChrome(self._table, self._model, self._proxy, self)
@@ -97,7 +109,7 @@ class SpreadsheetTab(QWidget):
         self._loader = SpreadsheetPreviewLoader(self)
         self._model.modelReset.connect(self._generation.refresh_actions)
         self._signals.cancel_generation_task.connect(
-            self._generation.cancel,
+            self._on_cancel_generation_task,
             Qt.ConnectionType.UniqueConnection,
         )
         self._external_edit_client = ExternalEditClient(
@@ -108,7 +120,33 @@ class SpreadsheetTab(QWidget):
             signals=self._signals,
             reload_from_vfs=self.reload_from_vfs,
         )
+        host_events = getattr(host, "workspace_events", None)
+        if host_events is not None:
+            # 外部保存走 ExternalEditClient 的提交字节；CAD 写点已就地改格子。
+            # 两者都不该再触发整本重读，否则 1600 列的大表会重新解析一遍。
+            self._content_subscription = host_events.subscribe(
+                owner=self,
+                slot=self._on_content_changed,
+                topics={Topic.CONTENT},
+                node_ids={self._node_id},
+                ignore_origins={Origin.CAD_PICK, Origin.EXTERNAL_EXCEL},
+                coalesce_ms=180,
+            )
         QTimer.singleShot(0, self._load_file)
+
+    def _on_content_changed(self, event: object) -> None:
+        """工作区里这一节点被别的路径改写：重新读入表格。"""
+        if isinstance(event, NodeContentChanged):
+            self.reload_from_vfs()
+
+    @property
+    def destroyed_for_reload(self) -> bool:
+        """页签已进入销毁流程，排队的加载不得再拉起线程。"""
+        return self._prepare_spreadsheet_destroy_done
+
+    def _on_cancel_generation_task(self, task_id: str) -> None:
+        """任务中心取消批量生成时转到本页控制器。"""
+        self._generation.cancel(task_id)
 
     def _setup_ui(self) -> None:
         ui = build_spreadsheet_tab_ui(
@@ -221,6 +259,10 @@ class SpreadsheetTab(QWidget):
         """批量生成还在跑时，主窗口不允许换工作表。"""
         return self._generation.is_batch_running()
 
+    def is_goal_seek_running(self) -> bool:
+        """变量求解还在写回时，不能换工作表或关掉页签后继续回调旧表。"""
+        return self._goal_seek.is_running()
+
     @property
     def is_dirty(self) -> bool:
         """只读预览不产生保存脏状态。"""
@@ -258,6 +300,8 @@ class SpreadsheetTab(QWidget):
         self._generation.refresh_actions()
 
     def _load_file(self) -> None:
+        if self._prepare_spreadsheet_destroy_done:
+            return
         try:
             self._raw = self._vfs.read_file_bytes(self._node_id)
         except Exception as e:  # noqa: BLE001
@@ -431,13 +475,56 @@ class SpreadsheetTab(QWidget):
             self._loader.invalidate_pending()
         self._emit_status("已从外部更新数据预览", 3500)
 
+    def apply_crossing_points(self, node_id: str, table: object) -> None:
+        """点位刚写入时，先改当前跨越封网表上的可见格子，不必等整本大表重读完。"""
+        if node_id != self._node_id:
+            return
+        sheet = self._sheet_combo.currentText()
+        if sheet and "跨越封网" not in sheet:
+            return
+        from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS
+        from fx.features.crossing_net.application.api import CrossingPointsTable
+
+        if not isinstance(table, CrossingPointsTable):
+            return
+        frame = self._model.dataframe
+        if frame.empty or "档号" not in frame.columns:
+            return
+        matched = list(frame.index[frame["档号"].astype(str) == table.span_name])
+        if not matched:
+            return
+        row = _crossing_preview_row(frame, matched, table)
+        updated = frame.copy()
+        for field in POINT_FIELDS:
+            point = table.points.get(field.kind)
+            if point is None:
+                continue
+            if field.header_x in updated.columns:
+                updated.at[row, field.header_x] = f"{point.x:.3f}".rstrip("0").rstrip(".")
+            if field.header_y in updated.columns:
+                updated.at[row, field.header_y] = f"{point.y:.3f}".rstrip("0").rstrip(".")
+        self._model.set_dataframe(updated, preserve_checked_rows=self._model.checked_rows())
+        try:
+            self._raw = self._vfs.read_file_bytes(self._node_id)
+        except Exception:  # noqa: BLE001
+            pass
+        self._emit_status("点位已写入数据表", 3500)
+
     def reload_from_vfs(self) -> None:
+        """工作区字节变了。连续拾取会合并成一次刷新，避免每点一个坐标都重解析大表。"""
+        self._reload_timer.start()
+
+    def _reload_from_vfs_now(self) -> None:
         try:
             self._raw = self._vfs.read_file_bytes(self._node_id)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "刷新失败", f"无法读取工作区文件:\n{e}")
             return
         sheet = self._sheet_combo.currentText()
+        # 点位写在「跨越封网」表。当前若在看别的计算表，只更新缓存字节，不重画整张大表。
+        if sheet and "跨越封网" not in sheet:
+            self._emit_status("点位表已更新。切到「跨越封网」表即可看到新坐标。", 3500)
+            return
         if sheet:
             # 外部保存到来时表格已经在显示，不要切回等待页把当前内容盖住。
             self._loader.start(sheet, keep_visible=True)
@@ -511,6 +598,11 @@ class SpreadsheetTab(QWidget):
         if self._prepare_spreadsheet_destroy_done:
             return
         self._prepare_spreadsheet_destroy_done = True
+        if self._content_subscription is not None:
+            self._content_subscription.close()
+            self._content_subscription = None
+        with contextlib.suppress(Exception):
+            self._signals.cancel_generation_task.disconnect(self._on_cancel_generation_task)
         self._loader.shutdown()
         self._generation.shutdown()
         self._goal_seek.shutdown()
@@ -519,6 +611,22 @@ class SpreadsheetTab(QWidget):
         """取消挂起的表格加载任务后再销毁。"""
         self.prepare_destroy()
         super().closeEvent(event)
+
+
+def _crossing_preview_row(frame, matched: list, table) -> object:
+    """
+    预览表上要改的那一行。
+
+    同名档号占两行时，不能总改第一行。写入落在 ``row_1based``，
+    表头占一行时预览下标是 Excel 行号减 2。
+    """
+    if table.row_1based is not None:
+        guess = table.row_1based - 2
+        if guess in frame.index and guess in matched:
+            return guess
+        if table.row_1based in frame.index and table.row_1based in matched:
+            return table.row_1based
+    return matched[0]
 
 
 __all__ = ["SpreadsheetTab"]

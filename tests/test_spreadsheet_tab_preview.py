@@ -15,8 +15,8 @@ from openpyxl import Workbook
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QTableView
 
-from fx.services.virtual_fs import ROOT_NODE_ID
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
+from fx.core.vfs.service import ROOT_NODE_ID
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.ui.main_window import MainWindow
 from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
 from fx.ui.tabs.spreadsheet_table_chrome import RowSelectionHeader

@@ -27,6 +27,11 @@ dist/
 # 工具与测试产生的临时文件（不入库）
 .pyscn/
 _bench_*.xlsx
+_bench_docx/
+# 用户反馈分析目录：抽帧、转写、排查脚本，随时可重新生成
+tmp_feedback_*/
+tmp_feedback_*.html
+tmp_req_*/
 # 证书扫描压测样本（200 个 PNG，约 9 MB，脚本可重新生成）
 _certscan_bench_*/
 _certscan_samples/

@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QMessageBox, QWidget
 
-from fx.services.workspace_catalog import WorkspaceCatalog
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
-from fx.services.workspace_session import WorkspaceSession
+from fx.core.workspace.catalog import WorkspaceCatalog
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.workspace_actions import WorkspaceActions
 
 

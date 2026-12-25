@@ -25,7 +25,7 @@ BUCKET_OUTPUTS = "输出"
 DEFAULT_OUTPUT_NAME_RULE = "{{行号}}_{{模板名}}"
 
 # 批量生成可作为模板的受支持后缀（domain 层独立声明，避免依赖 services 的格式枚举）。
-# 与 ``fx.services.template_engine.base.TemplateFormat`` 保持一致，新增格式时两处同步。
+# 与 ``fx.core.document.templates.base.TemplateFormat`` 保持一致，新增格式时两处同步。
 WORD_TEMPLATE_SUFFIXES: tuple[str, ...] = (".docx",)
 EXCEL_TEMPLATE_SUFFIXES: tuple[str, ...] = (".xlsx",)
 _KNOWN_TEMPLATE_SUFFIXES: tuple[str, ...] = WORD_TEMPLATE_SUFFIXES + EXCEL_TEMPLATE_SUFFIXES

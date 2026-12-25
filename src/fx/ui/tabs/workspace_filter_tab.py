@@ -8,12 +8,12 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QTimer, Qt
 from PySide6.QtWidgets import QApplication, QHeaderView, QWidget
 
 from fx.domain.dtos import NodeDTO
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.services.workspace_search_catalog import WorkspaceSearchCatalog
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.workspace_search_catalog import WorkspaceSearchCatalog
 from fx.ui.action_registry import ActionRegistry
 from fx.ui.file_icon_registry import FileIconRegistry
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.node_display import format_local_datetime, human_size, type_label
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 

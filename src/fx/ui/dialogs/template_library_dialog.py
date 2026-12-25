@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.services.template_library import TemplateLibraryItem, TemplateLibraryService
+from fx.core.workspace.template_library import TemplateLibraryItem, TemplateLibraryService
 
 
 class TemplateLibraryDialog(QDialog):

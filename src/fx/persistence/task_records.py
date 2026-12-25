@@ -84,7 +84,7 @@ class TaskRecordRepository:
     """
     任务记录的存取门面。
 
-    持有工作空间目录库会话（与 :class:`~fx.services.workspace_catalog.WorkspaceCatalog`
+    持有工作空间目录库会话（与 :class:`~fx.core.workspace.catalog.WorkspaceCatalog`
     共用同一个 ``Session`` 生命周期），调用方负责在关闭工作区时释放。
     """
 

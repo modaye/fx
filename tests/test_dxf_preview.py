@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.cad import is_available
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.cad.infrastructure import is_available
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.tabs import DwgPreviewTabProvider, build_default_special_tab_registry
 
 #: 整个模块依赖 Rust 扩展；缺失时跳过而不是让 CI 变红。
@@ -245,7 +245,7 @@ def _build_tab_and_wait(qapp, vfs: VirtualFsService, node_id: str, name: str, ho
     """
     from PySide6.QtCore import QElapsedTimer, QEventLoop
 
-    from fx.ui.tabs.dwg_preview_tab import DwgPreviewTab
+    from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
 
     tab = DwgPreviewTab(node_id, vfs, host)  # type: ignore[arg-type]
     timer = QElapsedTimer()

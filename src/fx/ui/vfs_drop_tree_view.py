@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import QTreeView, QWidget
 
-from fx.ui.host_shell import ImportHost
+from fx.presentation.ports.host import ImportHost
 from fx.ui.sidebar_tree_debug import sidebar_tree_debug_enabled
 from fx.ui.tree_drag_drop import has_node_drag_formats
 

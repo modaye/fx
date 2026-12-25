@@ -41,7 +41,10 @@ def test_sync_copies_exe_and_real_dll_but_skips_empty_dll(tmp_path: Path) -> Non
 
     assert (runtime / "oar-ocr-json.exe").read_bytes() == b"exe-bytes"
     assert (runtime / "onnxruntime.dll").read_bytes() == b"dll-bytes"
-    assert not (runtime / "DirectML.dll").exists()
+    # 空的 DirectML.dll 不能带进运行时；本机有系统库时用系统库补上。
+    runtime_directml = runtime / "DirectML.dll"
+    if runtime_directml.exists():
+        assert runtime_directml.stat().st_size >= 1_000_000
     assert not (runtime / "oar_ocr_json.pdb").exists()
 
 

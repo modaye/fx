@@ -13,18 +13,19 @@ from typing import Protocol
 from PySide6.QtCore import QModelIndex
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
-from fx.services.excel_metadata import is_workbook_filename
-from fx.services.local_import_filters import should_skip_local_import_filename
-from fx.services.virtual_fs import ROOT_NODE_ID
-from fx.services.workspace_catalog import WorkspaceCatalog
-from fx.ui.background_tasks import BackgroundTaskBoard
+from fx.core.document.excel.metadata import is_workbook_filename
+from fx.domain.local_import import should_skip_local_import_filename
+from fx.core.vfs.local_import import is_link_like
+from fx.core.vfs.service import ROOT_NODE_ID
+from fx.core.workspace.catalog import WorkspaceCatalog
+from fx.presentation.adapters.qt_task_runtime import BackgroundTaskBoard
 from fx.ui.dialogs.data_import_dialog import DataImportDialog
 from fx.ui.dialogs.excel_sheet_picker import pick_excel_visible_sheets
 from fx.ui.dialogs.file_access_error_dialog import FileAccessErrorDialog
 from fx.ui.dialogs.local_path_picker import pick_local_files, pick_local_folders
 from fx.ui.tree_model import VfsTreeModel
 from fx.ui.user_preferences import read_file_conflict_strategy
-from fx.ui.worker_lifecycle import stop_qthread
+from fx.presentation.adapters.qt_worker_lifecycle import stop_qthread
 from fx.ui.workers.local_import_worker import LocalImportWorker
 
 __all__ = ["LocalImportController", "import_target_folder_id"]
@@ -171,6 +172,13 @@ class LocalImportController:
         task_id = f"local-import-{uuid.uuid4().hex[:10]}"
         self._task_id = task_id
         self._tasks.register(task_id, self._cancel)
+        self._tasks.track(
+            task_id,
+            name="导入本地文件",
+            cancellable=True,
+            workspace_bound=True,
+            running=self.is_running,
+        )
         status_bar = self._status_bar()
         status_bar.start_task(
             task_id,
@@ -184,9 +192,11 @@ class LocalImportController:
             target_parent_id,
             jobs,
             conflict_strategy=read_file_conflict_strategy(),
+            vfs_open=catalog.worker_open_kwargs(),
             parent=self._host.widget(),
         )
         self._worker = worker
+        self._tasks.bind_worker(task_id, worker)
         worker.progress.connect(
             lambda current, total, message, tid=task_id: status_bar.update_task(
                 tid,
@@ -207,7 +217,10 @@ class LocalImportController:
         """Excel 会弹出可见工作表选择。用户取消选择时跳过该文件。"""
         jobs: list[tuple[Path, list[str] | None]] = []
         for raw in paths:
-            path = Path(raw).resolve()
+            path = Path(raw)
+            if is_link_like(path):
+                continue
+            path = path.resolve()
             if not path.exists():
                 continue
             if path.is_file():
@@ -239,17 +252,27 @@ class LocalImportController:
             worker,
             cooperative_ms=cooperative_ms,
             terminate_wait_ms=terminate_wait_ms,
+            allow_terminate=True,
+            runtime=self._tasks.runtime,
+            task_id=self._task_id,
         )
         if stopped:
             self._clear_worker()
         return stopped
 
     def _cancel(self, _task_id: str) -> None:
-        """协作中断导入。约 300ms 后仍在跑则强制结束。线程还停不下来时保留登记，允许再点一次。"""
+        """协作中断导入。给足写库时间后再强制结束。线程还停不下来时保留登记，允许再点一次。"""
         worker = self._worker
         if worker is None or not worker.isRunning():
             return
-        stop_qthread(worker, cooperative_ms=300, terminate_wait_ms=8000)
+        stop_qthread(
+            worker,
+            cooperative_ms=8000,
+            terminate_wait_ms=8000,
+            allow_terminate=True,
+            runtime=self._tasks.runtime,
+            task_id=self._task_id,
+        )
         if worker.isRunning():
             return
         task_id = self._task_id

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QWidget
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui import tree_context_menu
 from fx.ui.tree_context_menu import TreeContextMenuController
 
@@ -42,6 +42,10 @@ class _FakeModel:
 
     def node_id_from_index(self, index) -> str | None:  # noqa: ANN001
         return self.nodes.get(index.row())
+
+    def reference_link_from_index(self, index) -> tuple[str, str] | None:  # noqa: ANN001
+        del index
+        return None
 
 
 class _FakeVfs:

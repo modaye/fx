@@ -8,8 +8,8 @@ from pathlib import Path
 import openpyxl
 import pandas as pd
 
-from fx.services.template_marker_validation import TemplateMarkerValidationService
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.batch_generation.infrastructure.template_marker_validation import TemplateMarkerValidationService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 def _xlsx(expressions: dict[str, str]) -> bytes:

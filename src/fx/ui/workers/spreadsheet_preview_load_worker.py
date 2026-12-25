@@ -7,11 +7,13 @@ import hashlib
 import pandas as pd
 from PySide6.QtCore import QThread, Signal
 
-from fx.services.excel.reader import EXCEL_PREVIEW_DATA_ROWS
-from fx.services.excel.service import SpreadsheetService
+from fx.core.document.excel.preview_cache import cached_sheet, remember_sheet
+from fx.core.document.excel.reader import EXCEL_PREVIEW_DATA_ROWS
+from fx.core.document.excel.service import SpreadsheetService
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
-class SpreadsheetPreviewLoadWorker(QThread):
+class SpreadsheetPreviewLoadWorker(QThread, TaskBoundMixin):
     """
     执行 ``SpreadsheetService.load_sheet_from_bytes``（保留 Excel 隐藏列，供预览与批量 Word 生成使用）。
 
@@ -47,11 +49,14 @@ class SpreadsheetPreviewLoadWorker(QThread):
         ss = SpreadsheetService()
         try:
             df = self._load_sheet(ss)
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             self.source_sha256 = hashlib.sha256(self._raw).hexdigest()
+            self.note_success(df)
             self.finished_ok.emit(df)
         except Exception as e:  # noqa: BLE001
+            self.note_failure(str(e))
             self.failed.emit(str(e))
 
     def _is_workbook(self) -> bool:
@@ -67,19 +72,30 @@ class SpreadsheetPreviewLoadWorker(QThread):
             "sheet_name": self._sheet_name,
             "file_format_hint": self._file_format,
         }
+        digest = hashlib.sha256(self._raw).hexdigest()
+        cached = cached_sheet(digest, self._sheet_name or "")
+        if cached is not None:
+            return cached
         if not self._is_workbook():
-            return service.load_sheet_from_bytes(self._raw, **kwargs)
+            frame = service.load_sheet_from_bytes(self._raw, **kwargs)
+            remember_sheet(digest, self._sheet_name or "", frame)
+            return frame
         preview = service.load_sheet_from_bytes(
             self._raw,
             max_data_rows=EXCEL_PREVIEW_DATA_ROWS,
             **kwargs,
         )
-        if len(preview) < EXCEL_PREVIEW_DATA_ROWS or self.isInterruptionRequested():
+        if self.is_cancel_requested():
+            return preview
+        if len(preview) < EXCEL_PREVIEW_DATA_ROWS:
+            remember_sheet(digest, self._sheet_name or "", preview)
             return preview
         self.preview_ready.emit(preview)
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
             return preview
-        return service.load_sheet_from_bytes(self._raw, **kwargs)
+        frame = service.load_sheet_from_bytes(self._raw, **kwargs)
+        remember_sheet(digest, self._sheet_name or "", frame)
+        return frame
 
 
 __all__ = ["SpreadsheetPreviewLoadWorker"]

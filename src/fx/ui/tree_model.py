@@ -15,9 +15,9 @@ from PySide6.QtCore import QAbstractItemModel, QMimeData, QModelIndex, Qt, QTime
 
 from fx.domain.reference_directory import spec_from_extra
 from fx.domain.types import NodeKind
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.excel_metadata import is_workbook_filename
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.document.excel.metadata import is_workbook_filename
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.icons import Icons
 from fx.ui.reference_appearance import (
     PROJECTION_TEXT_COLOR,

@@ -1,14 +1,14 @@
 """Word 文件校验任务的状态栏与任务中心上报。
 
 校验流程只关心「查到第几个文件」；任务号登记、汇总文案换算、把开始/进度/结束广播到信号总线
-这些装配动作集中在本模块，由主窗口按 :class:`~fx.ui.host_shell.HostShell` 契约转出。
+这些装配动作集中在本模块，由主窗口按 :class:`~fx.presentation.ports.host.HostShell` 契约转出。
 """
 
 from __future__ import annotations
 
 import uuid
 
-from fx.services.docx_integrity import DocxIntegrityTaskResult
+from fx.features.document_ops.application.api import DocxIntegrityTaskResult
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.signals import AppSignals

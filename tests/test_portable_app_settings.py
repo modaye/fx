@@ -11,12 +11,12 @@ from PySide6.QtCore import QSettings
 
 from fx.domain.generation_rules import DocumentGenerationRule
 from fx.persistence.session import init_catalog_db, init_registry_db
-from fx.services.portable_app_settings import (
+from fx.core.settings.portable_app_settings import (
     PORTABLE_APP_DATA_FILES,
     SNAPSHOT_DIR_NAME,
     empty_portable_app_settings,
 )
-from fx.services.workspace_registry import export_workspace_to_zip, import_workspace_from_zip
+from fx.core.workspace.registry import export_workspace_to_zip, import_workspace_from_zip
 from fx.ui.portable_preferences import apply_portable_app_settings, capture_portable_app_settings
 from fx.ui.user_preferences import (
     DEFAULT_SYSTEM_TITLE,

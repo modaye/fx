@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fx.domain.dtos import NodeDTO
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.document_actions.folder_export import (
     collect_files_for_folder_export,
     folder_export_disk_label,

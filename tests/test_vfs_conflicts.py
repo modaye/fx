@@ -10,9 +10,9 @@ import pytest
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
-from fx.services.virtual_fs import VirtualFsService
-from fx.services.vfs.conflicts import ConflictHost, ConflictResolver
-from fx.services.vfs.spec import VirtualFsError
+from fx.core.vfs.service import VirtualFsService
+from fx.core.vfs.conflicts import ConflictHost, ConflictResolver
+from fx.core.vfs.spec import VirtualFsError
 
 _MOMENT = datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc)
 _PARENT = "docs"

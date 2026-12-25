@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.virtual_fs import ROOT_NODE_ID
-from fx.services.workspace_search_catalog import WorkspaceSearchCatalog
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.vfs.service import ROOT_NODE_ID
+from fx.core.vfs.workspace_search_catalog import WorkspaceSearchCatalog
 from fx.settings import FxAppSettings
 
 

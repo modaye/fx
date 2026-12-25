@@ -6,8 +6,8 @@ import ast
 from pathlib import Path
 
 from fx.domain.goal_seek import GoalSeekPreset, MatchedGoalSeek
-from fx.services.virtual_fs import ROOT_NODE_ID
-from fx.ui.background_tasks import DOCX2PDF_SLOT, BackgroundTaskBoard
+from fx.core.vfs.service import ROOT_NODE_ID
+from fx.presentation.adapters.qt_task_runtime import DOCX2PDF_SLOT, BackgroundTaskBoard
 from fx.ui.local_import_controller import import_target_folder_id
 from fx.ui.tabs.spreadsheet_goal_seek import goal_seek_button_label
 

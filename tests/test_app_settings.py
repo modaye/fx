@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from fx.services.directory_visibility import reload_directory_visibility_policy
+from fx.core.vfs.directory_visibility import reload_directory_visibility_policy
 from fx.settings import FxAppSettings, reload_app_settings
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 @pytest.fixture(autouse=True)

@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
 
-from fx.services.external_edit import ExternalEditCommit
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.external_edit.types import ExternalEditCommit
+from fx.core.vfs.service import VirtualFsService
+from fx.core.events.workspace_types import (
+    NodeContentChanged,
+    Origin,
+    Topic,
+    origin,
+)
 from fx.ui.external_edit_client import ExternalEditClient
 
 __all__ = ["TextEditorTab"]
@@ -19,6 +25,7 @@ class TextEditorTab(QWidget):
         self._node_id = node_id
         self._vfs = vfs
         self._dirty = False
+        self._content_subscription = None
         layout = QVBoxLayout(self)
         self._editor = QPlainTextEdit(self)
         layout.addWidget(self._editor)
@@ -42,6 +49,22 @@ class TextEditorTab(QWidget):
                 signals=app_signals,
                 reload_from_vfs=self.reload_from_vfs,
             )
+        host_events = getattr(parent, "workspace_events", None) if parent is not None else None
+        if host_events is not None:
+            # 自己刚保存、或外部保存已由 ExternalEditClient 用提交字节刷新过的，都不再重读。
+            self._content_subscription = host_events.subscribe(
+                owner=self,
+                slot=self._on_content_changed,
+                topics={Topic.CONTENT},
+                node_ids={node_id},
+                ignore_origins={Origin.TEXT_SAVE, Origin.EXTERNAL_EXCEL},
+                coalesce_ms=150,
+            )
+
+    def _on_content_changed(self, event: object) -> None:
+        """工作区里这一节点被别的路径改写：重读文件。"""
+        if isinstance(event, NodeContentChanged):
+            self.reload_from_vfs()
 
     def _on_text_changed(self) -> None:
         self._dirty = True
@@ -59,7 +82,8 @@ class TextEditorTab(QWidget):
 
     def save(self) -> None:
         data = self._editor.toPlainText().encode("utf-8")
-        self._vfs.write_file_bytes(self._node_id, data)
+        with origin(Origin.TEXT_SAVE):
+            self._vfs.write_file_bytes(self._node_id, data)
         self.mark_clean()
 
     def apply_external_commit(self, commit: ExternalEditCommit) -> None:

@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 from pyproj import CRS, Transformer
 
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
-from fx.services.ovital.dxf_export import (
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
+from fx.features.map.infrastructure.ovital.dxf_export import (
     export_document_to_dxf,
     plan_projection,
 )
@@ -240,7 +240,7 @@ def test_real_aba_export_keeps_all_features(tmp_path: Path) -> None:
     """真实工程：51 条线、98 个塔位点都要导出，且不报错。"""
     if not _ABA_OVKML.is_file():
         pytest.skip("缺少阿坝施工7标 ovkml 样本")
-    from fx.services.ovital import read_ovital_bytes
+    from fx.features.map.infrastructure.ovital import read_ovital_bytes
 
     document = read_ovital_bytes(_ABA_OVKML.read_bytes(), filename=_ABA_OVKML.name)
     target = tmp_path / "aba.dxf"

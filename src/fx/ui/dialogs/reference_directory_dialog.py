@@ -19,13 +19,13 @@ from PySide6.QtWidgets import (
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import TARGET_KIND_ANY, ReferenceDirSpec
-from fx.services.reference_directory import (
+from fx.core.vfs.reference_directory import (
     ColumnOption,
     FolderOption,
     ReferenceBindingPlan,
     ReferenceDirectoryService,
 )
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
 class ReferenceDirectoryDialog(QDialog):

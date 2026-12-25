@@ -10,14 +10,14 @@ from fx.domain.vfs_node_extra import (
     DOCX_INTEGRITY_OK,
     FX_DOCX_INTEGRITY_KEY,
 )
-from fx.services.docx_integrity import (
+from fx.features.document_ops.application.api import (
     DocxIntegrityTaskResult,
     collect_docx_files_in_subtree,
     is_docx_bytes_healthy,
 )
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.generation_task_center import GenerationTaskCenter
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 
 
 def run_word_integrity_for_folder(

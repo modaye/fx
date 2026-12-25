@@ -9,8 +9,8 @@ from __future__ import annotations
 from PySide6.QtWidgets import QTabWidget
 
 from fx.domain.reference_directory import spec_from_extra
-from fx.services.directory_visibility import get_directory_visibility_policy
-from fx.services.virtual_fs import ROOT_NODE_ID
+from fx.core.vfs.directory_visibility import get_directory_visibility_policy
+from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.reference_table_watch import watch_spreadsheet_tab
 from fx.ui.document_area_deps import DocumentAreaDeps
 from fx.ui.document_area_keys import (
@@ -139,6 +139,9 @@ class DocumentTabOpener:
                     base = self._node_label(workbook_id)
                     self._status_bar.show_info(f"已切换工作表: {base} — {sheet_name}", 2000)
                     return
+                # 同工作簿页签已经在，表名还没就绪时也不再开第二页。
+                self._tabs.setCurrentIndex(i)
+                return
         tab = SpreadsheetTab(
             workbook_id,
             vfs,
@@ -147,6 +150,7 @@ class DocumentTabOpener:
             initial_sheet_name=sheet_name,
         )
         tab.setProperty(TAB_KEY_PROPERTY, key)
+        watch_spreadsheet_tab(tab, self._host, self._tabs)
         base = self._node_label(workbook_id)
         self._tabs.addTab(tab, base)
         self._tabs.setCurrentWidget(tab)

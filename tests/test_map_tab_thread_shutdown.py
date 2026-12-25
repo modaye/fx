@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Signal
 
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.features.map.presentation.export_tab import OvitalMapExportTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
 
 _KML = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>
@@ -54,23 +55,20 @@ def _pump(qapp, ms: int = 60) -> None:
 
 def test_closing_tab_stops_export_worker(qapp, vfs: VirtualFsService) -> None:
     """
-    关页签要把导出线程停掉。
+    关出图页要把导出线程停掉。
 
     不停的话线程随父对象销毁，Qt 打印
     ``QThread: Destroyed while thread is still running``，且线程里未释放的
     网络连接可能让进程在退出时卡住。
     """
-    from fx.services.map_export import ExportOptions
-    from fx.ui.workers.map_export_worker import MapExportWorker
+    from fx.features.map.infrastructure.map_export import ExportOptions
+    from fx.features.map.presentation.workers.map_export_worker import MapExportWorker
 
     folder = vfs.create_folder(ROOT_NODE_ID, "地图")
     node = vfs.create_file(folder.id, "线程.ovkml", _KML)
-    tab = OvitalMapPreviewTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]
+    tab = OvitalMapExportTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]
     tab.resize(900, 600)
-    tab.show()
     try:
-        assert _wait_loaded(qapp, tab)
-
         # 起一个必然耗时的导出：不联网取周边，但要画一张大图。
         worker = MapExportWorker(
             vfs,
@@ -118,16 +116,14 @@ def test_destroyed_signals_are_disconnected(qapp, vfs: VirtualFsService) -> None
     线程可能在等待结束后才真正返回，那时页签已经释放，
     回调打到已销毁的控件上会二次崩溃。
     """
-    from fx.services.map_export import ExportOptions
-    from fx.ui.workers.map_export_worker import MapExportWorker
+    from fx.features.map.infrastructure.map_export import ExportOptions
+    from fx.features.map.presentation.workers.map_export_worker import MapExportWorker
 
     folder = vfs.create_folder(ROOT_NODE_ID, "地图")
     node = vfs.create_file(folder.id, "信号.ovkml", _KML)
-    tab = OvitalMapPreviewTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]
+    tab = OvitalMapExportTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]
     tab.resize(900, 600)
-    tab.show()
     try:
-        _wait_loaded(qapp, tab)
         worker = MapExportWorker(
             vfs,
             node.id,

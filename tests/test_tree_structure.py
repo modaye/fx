@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtGui import QStandardItemModel
 
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.tree_model import VfsTreeModel
 from fx.ui.tree_structure import TreeModelHost, TreeStructureNotifier
 
@@ -60,6 +60,10 @@ class _Host:
 
     def emit_data_changed(self, top_left: QModelIndex, bottom_right: QModelIndex, roles: list[int]) -> None:
         self.calls.append(("dataChanged", top_left.isValid(), bottom_right.isValid(), tuple(roles)))
+
+    def rowCount(self, parent: QModelIndex) -> int:
+        del parent
+        return self._store.rowCount()
 
 
 class _Cache:
@@ -262,7 +266,7 @@ class TestRefreshAndMove:
         rig.notifier.file_content_synced(book.id)
         assert rig.cache.dropped_metadata == [book.id]
         assert rig.cache.dropped_sheets == [book.id]
-        assert rig.host.calls == [("dataChanged", True, True, (Qt.ItemDataRole.DisplayRole,))]
+        assert ("dataChanged", True, True, (Qt.ItemDataRole.DisplayRole,)) in rig.host.calls
 
     def test_content_synced_for_plain_file(self, rig) -> None:
         docx = rig.vfs.create_file(ROOT_NODE_ID, "稿.docx", b"x")

@@ -13,7 +13,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, QSortFilterProxyModel
+from PySide6.QtCore import QModelIndex, QSortFilterProxyModel, Qt
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -22,6 +23,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QStackedWidget,
+    QStyle,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -30,7 +34,22 @@ from PySide6.QtWidgets import (
 from fx.ui.models.dataframe_table_model import DataFrameTableModel
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 
-__all__ = ["SpreadsheetTabUi", "SpreadsheetTabUiHooks", "build_spreadsheet_tab_ui"]
+class SpreadsheetCellDelegate(QStyledItemDelegate):
+    """单元格只保留选中底色，不绘制焦点虚线框。"""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        """绘制前去掉 ``State_HasFocus``，避免 Windows 风格再画一圈焦点框。"""
+        opt = QStyleOptionViewItem(option)
+        opt.state &= ~QStyle.StateFlag.State_HasFocus
+        super().paint(painter, opt, index)
+
+
+__all__ = [
+    "SpreadsheetCellDelegate",
+    "SpreadsheetTabUi",
+    "SpreadsheetTabUiHooks",
+    "build_spreadsheet_tab_ui",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,8 +169,11 @@ def build_spreadsheet_tab_ui(tab: QWidget, hooks: SpreadsheetTabUiHooks) -> Spre
     proxy.setFilterKeyColumn(-1)
 
     table = QTableView()
+    table.setObjectName("spreadsheetPreview")
     table.setModel(proxy)
-    table.setAlternatingRowColors(True)
+    table.setItemDelegate(SpreadsheetCellDelegate(table))
+    table.setAlternatingRowColors(False)
+    table.setShowGrid(True)
     table.setWordWrap(False)
     table.setVerticalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
     table.setHorizontalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
@@ -161,11 +183,16 @@ def build_spreadsheet_tab_ui(tab: QWidget, hooks: SpreadsheetTabUiHooks) -> Spre
     table.horizontalHeader().setDefaultSectionSize(120)
     table.horizontalHeader().setStretchLastSection(False)
     table.setSelectionBehavior(QTableView.SelectionBehavior.SelectItems)
+    table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
 
     frame = QFrame(content)
     frame.setObjectName("spreadsheetPreviewFrame")
     frame.setStyleSheet(
-        "#spreadsheetPreviewFrame { border: 1px solid #E0E0E0; border-radius: 4px; }",
+        "#spreadsheetPreviewFrame {"
+        " border: 1px solid #D4D4D4;"
+        " border-radius: 0;"
+        " background-color: #FFFFFF;"
+        "}",
     )
     fl = QVBoxLayout(frame)
     fl.setContentsMargins(0, 0, 0, 0)

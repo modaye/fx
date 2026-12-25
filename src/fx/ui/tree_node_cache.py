@@ -2,7 +2,7 @@
 
 视图层每问一行就回 VFS 查一次代价太高，所以这里按父节点缓存「已加载的子 id 列表」，
 并在加载某父级子列表时一次性写入各子节点的展示元数据与子项计数猜测。
-隐藏目录策略（:class:`~fx.services.directory_visibility.DirectoryVisibilityPolicy`）也在这里统一过滤，
+隐藏目录策略（:class:`~fx.core.vfs.directory_visibility.DirectoryVisibilityPolicy`）也在这里统一过滤，
 保证行号、计数与工作表判定看到的是同一份视图。
 """
 
@@ -14,9 +14,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from fx.domain.dtos import NodeDTO
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.excel_metadata import is_workbook_node, visible_sheet_names
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.document.excel.metadata import is_workbook_node, visible_sheet_names
+from fx.core.vfs.service import VirtualFsService
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +69,9 @@ class TreeNodeCache:
         return True
 
     def filter_nodes(self, nodes: list[NodeDTO]) -> list[NodeDTO]:
+        from fx.features.map.application.api import visible_nodes
+
+        nodes = visible_nodes(nodes)
         if self._visibility is None:
             return nodes
         return self._visibility.filter_nodes(nodes, self._vfs)

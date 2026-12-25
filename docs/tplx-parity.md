@@ -16,7 +16,7 @@
 | 工作空间导出/导入 | ZIP 导出/导入（`workspace_registry`） |
 | 左侧树 + 中间 Tab | `MainWindow` + `VfsTreeModel`；**大目录**导入完成后若子树节点过多则 `invalidate_and_reset`，避免逐行插入拖死 UI |
 | 文件夹表格式浏览 | `FolderBrowseTab`（子项列表、面包屑、上一级、**顶栏名称筛选**）；与树上共用 `ActionRegistry`；与 tplx 全文检索 / 更深层集成仍有差距 |
-| PDF / Word 预览 Tab | ``PdfPreviewTab`` / ``DocxPreviewTab`` + ``SpecialTabRegistry``：工具条/版式与 py-tplx 的 ``PdfPreviewTab`` / ``TemplatePreviewTab`` 对齐；PDF 含页码跳转、缩放、适合宽度/页面、单多页切换；Word 为 ``DocxHtmlPreview``（HTML/CSS 与 ``DocxConverter`` 一致）+ ``extract_variables`` + WebEngine / ``QTextBrowser`` 回退 |
+| PDF / Word 预览 Tab | ``PdfPreviewTab`` / ``DocxPreviewTab`` + ``SpecialTabRegistry``：PDF 含页码跳转、缩放、适合宽度/页面、单多页切换；Word 用 ``QWebView`` 加载本地 ``docx-preview`` 做近似预览 |
 | 树上打开文件 / 文件夹 | 单击防抖 + `open_tree_node`；普通文件走系统关联 |
 | 虚拟存储 + 树操作 | SQLModel + `VirtualFsService`（与 tplx 的 fsspec/FilFS **架构不同**，但用途同为工作区内虚拟树） |
 | 可扩展「动作」 | `ActionProvider` / `ActionRegistry`；文档类扩展见 `document_actions/`（仍较 tplx `FileActionRegistry` **面更窄**：无统一 `FileActionContext`；**本地导入 / docx2pdf 等**已用 `QThread` worker） |
@@ -60,7 +60,7 @@ py-tplx 的 `ui/file_action_registry.py` 聚合大量基于路径的动作（另
 | 统一 `FileActionContext`（document_ops、spreadsheet、fs、策略） | 有 | 无对等抽象 | **未实现** |
 | `FileImportWorker` / `VfsImportWorker`（后台导入 + 进度） | 有 | `LocalImportWorker` + 状态栏；**待导入文件数在子线程统计**（避免主线程大目录 `rglob`）；**关闭窗口时可协作取消**（`requestInterruption` + `VirtualFsService.ImportCancelled`）；无双 Worker 拆分 | **部分实现** |
 | `WorkspaceExportWorker` / `WorkspaceImportWorker` | 有 | 同步 + 状态栏任务 | **部分实现**（缺后台线程与细粒度进度） |
-| `DocumentOperationsService`（LibreOffice 转 PDF、python-docx 合并等） | `services/document_operations_service.py` | `fx/services/document_ops.py`：单文件转 PDF **默认 docx2pdf**（可选保留 `convert_docx_to_pdf` LibreOffice）、`docxcompose` 合并 Word、`pypdf` 合并 PDF | **部分实现**（同步调用、无独立 Service 门面层） |
+| `DocumentOperationsService`（LibreOffice 转 PDF、python-docx 合并等） | `services/document_operations_service.py` | `fx/features/document_ops/infrastructure/document_ops.py`：单文件转 PDF 走 `docx2pdf`，`docxcompose` 合并 Word，`pypdf` 合并 PDF | **部分实现**（同步调用、无独立 Service 门面层） |
 | 上下文菜单中的「导出 PDF / 合并」等 | 注册表驱动 | `document_actions/`（pdf_export、merge、folder_export、multi_file_convert）；**树与文件夹表**均可弹出（受 `applies_to` 限制） | **部分实现** |
 
 ---
@@ -108,7 +108,7 @@ py-tplx 的 `ui/file_action_registry.py` 聚合大量基于路径的动作（另
 |--------|---------|-----|------|
 | `AppSignals` 集中信号总线 | `ui/signals.py` | `fx/ui/signals.py`：含 `generation_task_*`（任务中心）、`generation_*` 占位；`MainWindow` 统一连接 | **部分实现**（未覆盖 tplx 全部横切信号） |
 | `FileIndexService` / `file_entry_repo`（与 VFS 条目关联的索引语义） | 有 | 仅 `VfsNodeRow` | **未实现**（若需「业务条目」层） |
-| `docx_converter` 等专用转换 | `services/docx_converter.py` | 预览链路：`docx_html.py`（HTML 供 WebEngine）；**无** tplx 级完整排版/导出一体化转换链 | **部分实现** |
+| `docx_converter` 等专用转换 | `services/docx_converter.py` | 预览链路：`DocxPreviewTab` 用 ``QWebView`` + ``docx-preview``；**无** tplx 级完整排版/导出一体化转换链 | **部分实现** |
 | `create_samples` | 示例数据 | 无 | **未实现** |
 | `windows_storage` | 平台存储适配 | 无 | **未实现** |
 

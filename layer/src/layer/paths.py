@@ -4,12 +4,97 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import sys
 from collections.abc import Sequence
 
 from loguru import logger
 
 _EXE_NAME = "oar-ocr-json.exe"
+_DIRECTML_NAME = "DirectML.dll"
+#: 正常的 DirectML.dll 有好几 MB。小于这个值的一律视为损坏（常见是 0 字节）。
+_DIRECTML_MIN_BYTES = 1_000_000
+
+
+def _directml_is_usable(path: pathlib.Path) -> bool:
+    """``DirectML.dll`` 是真实存在、且大小正常的文件。断掉的符号链接和空文件都不可用。"""
+    try:
+        return path.is_file() and path.stat().st_size >= _DIRECTML_MIN_BYTES
+    except OSError:
+        return False
+
+
+def _directml_entry_present(path: pathlib.Path) -> bool:
+    """目录项存在，包括指向已丢失目标的符号链接。"""
+    return path.is_symlink() or path.exists()
+
+
+def directml_donor_candidates() -> list[pathlib.Path]:
+    """
+    可用于修复的 ``DirectML.dll`` 来源，按优先级排列。
+
+    1. ``ort`` crate 下载缓存 ``%LOCALAPPDATA%/ort.pyke.io/dfbin``：与编译时链接的版本一致；
+    2. ``System32`` 里 Windows 自带的版本。
+    """
+    if sys.platform != "win32":
+        return []
+    candidates: list[pathlib.Path] = []
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        cache = pathlib.Path(local_app_data) / "ort.pyke.io" / "dfbin"
+        if cache.is_dir():
+            candidates.extend(sorted(cache.glob(f"*/*/{_DIRECTML_NAME}")))
+    system_root = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    candidates.append(system_root / "System32" / _DIRECTML_NAME)
+    return [cand for cand in candidates if _directml_is_usable(cand)]
+
+
+def system_directml_path() -> pathlib.Path | None:
+    """返回第一份可用于修复的 ``DirectML.dll``；没有时返回 ``None``。"""
+    donors = directml_donor_candidates()
+    return donors[0] if donors else None
+
+
+def ensure_directml_beside_oarocr(exe: pathlib.Path) -> pathlib.Path:
+    """
+    保证 ``oar-ocr-json.exe`` 同目录下的 ``DirectML.dll`` 可用。
+
+    exe 静态依赖 ``DirectML.dll``，Windows 加载时先找 exe 所在目录。实测现场：
+    Cargo 构建把 ``DirectML.dll`` 做成指向 ``ort`` 下载缓存的符号链接，缓存目录
+    后来被清掉，链接断开。断开的链接会挡住 ``System32`` 里完好的系统库，
+    子进程一启动就以 ``0xC0000135``（缺 DLL）退出。0 字节的坏文件同理。
+
+    发现不可用的目录项时，先删掉它，再复制一份完好的库；没有可复制的来源时，
+    删掉即可，加载器会继续找到系统库。
+
+    Args:
+        exe: 已确认存在的 oar-ocr-json 可执行文件。
+
+    Returns:
+        原样返回 ``exe``，便于链式调用。
+    """
+    if sys.platform != "win32":
+        return exe
+    local = exe.parent / _DIRECTML_NAME
+    if _directml_is_usable(local) and not local.is_symlink():
+        return exe
+    if not _directml_entry_present(local):
+        # 目录里没有 DirectML.dll：加载器会找到 System32 的系统库，无需处理。
+        return exe
+    # 走到这里：目录项是断开的链接、空文件，或指向完好目标的链接。
+    # 链接即使现在可用，缓存再被清理也会断，统一换成真实文件。
+    donor = system_directml_path()
+    try:
+        if _directml_entry_present(local):
+            local.unlink()
+        if donor is not None:
+            shutil.copy2(donor, local)
+            logger.info("已修复 OCR 运行库 DirectML.dll: {} -> {}", donor, local)
+        else:
+            logger.warning("已移除不可用的 DirectML.dll，改为查找系统库: {}", local)
+    except OSError as exc:
+        logger.warning("修复 DirectML.dll 失败: {} ({})", local, exc)
+    return exe
 
 
 def layer_project_root() -> pathlib.Path:
@@ -106,7 +191,7 @@ def resolve_oarocr_exe() -> pathlib.Path:
         env_cand = pathlib.Path(raw).expanduser().resolve()
         if env_cand.is_file():
             logger.info("oar-ocr-json（环境变量 {}）: {}", env_key, env_cand)
-            return env_cand
+            return ensure_directml_beside_oarocr(env_cand)
         logger.error("环境变量 {} 指向的路径不是可执行文件: {}", env_key, env_cand)
 
     layer_root = layer_project_root()
@@ -118,7 +203,7 @@ def resolve_oarocr_exe() -> pathlib.Path:
         logger.debug("  exists={} -> {}", cand.is_file(), cand)
     if found is not None:
         logger.info("oar-ocr-json（自动发现）: {}", found)
-        return found
+        return ensure_directml_beside_oarocr(found)
 
     lines = "\n".join(f"    - {c}" for c in candidates)
     raise FileNotFoundError(
@@ -131,10 +216,13 @@ def resolve_oarocr_exe() -> pathlib.Path:
 
 
 __all__ = [
+    "directml_donor_candidates",
+    "ensure_directml_beside_oarocr",
     "first_existing_file",
     "get_runtime_root",
     "layer_project_root",
     "oarocr_candidate_paths",
-    "resource_path",
     "resolve_oarocr_exe",
+    "resource_path",
+    "system_directml_path",
 ]

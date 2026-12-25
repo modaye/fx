@@ -14,11 +14,12 @@ from typing import Protocol, runtime_checkable
 from PySide6.QtWidgets import QMessageBox, QTabWidget, QWidget
 from loguru import logger
 
-from fx.services.excel_metadata import is_workbook_extension
+from fx.core.document.excel.metadata import is_workbook_extension
 from fx.ui.document_area_deps import DocumentAreaDeps
 from fx.ui.document_area_keys import (
     TAB_KEY_NAVIGATION,
     TAB_KEY_PROPERTY,
+    export_tab_key,
     folder_tab_key,
     node_id_for_tab_key,
     preview_tab_key,
@@ -32,6 +33,10 @@ from fx.ui.tabs import (
     SpreadsheetTab,
     TabOpenContext,
 )
+from fx.features.map.presentation.sheet_session import drop_session, session_for
+from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
+from fx.features.map.presentation.export_tab import OvitalMapExportTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
 from fx.ui.tabs.text_editor_tab import TextEditorTab
 from fx.ui.welcome_tab import NavigationPanelTab
 
@@ -73,10 +78,22 @@ class DocumentAreaController:
         return self._host.widget()
 
     # -- 装配 --
-    def reset(self) -> None:
-        """切换工作空间：清空全部 Tab 并放回导航面板页。"""
-        self._tabs.clear()
+    def reset(self) -> bool:
+        """切换工作空间：先按关页规则停线程、询问未保存，再放回导航面板页。
+
+        Returns:
+            ``False`` 表示用户取消关闭某个脏页签，调用方应中止切换。
+        """
+        if not self.close_all_tabs():
+            return False
+        while self._tabs.count():
+            widget = self._tabs.widget(0)
+            self._tabs.removeTab(0)
+            if widget is not None:
+                self._prepare_for_removal(widget)
+                widget.deleteLater()
         self.add_navigation_tab()
+        return True
 
     def add_navigation_tab(self) -> None:
         panel = NavigationPanelTab(self._deps.signals, self._tabs)
@@ -102,6 +119,59 @@ class DocumentAreaController:
         """打开或聚焦由特殊预览注册提供的预览 Tab。"""
         self._opener.open_special_tab(ctx, prov)
 
+    def find_map_tab(self, node_id: str) -> OvitalMapPreviewTab | None:
+        """已打开的地图预览页。还没打开时返回 ``None``。"""
+        key = preview_tab_key(node_id)
+        for i in range(self._tabs.count()):
+            widget = self._tabs.widget(i)
+            if isinstance(widget, OvitalMapPreviewTab) and widget.property(TAB_KEY_PROPERTY) == key:
+                return widget
+        return None
+
+    def open_map_export_tab(
+        self,
+        node_id: str,
+        viewport: tuple[float, float, float, float] | None = None,
+        corners: tuple[tuple[float, float], ...] | None = None,
+    ) -> OvitalMapExportTab | None:
+        """
+        打开或聚焦这份地图的出图页。
+
+        地图页还没打开时先打开地图页。``viewport`` 为空表示整图。
+        ``corners`` 是屏幕框选四角的世界坐标；走廊放平时按它裁斜框。
+        """
+        if self._workspace.catalog is None:
+            return None
+        self.open_node(node_id)
+        session = session_for(node_id)
+        session.viewport = viewport
+        session.viewport_quad = corners if corners else None
+        key = export_tab_key(node_id)
+        for i in range(self._tabs.count()):
+            widget = self._tabs.widget(i)
+            if isinstance(widget, OvitalMapExportTab) and widget.property(TAB_KEY_PROPERTY) == key:
+                widget.apply_viewport(viewport, corners)
+                self._tabs.setCurrentIndex(i)
+                return widget
+        vfs = self._workspace.require_vfs()
+        tab = OvitalMapExportTab(node_id, vfs, self._host)
+        tab.setProperty(TAB_KEY_PROPERTY, key)
+        name = self._node_label(node_id)
+        self._tabs.addTab(tab, f"{name} · 出图")
+        self._tabs.setCurrentWidget(tab)
+        tab.apply_viewport(viewport, corners)
+        return tab
+
+    def focus_map_tab(self, node_id: str, *, begin_select: bool = False) -> None:
+        """切回地图页。``begin_select`` 为真时进入框选。"""
+        self.open_node(node_id)
+        tab = self.find_map_tab(node_id)
+        if tab is None:
+            return
+        self._tabs.setCurrentWidget(tab)
+        if begin_select:
+            tab.begin_region_select()
+
     def open_excel_sheet_tab(self, workbook_id: str, sheet_name: str) -> None:
         """树中虚拟 sheet 行：打开工作簿并定位到指定工作表。"""
         self._opener.open_excel_sheet_tab(workbook_id, sheet_name)
@@ -120,11 +190,11 @@ class DocumentAreaController:
             and old.current_sheet_name == sheet_name
         ):
             return
-        if old.is_batch_generation_running():
+        if old.is_batch_generation_running() or old.is_goal_seek_running():
             QMessageBox.information(
                 self._window,
                 "请稍候",
-                "批量 Word 生成进行中，请待任务完成或取消后再切换工作表。",
+                "批量生成或变量求解进行中，请待任务完成或取消后再切换工作表。",
             )
             old.revert_sheet_combo_to_committed()
             return
@@ -172,21 +242,55 @@ class DocumentAreaController:
         self._opener.open_task_center_tab(focus_task_id)
 
     # -- 关闭 --
-    def close_tab_at(self, idx: int) -> None:
-        """关闭第 ``idx`` 个 Tab；未保存时询问用户，用户取消则保持打开。"""
+    def close_tab_at(self, idx: int) -> bool:
+        """关闭第 ``idx`` 个 Tab；未保存时询问用户。
+
+        Returns:
+            ``False`` 表示用户取消，页签保持打开。
+        """
         w = self._tabs.widget(idx)
         if w is None or isinstance(w, NavigationPanelTab):
-            return
+            return True
         if not self._confirm_discard(w):
-            return
+            return False
+        map_node_id = None
+        if isinstance(w, OvitalMapPreviewTab):
+            map_node_id = node_id_for_tab_key(w.property(TAB_KEY_PROPERTY))
         self._tabs.removeTab(idx)
         self._prepare_for_removal(w)
         w.deleteLater()
+        if map_node_id:
+            self._close_export_tab(map_node_id)
+            drop_session(map_node_id)
+        return True
 
-    def close_all_tabs(self) -> None:
-        """退出前逐个关闭 Tab（仍会尊重未保存更改的询问）。"""
+    def close_all_tabs(self) -> bool:
+        """退出前逐个关闭 Tab（仍会尊重未保存更改的询问）。
+
+        Returns:
+            ``False`` 表示用户取消关闭，调用方不应继续关窗或切库。
+        """
         for i in range(self._tabs.count() - 1, -1, -1):
-            self.close_tab_at(i)
+            if not self.close_tab_at(i):
+                return False
+        return True
+
+    def confirm_discard_for_nodes(self, subtree_ids: frozenset[str]) -> bool:
+        """删除或移入回收站之前，先询问这些节点上未保存的页签。
+
+        Returns:
+            ``False`` 表示用户取消，调用方不应继续删除。
+        """
+        dead = set(subtree_ids)
+        for i in range(self._tabs.count()):
+            widget = self._tabs.widget(i)
+            if widget is None or isinstance(widget, (NavigationPanelTab, GenerationTaskCenterTab)):
+                continue
+            if not self._is_closed_by_deletion(widget, dead):
+                continue
+            if not self._confirm_discard(widget):
+                return False
+        return True
 
     def close_tabs_for_deleted_nodes(self, subtree_ids: frozenset[str]) -> None:
         """关闭指向已删除节点（含子树）的内容区 Tab，避免保留失效视图。"""
@@ -208,8 +312,11 @@ class DocumentAreaController:
             ww = self._tabs.widget(i)
             self._tabs.removeTab(i)
             if ww is not None:
+                node_id = node_id_for_tab_key(ww.property(TAB_KEY_PROPERTY))
                 self._prepare_for_removal(ww)
                 ww.deleteLater()
+                if isinstance(ww, OvitalMapPreviewTab) and node_id:
+                    drop_session(node_id)
 
     # -- 联动刷新 --
     def refresh_folder_listings(self) -> None:
@@ -239,6 +346,9 @@ class DocumentAreaController:
             key = w.property(TAB_KEY_PROPERTY)
             if key in (preview_tab_key(node_id), folder_tab_key(node_id)):
                 self._tabs.setTabText(i, name)
+                continue
+            if key == export_tab_key(node_id):
+                self._tabs.setTabText(i, f"{name} · 出图")
                 continue
             if isinstance(w, TextEditorTab) and w.node_id == node_id:
                 self._tabs.setTabText(i, name)
@@ -292,9 +402,15 @@ class DocumentAreaController:
             if not w.is_dirty:
                 return True
             return self._ask_save_dirty("是否保存更改？", w.save)
+        if isinstance(w, OvitalMapPreviewTab):
+            if not w.is_dirty:
+                return True
+            return self._ask_save_dirty("地图标注有未保存更改，是否保存？", w.save)
+        if isinstance(w, DwgPreviewTab):
+            return w.request_close()
         return True
 
-    def _ask_save_dirty(self, message: str, save: Callable[[], None]) -> bool:
+    def _ask_save_dirty(self, message: str, save: Callable[[], object]) -> bool:
         answer = QMessageBox.question(
             self._window,
             "未保存",
@@ -306,8 +422,21 @@ class DocumentAreaController:
         if answer == QMessageBox.StandardButton.Cancel:
             return False
         if answer == QMessageBox.StandardButton.Save:
-            save()
+            saved = save()
+            if saved is False:
+                return False
         return True
+
+    def _close_export_tab(self, node_id: str) -> None:
+        """关掉地图页时一并关掉它的出图页。"""
+        key = export_tab_key(node_id)
+        for i in range(self._tabs.count() - 1, -1, -1):
+            widget = self._tabs.widget(i)
+            if widget is None or widget.property(TAB_KEY_PROPERTY) != key:
+                continue
+            self._tabs.removeTab(i)
+            self._prepare_for_removal(widget)
+            widget.deleteLater()
 
     def _prepare_for_removal(self, ww: QWidget) -> None:
         """在 ``removeTab`` + ``deleteLater`` 之前释放 Tab 持有的后台资源（工作线程、临时文件登记）。"""

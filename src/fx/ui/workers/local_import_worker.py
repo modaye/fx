@@ -8,16 +8,35 @@ from threading import Event
 from PySide6.QtCore import QThread, Signal
 
 from fx.domain.file_conflict import normalize_file_conflict_strategy
-from fx.services.excel_metadata import excel_import_file_extra
-from fx.services.local_import_filters import should_skip_local_import_filename
-from fx.services.virtual_fs import ImportCancelled
-from fx.services.workspace_catalog import open_workspace_vfs
+from fx.core.document.excel.metadata import excel_import_file_extra, list_sheet_names_from_path
+from fx.domain.local_import import should_skip_local_import_filename
+from fx.core.vfs.local_import import is_link_like, iter_import_files
+from fx.core.vfs.service import ImportCancelled
+from fx.core.workspace.catalog import open_workspace_vfs
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
+
+
+def _all_sheet_names(path: Path, picked: list[str] | None) -> list[str] | None:
+    """
+    导入当时工作簿里的全部工作表名。
+
+    记下这份基准，以后才能分清"用户主动排除的表"和"工作簿后来新增的表"。
+    只有确实做过工作表选择的导入才需要，读不出来时返回 ``None``。
+    """
+    if picked is None:
+        return None
+    try:
+        return list_sheet_names_from_path(path)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def count_import_files(sources: list[Path]) -> int:
-    """统计待导入项中的文件总数（目录递归计入所有文件）。"""
+    """统计待导入项中的文件总数（目录递归计入所有文件，不跟随联接和符号链接）。"""
     n = 0
     for p in sources:
+        if is_link_like(p):
+            continue
         p = p.resolve()
         if not p.exists():
             continue
@@ -25,13 +44,11 @@ def count_import_files(sources: list[Path]) -> int:
             if not should_skip_local_import_filename(p.name):
                 n += 1
         else:
-            for c in p.rglob("*"):
-                if c.is_file() and not should_skip_local_import_filename(c.name):
-                    n += 1
+            n += sum(1 for _ in iter_import_files(p))
     return n
 
 
-class LocalImportWorker(QThread):
+class LocalImportWorker(QThread, TaskBoundMixin):
     """
     在独立线程中创建新的 catalog ``Session`` 并执行导入。
 
@@ -67,10 +84,12 @@ class LocalImportWorker(QThread):
         jobs: list[tuple[Path, list[str] | None]],
         *,
         conflict_strategy: str = "auto_rename",
+        vfs_open: dict[str, object] | None = None,
         parent: QThread | None = None,
     ) -> None:
         super().__init__(parent)
         self._root = workspace_root.resolve()
+        self._vfs_open = dict(vfs_open or {})
         self._target_parent_id = target_parent_id
         self._jobs = jobs
         self._conflict = normalize_file_conflict_strategy(conflict_strategy)
@@ -102,9 +121,9 @@ class LocalImportWorker(QThread):
         cancelled = False
 
         def cancel_check() -> bool:
-            return self.isInterruptionRequested()
+            return self.is_cancel_requested()
 
-        with open_workspace_vfs(self._root) as vfs:
+        with open_workspace_vfs(self._root, **self.guarded_vfs_open(self._vfs_open)) as vfs:
             done = 0
 
             def tick(fname: str) -> None:
@@ -132,6 +151,8 @@ class LocalImportWorker(QThread):
             self.progress.emit(0, total, "开始导入…")
 
             for src_path, excel_sheets in self._jobs:
+                if is_link_like(src_path):
+                    continue
                 src_path = src_path.resolve()
                 if not src_path.exists():
                     continue
@@ -142,7 +163,11 @@ class LocalImportWorker(QThread):
                     dto = vfs.import_local_path(
                         src_path,
                         self._target_parent_id,
-                        file_extra=excel_import_file_extra(src_path.name, excel_sheets),
+                        file_extra=excel_import_file_extra(
+                            src_path.name,
+                            excel_sheets,
+                            all_sheet_names=_all_sheet_names(src_path, excel_sheets),
+                        ),
                         on_file_imported=tick,
                         on_file_read_error=handle_read_error,
                         conflict=self._conflict,
@@ -152,12 +177,15 @@ class LocalImportWorker(QThread):
                     cancelled = True
                     break
                 except Exception as e:  # noqa: BLE001
+                    self.note_failure(str(e))
                     self.failed.emit(str(e))
                     return
                 self.job_finished.emit(self._target_parent_id, dto)
             if cancelled:
+                self.note_cancelled()
                 self.interrupted.emit()
             else:
+                self.note_success()
                 self.all_finished.emit()
 
 

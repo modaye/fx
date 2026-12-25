@@ -21,16 +21,16 @@ from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, QPointF, Signal
 from PySide6.QtWidgets import QApplication
 
 from fx.persistence.session import Session, catalog_engine, init_catalog_db
-from fx.services.map_annotations import (
+from fx.features.map.infrastructure.map_annotations import (
     AnchorCorner,
     TextBoxAnnotation,
     new_annotation_id,
 )
-from fx.services.map_export import ExportOptions, render_map_image
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.storage.port import StoragePort
-from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
-from fx.ui.widgets.tile_sources import ESRI_WORLD_IMAGERY
+from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.storage.blob_store import StoragePort
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
+from fx.features.map.drawing.tile_sources import ESRI_WORLD_IMAGERY
 
 _KML = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">

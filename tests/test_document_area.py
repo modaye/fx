@@ -13,17 +13,21 @@ from pathlib import Path
 import pytest
 from openpyxl import Workbook
 
-from fx.services.virtual_fs import ROOT_NODE_ID
-from fx.services.workspace_registry import AppPaths, WorkspaceRegistryService
+from fx.core.vfs.service import ROOT_NODE_ID
+from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.ui.document_area import DocumentAreaController
 from fx.ui.document_area_keys import (
     TAB_KEY_NAVIGATION,
     TAB_KEY_PROPERTY,
     TAB_KEY_TASK_CENTER,
     TAB_KEY_WORKSPACE_FILTER,
+    export_tab_key,
     folder_tab_key,
     preview_tab_key,
 )
+from fx.features.map.presentation.sheet_session import session_for
+from fx.features.map.presentation.export_tab import OvitalMapExportTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
 from fx.ui.main_window import MainWindow
 from fx.ui.tabs import FolderBrowseTab, SpreadsheetTab, WorkspaceFilterTab
 from fx.ui.welcome_tab import NavigationPanelTab
@@ -180,6 +184,46 @@ def test_excel_sheet_tab_switch_replaces_tab_in_place(window: MainWindow) -> Non
     replaced = docs.tabs.widget(1)
     assert replaced is not first
     assert replaced.property(TAB_KEY_PROPERTY) == key
+
+
+_KML = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+<Placemark><name>线</name><LineString><coordinates>
+105.8420,32.4350,0 105.8620,32.4370,0
+</coordinates></LineString></Placemark>
+</Document></kml>
+""".encode()
+
+
+def test_open_map_export_tab_reuses_one_sheet_and_closes_with_map(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """右键或框选都打开同一页出图。关掉地图页时出图页和会话一起走。"""
+    monkeypatch.setattr(OvitalMapExportTab, "_start_preview", lambda self, _settings: None)
+    monkeypatch.setattr(OvitalMapExportTab, "_bind_map_tab", lambda self: None)
+    docs = window.document_area
+    vfs = window.workspace.require_vfs()
+    folder = vfs.create_folder(ROOT_NODE_ID, "总平面图")
+    node = vfs.create_file(folder.id, "现场.ovkml", _KML)
+
+    first = docs.open_map_export_tab(node.id, (105.84, 32.43, 105.86, 32.44))
+    second = docs.open_map_export_tab(node.id, None)
+
+    assert first is second
+    assert isinstance(docs.find_map_tab(node.id), OvitalMapPreviewTab)
+    assert _keys(docs).count(preview_tab_key(node.id)) == 1
+    assert _keys(docs).count(export_tab_key(node.id)) == 1
+    assert docs.tabs.tabText(_keys(docs).index(export_tab_key(node.id))) == "现场.ovkml · 出图"
+    assert session_for(node.id).viewport is None
+
+    map_idx = _keys(docs).index(preview_tab_key(node.id))
+    docs.close_tab_at(map_idx)
+
+    assert preview_tab_key(node.id) not in _keys(docs)
+    assert export_tab_key(node.id) not in _keys(docs)
+    from fx.features.map.presentation.sheet_session import _SESSIONS
+
+    assert node.id not in _SESSIONS
 
 
 def test_close_all_tabs_keeps_navigation_panel(window: MainWindow) -> None:

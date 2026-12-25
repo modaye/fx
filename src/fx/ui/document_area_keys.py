@@ -11,6 +11,7 @@ __all__ = [
     "TAB_KEY_PROPERTY",
     "TAB_KEY_TASK_CENTER",
     "TAB_KEY_WORKSPACE_FILTER",
+    "export_tab_key",
     "folder_tab_key",
     "node_id_for_tab_key",
     "preview_tab_key",
@@ -23,6 +24,7 @@ TAB_KEY_TASK_CENTER = "fx_generation_task_center"
 
 _FOLDER_PREFIX = "folder:"
 _PREVIEW_PREFIX = "preview:"
+_EXPORT_PREFIX = "export:"
 
 
 def folder_tab_key(folder_id: str, *, projection_anchor: str | None = None) -> str:
@@ -41,8 +43,13 @@ def preview_tab_key(node_id: str) -> str:
     return f"{_PREVIEW_PREFIX}{node_id}"
 
 
+def export_tab_key(node_id: str) -> str:
+    """同一份地图的出图 Tab 唯一键。一份文件只保留一页出图。"""
+    return f"{_EXPORT_PREFIX}{node_id}"
+
+
 def node_id_for_tab_key(key: object) -> str | None:
-    """从 ``folder:`` / ``preview:`` 键中取出节点 id；固定功能页返回 ``None``。"""
+    """从 ``folder:`` / ``preview:`` / ``export:`` 键中取出节点 id；固定功能页返回 ``None``。"""
     if not isinstance(key, str):
         return None
     if key.startswith("folder-ref:"):
@@ -52,4 +59,6 @@ def node_id_for_tab_key(key: object) -> str | None:
         return key[len(_FOLDER_PREFIX) :]
     if key.startswith(_PREVIEW_PREFIX):
         return key[len(_PREVIEW_PREFIX) :]
+    if key.startswith(_EXPORT_PREFIX):
+        return key[len(_EXPORT_PREFIX) :]
     return None

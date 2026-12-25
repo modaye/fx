@@ -22,8 +22,8 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
 from fx.persistence.session import catalog_engine, init_catalog_db
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
-from fx.storage.port import StoragePort
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+from fx.core.storage.blob_store import StoragePort
 from fx.ui.file_icon_registry import FileIconRegistry
 from fx.ui.tree_model import VfsTreeModel
 from fx.ui.vfs_drop_tree_view import VfsDropTreeView

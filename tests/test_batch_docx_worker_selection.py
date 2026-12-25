@@ -11,8 +11,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from fx.services.template_engine.base import TemplateFormat
-from fx.ui.workers.batch_docx_generation_worker import (
+from fx.core.document.templates.base import TemplateFormat
+from fx.features.batch_generation.presentation.generation_worker import (
     BatchDocxGenerationWorker,
     GenerationRowsEmptyError,
 )

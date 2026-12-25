@@ -12,9 +12,9 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import spec_from_extra
-from fx.services.directory_visibility import DirectoryVisibilityPolicy
-from fx.services.reference_directory import ReferenceDirectoryService
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.directory_visibility import DirectoryVisibilityPolicy
+from fx.core.vfs.reference_directory import ReferenceDirectoryService
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.file_icon_registry import FileIconRegistry
 from fx.ui.icons import Icons
 from fx.ui.node_display import format_local_datetime, human_size, type_label
@@ -142,6 +142,9 @@ class FolderTableModel(QAbstractTableModel):
             rows = list(self._vfs.list_children_ordered(self._folder_id))
             if self._visibility is not None:
                 rows = self._visibility.filter_nodes(rows, self._vfs)
+        from fx.features.map.application.api import visible_nodes
+
+        rows = visible_nodes(rows)
         self._all_rows = rows
         self._apply_filter()
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from fx.services.cert_local_folder import extract_local_folder, scan_local_folder
+from fx.features.certificates.infrastructure.local_folder import extract_local_folder, scan_local_folder
 from fx_certscan.cert_profile import default_profile_set
 from fx_certscan.report import RESULT_FOLDER_NAME
 from fx_certscan.rules import RuleSet

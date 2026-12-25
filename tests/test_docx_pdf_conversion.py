@@ -38,6 +38,10 @@ class _FakeWorker(QObject):
     def isRunning(self) -> bool:  # noqa: N802
         return self.running
 
+    def requestInterruption(self) -> None:  # noqa: N802
+        """产品代码在 shutdown 时会请求中断；桩记下调用即可。"""
+        self.interruption_requested = True
+
     def wait(self, msecs: int = 0) -> bool:  # noqa: N802
         self.running = False
         self.waited_for = msecs

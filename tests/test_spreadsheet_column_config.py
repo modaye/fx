@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtCore import QEventLoop, QSortFilterProxyModel, QTimer
 from PySide6.QtWidgets import QTableView
 
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.models.dataframe_table_model import DataFrameTableModel
 from fx.ui.qt_lifetime import is_alive
 from fx.ui.tabs.spreadsheet_columns import (

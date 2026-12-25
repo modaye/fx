@@ -35,20 +35,54 @@ def _read_qss_if_exists(path: Path) -> str:
         return ""
 
 
+# 样式表里的占位符 → ``resources/icons`` 下的文件名。
+# Qt 的 ``url()`` 不会按包路径解析，加载时换成绝对路径。
+_ICON_TOKENS: dict[str, str] = {
+    "@fx-checkbox-check": "checkbox-check.svg",
+    "@fx-checkbox-dash": "checkbox-dash.svg",
+    "@fx-tab-close-hover": "tab-close-hover.svg",
+    "@fx-tab-close": "tab-close.svg",
+}
+
+
+def _bind_icon_tokens(qss: str) -> str:
+    """把样式表里的图标占位符换成包内 SVG 绝对路径。
+
+    自定义 ``QCheckBox::indicator`` 与 ``QTabBar::close-button`` 不再走系统绘制，
+    勾、短横和关闭叉号都要由样式表的 ``image`` 提供。图标缺失时留空。
+    先替换较长的 ``@fx-tab-close-hover``，避免被 ``@fx-tab-close`` 截断。
+    """
+    icons_dir = package_resources_dir() / "icons"
+    for token, filename in _ICON_TOKENS.items():
+        icon = icons_dir / filename
+        target = icon.resolve().as_posix() if icon.is_file() else ""
+        qss = qss.replace(token, target)
+    return qss
+
+
+def _stylesheet_from_package(*filenames: str) -> str:
+    """按文件名拼接包内 QSS；``style.qss`` 会绑定复选框图标路径。"""
+    res = package_resources_dir()
+    parts: list[str] = []
+    for name in filenames:
+        text = _read_qss_if_exists(res / name)
+        if name == "style.qss":
+            text = _bind_icon_tokens(text)
+        if text.strip():
+            parts.append(text)
+    return "\n".join(parts)
+
+
 def apply_light_stylesheet(app: QApplication) -> None:
     """加载浅色 ``style.qss`` 与 ``license.qss``；文件缺失时静默跳过。"""
-    res = package_resources_dir()
-    parts = [_read_qss_if_exists(res / "style.qss"), _read_qss_if_exists(res / "license.qss")]
-    combined = "\n".join(p for p in parts if p.strip())
+    combined = _stylesheet_from_package("style.qss", "license.qss")
     if combined:
         app.setStyleSheet(combined)
 
 
 def apply_license_stylesheet(app: QApplication) -> None:
     """仅加载注册相关样式（用于尚未加载完整主题时）。"""
-    base = _read_qss_if_exists(package_resources_dir() / "style.qss")
-    license_qss = _read_qss_if_exists(package_resources_dir() / "license.qss")
-    combined = "\n".join(p for p in (base, license_qss) if p.strip())
+    combined = _stylesheet_from_package("style.qss", "license.qss")
     if combined:
         app.setStyleSheet(combined)
 

@@ -6,17 +6,17 @@ import math
 
 from PySide6.QtCore import QPointF
 
-from fx.services.ovital import GeometryKind, MapDocument, MapFeature, MapPart, read_ovital_bytes
-from fx.services.ovital.model import SourceCrs
-from fx.services.ovital.projection import (
+from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, read_ovital_bytes
+from fx.features.map.infrastructure.ovital.model import SourceCrs
+from fx.features.map.infrastructure.ovital.projection import (
     MapCamera,
     WebMercatorProjector,
     parse_source_crs,
     tile_mercator_bounds,
     zoom_for_scale,
 )
-from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
-from fx.ui.widgets.ovital_tile_layer import tile_draw_transform
+from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
+from fx.features.map.presentation.widgets.tile_layer import tile_draw_transform
 
 _GUANGYUAN = (105.9, 31.84)
 

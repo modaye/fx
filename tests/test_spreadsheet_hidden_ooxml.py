@@ -7,12 +7,12 @@ from io import BytesIO
 import pytest
 from openpyxl import Workbook
 
-from fx.services.excel.hidden_columns import (
+from fx.core.document.excel.hidden_columns import (
     drop_hidden_excel_columns_bytes,
     excel_hidden_column_0based_indexes_bytes,
     excel_hidden_column_0based_indexes_workbook,
 )
-from fx.services.excel.service import SpreadsheetService
+from fx.core.document.excel.service import SpreadsheetService
 
 
 def _workbook_bytes_with_hidden_column_b() -> bytes:

@@ -1,6 +1,6 @@
 """用系统默认程序打开虚拟节点。
 
-「同一节点重复打开时复用已登记的临时副本」是 :class:`~fx.services.external_edit.ExternalEditService`
+「同一节点重复打开时复用已登记的临时副本」是 :class:`~fx.presentation.adapters.qt_external_edit.ExternalEditService`
 的职责，而读字节、状态栏提示与失败弹窗属于界面装配，因此这里把两者串起来：错误通过回调交回
 调用方展示，本模块不依赖任何对话框类型。
 """
@@ -11,9 +11,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from fx.services.external_edit import ExternalEditService
-from fx.services.external_edit.service import RegisteredCopyOutcome
-from fx.services.workspace_session import WorkspaceSession
+from fx.presentation.adapters.qt_external_edit import ExternalEditService
+from fx.core.external_edit.types import RegisteredCopyOutcome
+from fx.core.workspace.session import WorkspaceSession
 from fx.ui.components.status_bar import AppStatusBar
 from fx.ui.system_open import open_local_default, write_temp_copy
 

@@ -10,10 +10,10 @@ import pandas as pd
 import pytest
 from docx.opc.exceptions import PackageNotFoundError
 
-from fx.services.batch_docx.paths import workspace_cache_dir
-from fx.services.batch_docx.renderer import BatchDocxRowRenderer
-from fx.services.batch_docx.service import BatchDocxGenerationService
-from fx.services.virtual_fs import ROOT_NODE_ID, VirtualFsService
+from fx.features.batch_generation.infrastructure.batch_docx.paths import workspace_cache_dir
+from fx.features.batch_generation.infrastructure.batch_docx.renderer import BatchDocxRowRenderer
+from fx.features.batch_generation.infrastructure.batch_docx.service import BatchDocxGenerationService
+from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 _TEMPLATE_CELL = "t.docx"
 

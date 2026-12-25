@@ -8,20 +8,21 @@ import pandas as pd
 from PySide6.QtCore import QThread, Signal
 
 from fx.domain.template_generation import template_cell_suffix
-from fx.services.template_marker_validation import (
+from fx.features.batch_generation.application.api import (
     TemplateMarkerValidationResult,
-    TemplateMarkerValidationService,
+    create_template_marker_validation_service,
 )
-from fx.services.virtual_fs import VirtualFsService
-from fx.services.workspace_catalog import open_workspace_vfs
+from fx.core.vfs.service import VirtualFsService
+from fx.core.workspace.catalog import open_workspace_vfs
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
-class TemplateMarkerValidationWorker(QThread):
-    """在独立 catalog 会话中执行 :class:`TemplateMarkerValidationService`。"""
+class TemplateMarkerValidationWorker(QThread, TaskBoundMixin):
+    """在独立 catalog 会话中执行模板标记校验。"""
 
     progress = Signal(int, int, str)
     finished_ok = Signal(object)
-    """成功完成时携带 :class:`~fx.services.template_marker_validation.TemplateMarkerValidationResult`。"""
+    """成功完成时携带 :class:`~fx.features.batch_generation.application.api.TemplateMarkerValidationResult`。"""
     failed = Signal(str)
 
     def __init__(
@@ -44,12 +45,15 @@ class TemplateMarkerValidationWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            with open_workspace_vfs(self._root) as vfs:
+            with open_workspace_vfs(self._root, **self.guarded_vfs_open(None)) as vfs:
                 self._run_with_vfs(vfs)
         except Exception as e:  # noqa: BLE001
-            if self.isInterruptionRequested():
-                self.finished_ok.emit(self._cancelled_result())
+            if self.is_cancel_requested():
+                result = self._cancelled_result()
+                self.note_cancelled()
+                self.finished_ok.emit(result)
             else:
+                self.note_failure(str(e))
                 self.failed.emit(str(e))
 
     def _cancelled_result(self) -> TemplateMarkerValidationResult:
@@ -63,7 +67,7 @@ class TemplateMarkerValidationWorker(QThread):
         )
 
     def _run_with_vfs(self, vfs: VirtualFsService) -> None:
-        svc = TemplateMarkerValidationService(self._root)
+        svc = create_template_marker_validation_service(self._root)
         if len(self._tpl_cols) <= 1:
             column = self._tpl_cols[0] if self._tpl_cols else ""
             result = svc.run(
@@ -74,11 +78,20 @@ class TemplateMarkerValidationWorker(QThread):
                 template_column=column,
                 data_source_name=self._data_label,
                 progress=self._emit_progress,
-                interrupt_check=lambda: self.isInterruptionRequested(),
+                interrupt_check=self.is_cancel_requested,
             )
+            if result.cancelled or self.is_cancel_requested():
+                self.note_cancelled()
+            else:
+                self.note_success(result)
             self.finished_ok.emit(result)
             return
-        self.finished_ok.emit(self._run_many_columns(vfs, svc))
+        many = self._run_many_columns(vfs, svc)
+        if many.cancelled or self.is_cancel_requested():
+            self.note_cancelled()
+        else:
+            self.note_success(many)
+        self.finished_ok.emit(many)
 
     def _emit_progress(self, current: int, total: int, message: str) -> None:
         self.progress.emit(current, total, message)
@@ -86,7 +99,7 @@ class TemplateMarkerValidationWorker(QThread):
     def _run_many_columns(
         self,
         vfs: VirtualFsService,
-        svc: TemplateMarkerValidationService,
+        svc: object,
     ) -> TemplateMarkerValidationResult:
         """每个勾选行校验所有已对上、且单元格里有模板的列，再合并成一行结果。"""
         grouped: dict[str, list[int]] = {column: [] for column in self._tpl_cols}
@@ -122,7 +135,7 @@ class TemplateMarkerValidationWorker(QThread):
                 row_indices=rows,
                 template_column=column,
                 data_source_name=self._data_label,
-                interrupt_check=lambda: self.isInterruptionRequested(),
+                interrupt_check=self.is_cancel_requested,
             )
             if part.cancelled:
                 cancelled = True

@@ -10,13 +10,18 @@ from typing import Protocol
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QPushButton, QWidget
 
 from fx.domain.goal_seek import MatchedGoalSeek, match_presets_to_headers
-from fx.services.excel.header import detect_excel_header_layout
-from fx.services.excel_goal_seek_service import model_row_indices_to_excel_rows
-from fx.services.excel_metadata import is_workbook_extension
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.document.excel.header import detect_excel_header_layout
+from fx.core.document.excel.goal_seek import model_row_indices_to_excel_rows
+from fx.core.document.excel.metadata import is_workbook_extension
+from fx.core.events.workspace_types import (
+    Origin,
+    origin,
+)
+from fx.core.vfs.service import VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.user_preferences import read_goal_seek_presets
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
 from fx.ui.workers.excel_goal_seek_worker import ExcelGoalSeekWorker
 
 __all__ = ["SpreadsheetGoalSeekController", "goal_seek_button_label"]
@@ -91,7 +96,9 @@ class SpreadsheetGoalSeekController:
         self._actions = actions
         self._layout = layout
         self._worker: ExcelGoalSeekWorker | None = None
+        self._task_id: str | None = None
         self._buttons: dict[str, QPushButton] = {}
+        self._alive = True
 
     def is_running(self) -> bool:
         worker = self._worker
@@ -209,14 +216,23 @@ class SpreadsheetGoalSeekController:
 
         def on_failed(message: str) -> None:
             self._worker = None
+            if not self._alive:
+                return
             self._set_buttons_enabled(True)
             status_bar.fail_task(task_id, message)
             QMessageBox.warning(anchor, "变量求解失败", message)
 
         def on_finished_ok(new_bytes: bytes, ok: int, fail: int) -> None:
+            cancelled = worker.is_cancel_requested()
             self._worker = None
+            if cancelled or not self._alive:
+                if cancelled and self._alive:
+                    self._set_buttons_enabled(True)
+                    status_bar.fail_task(task_id, "已取消")
+                return
             try:
-                sheet.vfs.write_file_bytes(sheet.node_id, new_bytes)
+                with origin(Origin.GOAL_SEEK):
+                    sheet.vfs.write_file_bytes(sheet.node_id, new_bytes)
                 host = sheet.feature_host()
                 if external_path is None:
                     host.push_bytes_to_external_temp(sheet.node_id, new_bytes)
@@ -254,17 +270,46 @@ class SpreadsheetGoalSeekController:
         worker.failed.connect(on_failed)
         worker.finished_ok.connect(on_finished_ok)
         worker.finished.connect(self._forget_worker)
+        self._task_id = task_id
+        board = getattr(sheet.feature_host(), "background_tasks", None)
+        if board is not None:
+            board.register(task_id, lambda _task_id, current=worker: request_worker_cancel(current))
+            board.track(
+                task_id,
+                name=title,
+                cancellable=True,
+                workspace_bound=True,
+                running=self.is_running,
+                worker=worker,
+            )
         worker.start()
 
     def shutdown(self) -> None:
         """关闭表格页时停掉尚未结束的求解。"""
+        self._alive = False
         worker = self._worker
-        if worker is not None and worker.isRunning():
-            worker.requestInterruption()
-            worker.wait(30_000)
         self._worker = None
+        if worker is None:
+            return
+        for signal in (worker.progress, worker.failed, worker.finished_ok):
+            try:
+                signal.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        if worker.isRunning():
+            request_worker_cancel(worker)
+            if not worker.wait(5000):
+                worker.setParent(None)
+                worker.finished.connect(worker.deleteLater)
+                return
+        worker.deleteLater()
 
     def _forget_worker(self) -> None:
+        task_id = self._task_id
+        board = getattr(self._sheet.feature_host(), "background_tasks", None)
+        if board is not None and task_id is not None:
+            board.unregister(task_id)
+        self._task_id = None
         self._worker = None
 
     def _set_buttons_enabled(self, enabled: bool) -> None:

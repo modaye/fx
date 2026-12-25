@@ -10,9 +10,9 @@ from collections.abc import Callable, Collection
 
 from fx.domain.dtos import NodeDTO
 from fx.domain.reference_directory import ReferenceDirSpec, spec_from_extra
-from fx.services.reference_directory import ReferenceDirectoryService
-from fx.services.reference_live_table import live_tables
-from fx.services.virtual_fs import VirtualFsService
+from fx.core.vfs.reference_directory import ReferenceDirectoryService
+from fx.core.vfs.reference_live_table import live_tables
+from fx.core.vfs.service import VirtualFsService
 
 
 class ReferenceProjection:
@@ -215,7 +215,9 @@ class ReferenceProjection:
         node = self._vfs().get(target_id)
         if node is None or not node.is_folder:
             return []
-        children = self._filter(self._vfs().list_children_ordered(target_id))
+        from fx.features.map.application.api import visible_nodes
+
+        children = visible_nodes(self._filter(self._vfs().list_children_ordered(target_id)))
         return [child.id for child in children]
 
     def _anchor_specs(self) -> list[tuple[str, ReferenceDirSpec]]:

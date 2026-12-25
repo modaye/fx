@@ -14,6 +14,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from layer.paths import system_directml_path
+
 
 @dataclass(frozen=True)
 class ShareLayout:
@@ -29,7 +31,10 @@ class ShareLayout:
         "fx-license",
         "fx-certscan",
         "fx-docxtpl",
+        "thirdparty",
     )
+    """要带走的目录。``thirdparty`` 是 pyproject 里 path 依赖的预编译 wheel，
+    缺了它 ``uv sync`` 会直接失败。"""
     resource_dirs: tuple[str, ...] = (
         "runtime/oar-ocr-json",
         "poppler-24.02.0",
@@ -98,8 +103,16 @@ class OarRuntimeSync:
         for dll in sorted(release_dir.glob("*.dll")):
             if not dll.is_file():
                 continue
-            if dll.stat().st_size <= 0:
-                print(f"跳过空 DLL（避免挡住系统库）: {dll}", file=sys.stderr)
+            if not dll.exists() or dll.stat().st_size <= 0:
+                # 空文件或断开的链接不能带进运行时：它会挡住系统库。
+                # DirectML 可用 ort 缓存或系统自带的那份补上。
+                donor = system_directml_path() if dll.name.lower() == "directml.dll" else None
+                if donor is None:
+                    print(f"跳过空 DLL（避免挡住系统库）: {dll}", file=sys.stderr)
+                    continue
+                print(f"release 里的 {dll.name} 是空文件，改用系统库: {donor}", file=sys.stderr)
+                self._copy_runtime_file(donor, runtime_dir / dll.name)
+                wanted.add(dll.name)
                 continue
             self._copy_runtime_file(dll, runtime_dir / dll.name)
             wanted.add(dll.name)
