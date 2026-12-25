@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from fx.features.map.infrastructure.ovital.errors import OvitalFormatError
+from fx.features.map.domain.errors import OvitalFormatError
 from fx.features.map.infrastructure.ovital.model import MapDocument
 from fx.features.map.infrastructure.ovital.ovkml import read_ovkml_bytes
 from fx.features.map.infrastructure.ovital.ovobj import read_ovobj_bytes

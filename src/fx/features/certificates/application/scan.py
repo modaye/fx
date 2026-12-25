@@ -26,12 +26,6 @@ from pathlib import Path
 from loguru import logger
 
 from fx.domain.dtos import NodeDTO
-from fx.features.certificates.infrastructure.export_options import cert_scan_fit_columns
-from fx.features.certificates.infrastructure.result_folder import (
-    RESULT_FOLDER_NAME,
-    ensure_result_folder,
-    node_is_inside_result_folder,
-)
 from fx.features.certificates.domain.scan_result import CertScanTaskResult
 from fx.features.document_ops.application.api import (
     DocxCertificateText,
@@ -51,6 +45,7 @@ __all__ = [
     "DOCX_SUFFIXES",
     "CertScanCancelledError",
     "CertScanOptions",
+    "cert_scan_fit_columns",
     "collect_image_files_in_subtree",
     "collect_scan_targets_in_subtree",
     "document_lines",
@@ -58,6 +53,13 @@ __all__ = [
     "judge_docx_bytes",
     "run_cert_scan",
 ]
+
+
+def cert_scan_fit_columns() -> bool:
+    """扫描报告是否按内容收窄列宽。经结果 Port 读取，便于测试替换。"""
+    from fx.features.certificates.composition import result_port
+
+    return result_port().scan_fit_columns()
 
 
 DOCX_SUFFIXES: frozenset[str] = frozenset({".docx", ".docm"})
@@ -199,16 +201,19 @@ def _iter_candidate_nodes(
     include_docx: bool,
 ) -> Iterator[NodeDTO]:
     """遍历子树中的候选文件节点（图片，以及可选的 Word 文档）。"""
-    from fx.services.reference_directory import ReferenceDirectoryService
+    from fx.features.certificates.composition import result_port, scope_port
 
-    scope = ReferenceDirectoryService(vfs)
-    for node_id in scope.content_node_ids(folder_id):
+    scope = scope_port()
+    results = result_port()
+    for node_id in scope.content_node_ids(vfs, folder_id):
         if _is_under_skipped(node_id, vfs, skip_ids):
             continue
         node = vfs.get(node_id)
         if node is None or not node.is_file:
             continue
-        if node_is_inside_result_folder(vfs, node_id, stop_at=scope.operation_stop_id(folder_id)):
+        if results.node_is_inside_result_folder(
+            vfs, node_id, stop_at=scope.operation_stop_id(vfs, folder_id)
+        ):
             continue
         if is_supported_image(Path(node.name)) or (
             include_docx and is_supported_docx(node.name)
@@ -955,12 +960,16 @@ def _write_report_into_vfs(
         return
 
     try:
-        result_folder_id, container_id = ensure_result_folder(vfs, folder_id)
+        from fx.features.certificates.composition import result_port
+
+        result_folder_id, container_id = result_port().ensure_result_folder(vfs, folder_id)
         node = vfs.create_file(result_folder_id, report_name, payload)
     except Exception as exc:  # noqa: BLE001
         logger.warning("证件扫描报告写入工作区失败: {}", exc)
         return
-    result.report_display_path = f"{RESULT_FOLDER_NAME}/{node.name}"
+    from fx.features.certificates.composition import result_port
+
+    result.report_display_path = f"{result_port().result_folder_name()}/{node.name}"
     result.report_node_id = node.id
     # 结果文件夹和它的父节点都要刷新，新建的目录和里面的 xlsx 才会出现在树上
     result.report_parent_id = result_folder_id

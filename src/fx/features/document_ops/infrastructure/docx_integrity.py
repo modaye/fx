@@ -2,31 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from io import BytesIO
 
 from fx.domain.dtos import NodeDTO
 from fx.core.vfs.service import VirtualFsService
-
-
-@dataclass(slots=True)
-class DocxIntegrityTaskResult:
-    """
-    文件夹 Word 校验任务结果，供任务中心展示逐文件状态。
-
-    ``row_details``：仅含异常文件；每项为 ``(序号 0-based, 状态, 工作区内完整虚拟路径)``。
-    ``row_detail_node_ids``：与 ``row_details`` 等长的 VFS 节点 id（供在树中定位）。
-    """
-
-    folder_display_path: str
-    total: int
-    processed: int
-    ok_count: int
-    bad_count: int
-    cancelled: bool = False
-    row_details: list[tuple[int, str, str]] = field(default_factory=list)
-    row_detail_node_ids: list[str | None] = field(default_factory=list)
-
+from fx.features.document_ops.application.dtos import DocxIntegrityTaskResult
 
 def is_docx_bytes_healthy(data: bytes) -> bool:
     """

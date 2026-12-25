@@ -31,7 +31,7 @@ from typing import Any
 
 from loguru import logger
 
-from fx.features.map.infrastructure.ovital.errors import OvitalDecodeError, OvitalFormatError
+from fx.features.map.domain.errors import OvitalDecodeError, OvitalFormatError
 from fx.features.map.infrastructure.ovital.model import (
     GeometryKind,
     MapDocument,
@@ -40,7 +40,7 @@ from fx.features.map.infrastructure.ovital.model import (
     SourceCrs,
 )
 from fx.features.map.infrastructure.ovital.ovobj_pyovobj import read_ovobj_via_pyovobj, try_decompress_ovobj
-from fx.features.map.infrastructure.ovital.projection import describe_crs
+from fx.features.map.domain.projection import describe_crs
 
 __all__ = ["read_ovobj_bytes"]
 

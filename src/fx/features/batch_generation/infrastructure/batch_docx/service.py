@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
 from loguru import logger
 
 from fx.domain.template_generation import DEFAULT_OUTPUT_NAME_RULE
+from fx.features.batch_generation.application.dtos import BatchDocxBatchResult
 from fx.features.batch_generation.infrastructure.batch_docx.output import (
     derive_rel_dirs_and_fname,
     output_parent_for_relative_dirs,
@@ -78,25 +78,6 @@ def user_facing_row_error(exc: BaseException) -> str:
     if row_prefix:
         return f"{row_prefix}生成失败，请检查模板与输出设置。"
     return "生成失败，请检查模板与输出设置。"
-
-
-@dataclass
-class BatchDocxBatchResult:
-    """
-    单次批量任务的统计结果。
-
-    ``row_details``：每项为 ``(数据表行号 0-based, 状态, 说明)``，与勾选行处理顺序一致。
-
-    ``cancelled``：用户在处理中途请求中断（未处理行不再执行）。
-    """
-
-    success: int = 0
-    skipped: int = 0
-    failed: int = 0
-    errors: list[tuple[int, str]] = field(default_factory=list)
-    created_node_ids: list[str] = field(default_factory=list)
-    row_details: list[tuple[int, str, str]] = field(default_factory=list)
-    cancelled: bool = False
 
 
 class BatchDocxGenerationService:

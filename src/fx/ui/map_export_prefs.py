@@ -17,8 +17,8 @@ from PySide6.QtGui import QImage
 
 from fx.paths import get_app_data_dir
 from fx.presentation.adapters.qt_settings import user_settings
-from fx.features.map.application.api import ALLOWED_SUFFIXES
-from fx.features.map.application.api import TextStyle
+from fx.features.map.presentation.drawing import ALLOWED_SUFFIXES
+from fx.features.map.presentation.drawing import TextStyle
 
 __all__ = [
     "MapExportPreviewPrefs",
@@ -308,7 +308,7 @@ def _legend_cell_rows(value: object) -> tuple[tuple[str, str, str, str, str, flo
         if not kind or role not in {"marker", "place", "line", "north"}:
             continue
         if role == "marker":
-            from fx.features.map.application.api import canonical_marker_kind
+            from fx.features.map.presentation.drawing import canonical_marker_kind
 
             kind = canonical_marker_kind(kind)
         rows.append((kind, str(item[1]), role, str(item[3]), str(item[4]), width))

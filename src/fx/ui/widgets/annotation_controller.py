@@ -41,7 +41,7 @@ from fx.features.map.application.api import (
     SymbolDefinition,
     new_annotation_id,
 )
-from fx.features.map.application.api import SymbolLibrary
+from fx.features.map.presentation.drawing import SymbolLibrary
 from fx.features.map.drawing.annotation_painter import length_label_rect, paint_lines, paint_pins
 
 __all__ = ["AnnotationController", "InteractionMode"]

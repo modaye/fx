@@ -14,7 +14,7 @@ from pathlib import Path
 from xml.etree.ElementTree import Element
 
 from fx.features.map.infrastructure.map_annotations.kml_store import is_owned_annotation_folder
-from fx.features.map.infrastructure.ovital.errors import OvitalDecodeError, OvitalFormatError
+from fx.features.map.domain.errors import OvitalDecodeError, OvitalFormatError
 from fx.features.map.infrastructure.ovital.model import (
     FeatureStyle,
     GeometryKind,
@@ -22,7 +22,7 @@ from fx.features.map.infrastructure.ovital.model import (
     MapFeature,
     MapPart,
 )
-from fx.features.map.infrastructure.ovital.projection import describe_crs, parse_source_crs
+from fx.features.map.domain.projection import describe_crs, parse_source_crs
 
 __all__ = ["read_ovkml_bytes"]
 

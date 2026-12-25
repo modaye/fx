@@ -23,8 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from fx.features.map.application.api import SymbolDefinition
-from fx.features.map.application.api import SymbolLibrary
-from fx.features.map.application.api import (
+from fx.features.map.presentation.drawing import SymbolLibrary
+from fx.features.map.presentation.drawing import (
     LEGEND_CELLS,
     LegendCell,
     canonical_marker_kind,
