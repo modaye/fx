@@ -38,13 +38,12 @@ from fx.features.map.application.api import (
 )
 from fx.features.map.presentation.drawing import default_symbol_library
 from fx.features.map.application.api import MapDocument, SourceCrs
-from fx.features.crossing_net.application.api import has_feature
+from fx.features.crossing_net.application.api import has_feature, read_scene_rules
 from fx.core.vfs.service import VirtualFsService
 from fx.core.events.workspace_types import (
     Origin,
     origin,
 )
-from fx.features.crossing_net.presentation.prefs import read_scene_rules
 from fx.presentation.ports.host import HostShell, HostSignals
 from fx.features.map.presentation.legend_sync import sync_library_from_session
 from fx.features.map.presentation.pin_names import set_pin_group_names_visible, set_pin_name_visible
