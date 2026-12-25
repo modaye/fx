@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from loguru import logger
 
 from fx.core.document.image.codec import ImageCodec, ImageCodecError, ImageFormat
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class ImageDecodeWorker(QThread, TaskBoundMixin):

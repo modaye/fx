@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
-from fx.ui.background_tasks import BackgroundTaskBoard
+from fx.presentation.adapters.qt_task_runtime import BackgroundTaskBoard
 from fx.ui.main_window import MainWindow
 
 

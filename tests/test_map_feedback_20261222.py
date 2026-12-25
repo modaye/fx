@@ -26,9 +26,9 @@ from fx.features.map.infrastructure.map_export.renderer import (
 from fx.features.map.infrastructure.map_export.sheet_edit import SheetFacts, SheetPlace, SheetView
 from fx.features.map.infrastructure.map_export.sheet_edit import category_line_key, construction_visible_line_keys
 from fx.features.map.infrastructure.ovital import GeometryKind, MapDocument, MapFeature, MapPart, SourceCrs
-from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings
-from fx.ui.widgets.annotation_controller import AnnotationController
-from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+from fx.features.map.presentation.dialogs.export_settings_dialog import MapExportSettings
+from fx.features.map.presentation.widgets.annotation_controller import AnnotationController
+from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 
 def _document() -> MapDocument:
@@ -543,7 +543,7 @@ def test_surrounding_query_uses_quad_corners_not_aabb() -> None:
     """走廊放平后，周边查询按斜框四角取经纬度范围，不用外接盒。"""
     from fx.features.map.infrastructure.map_export import ExportOptions
     from fx.features.map.infrastructure.ovital.projection import mercator_to_lonlat
-    from fx.ui.workers.map_export_worker import surrounding_query_bounds
+    from fx.features.map.presentation.workers.map_export_worker import surrounding_query_bounds
 
     quad = (
         (100.0, 180.0),
@@ -569,7 +569,7 @@ def test_surrounding_query_uses_quad_corners_not_aabb() -> None:
 
 def test_inner_viewport_reuses_cached_surroundings() -> None:
     """新框还落在上次取过的范围里时，周边要素可以沿用。"""
-    from fx.ui.workers.map_export_worker import query_bounds_cover
+    from fx.features.map.presentation.workers.map_export_worker import query_bounds_cover
 
     cached = (105.80, 32.40, 105.90, 32.50)
     inner = (105.83, 32.42, 105.86, 32.46)
@@ -582,8 +582,8 @@ def test_inner_viewport_reuses_cached_surroundings() -> None:
 def test_old_empty_name_prefs_use_construction_defaults(qapp) -> None:  # noqa: ARG001
     """旧偏好没写过名称隐藏键时，打开地图仍按施工图关掉塔号和村庄名。"""
     from fx.features.map.infrastructure.map_export.name_visibility import KEY_TOWERS, place_name_key
-    from fx.ui.map_export_prefs import MapExportPreviewPrefs, save_map_export_preview_prefs
-    from fx.ui.map_sheet_session import MapSheetSession
+    from fx.features.map.presentation.export_prefs import MapExportPreviewPrefs, save_map_export_preview_prefs
+    from fx.features.map.presentation.sheet_session import MapSheetSession
 
     save_map_export_preview_prefs(MapExportPreviewPrefs(hidden_name_keys=(), show_labels=True))
     session = MapSheetSession("prefs-migrate", load_prefs=True)

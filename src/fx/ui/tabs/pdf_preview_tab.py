@@ -11,12 +11,12 @@ from PySide6.QtWidgets import QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 from fx.core.vfs.service import VirtualFsService
 from fx.core.external_edit.types import ExternalEditCommit
 from fx.ui.external_edit_client import ExternalEditClient
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
 from fx.ui.widgets.pdf_viewer_panel import PdfViewerPanel
-from fx.ui.background_tasks import attach_task_worker
-from fx.ui.worker_lifecycle import release_qthread
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
+from fx.presentation.adapters.qt_worker_lifecycle import release_qthread
 from fx.ui.workers.pdf_preview_prepare_worker import PdfPreviewPrepareWorker
 
 

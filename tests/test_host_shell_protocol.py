@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.main_window import MainWindow
 
 

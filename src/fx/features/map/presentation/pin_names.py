@@ -11,8 +11,8 @@ from fx.features.map.presentation.drawing import (
     KEY_PINS,
     pin_key,
 )
-from fx.ui.map_sheet_session import MapSheetSession
-from fx.ui.widgets.annotation_controller import AnnotationController
+from fx.features.map.presentation.sheet_session import MapSheetSession
+from fx.features.map.presentation.widgets.annotation_controller import AnnotationController
 
 __all__ = ["set_pin_group_names_visible", "set_pin_name_visible"]
 

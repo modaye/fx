@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from fx.features.map.infrastructure.map_annotations.symbols import default_symbol_library
 from fx.features.map.infrastructure.map_export.sheet_edit import MARKER_SIZE, canonical_marker_kind
-from fx.ui.map_legend_sync import sync_library_from_session
-from fx.ui.map_sheet_session import MapSheetSession
+from fx.features.map.presentation.legend_sync import sync_library_from_session
+from fx.features.map.presentation.sheet_session import MapSheetSession
 
 
 def _session() -> MapSheetSession:

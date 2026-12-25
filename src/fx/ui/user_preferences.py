@@ -7,16 +7,21 @@ import json
 from PySide6.QtGui import QColor
 
 from fx.presentation.adapters.qt_settings import user_settings
-
-from fx.domain.file_conflict import (
-    FileConflictStrategy,
-    normalize_file_conflict_strategy,
+from fx.presentation.settings_values import (
+    read_cert_extract_excel_autofit as _store_read_cert_extract_excel_autofit,
+    read_cert_result_reveal_in_explorer as _store_read_cert_result_reveal_in_explorer,
+    read_cert_scan_excel_autofit as _store_read_cert_scan_excel_autofit,
+    read_cert_scan_include_docx_images as _store_read_cert_scan_include_docx_images,
+    read_document_generation_rules as _store_read_document_generation_rules,
+    read_file_conflict_strategy as _store_read_file_conflict_strategy,
+    read_layer_double_pdf_dpi as _store_read_layer_double_pdf_dpi,
 )
+
+from fx.domain.file_conflict import normalize_file_conflict_strategy
 from fx.domain.generation_rules import (
     DocumentGenerationRule,
     default_generation_rules,
     new_generation_rule_id,
-    rule_from_dict,
     rule_to_dict,
 )
 from fx.domain.goal_seek import (
@@ -148,9 +153,7 @@ def read_file_conflict_strategy() -> str:
 
     应用于新建文件/文件夹、本地导入、数据导入、合并写入、批量 Word 生成等路径。
     """
-    settings = user_settings()
-    raw = settings.value(_SETTINGS_KEY_FILE_CONFLICT, FileConflictStrategy.AUTO_RENAME)
-    return normalize_file_conflict_strategy(None if raw is None else str(raw))
+    return _store_read_file_conflict_strategy()
 
 
 def write_file_conflict_strategy(value: str) -> None:
@@ -178,9 +181,7 @@ def write_save_as_reveal_in_explorer(value: bool) -> None:
 
 def read_cert_result_reveal_in_explorer() -> bool:
     """证件检查或提取完成后，是否在文件资源管理器中选中结果（默认开启）。"""
-    settings = user_settings()
-    raw = settings.value(_SETTINGS_KEY_CERT_RESULT_REVEAL, True)
-    return _bool_from_settings(raw, True)
+    return _store_read_cert_result_reveal_in_explorer()
 
 
 def write_cert_result_reveal_in_explorer(value: bool) -> None:
@@ -191,12 +192,7 @@ def write_cert_result_reveal_in_explorer(value: bool) -> None:
 
 def read_layer_double_pdf_dpi() -> int:
     """读取双层 PDF 转换的栅格化 DPI（默认 300，限制在 72–1200）。"""
-    settings = user_settings()
-    raw = settings.value(_SETTINGS_KEY_LAYER_DOUBLE_PDF_DPI, _DEFAULT_LAYER_DOUBLE_PDF_DPI)
-    try:
-        return max(72, min(1200, int(str(raw).strip())))
-    except (TypeError, ValueError):
-        return _DEFAULT_LAYER_DOUBLE_PDF_DPI
+    return _store_read_layer_double_pdf_dpi()
 
 
 def write_layer_double_pdf_dpi(value: int) -> None:
@@ -323,9 +319,7 @@ def read_cert_scan_include_docx_images() -> bool:
 
     很多证件以「拍照后插入 Word」的方式归档，只扫独立图片会漏掉这类材料。
     """
-    settings = user_settings()
-    raw = settings.value(_SETTINGS_KEY_CERT_SCAN_DOCX_IMAGES, True)
-    return _bool_from_settings(raw, True)
+    return _store_read_cert_scan_include_docx_images()
 
 
 def write_cert_scan_include_docx_images(value: bool) -> None:
@@ -336,9 +330,7 @@ def write_cert_scan_include_docx_images(value: bool) -> None:
 
 def read_cert_scan_excel_autofit() -> bool:
     """有效期报告是否按单元格内容调整列宽（默认开启）。"""
-    settings = user_settings()
-    raw = settings.value(_SETTINGS_KEY_CERT_SCAN_EXCEL_AUTOFIT, True)
-    return _bool_from_settings(raw, True)
+    return _store_read_cert_scan_excel_autofit()
 
 
 def write_cert_scan_excel_autofit(value: bool) -> None:
@@ -349,9 +341,7 @@ def write_cert_scan_excel_autofit(value: bool) -> None:
 
 def read_cert_extract_excel_autofit() -> bool:
     """信息提取表是否按单元格内容调整列宽（默认开启）。"""
-    settings = user_settings()
-    raw = settings.value(_SETTINGS_KEY_CERT_EXTRACT_EXCEL_AUTOFIT, True)
-    return _bool_from_settings(raw, True)
+    return _store_read_cert_extract_excel_autofit()
 
 
 def write_cert_extract_excel_autofit(value: bool) -> None:
@@ -455,32 +445,7 @@ def write_goal_seek_presets(presets: list[GoalSeekPreset]) -> None:
 
 def read_document_generation_rules() -> list[DocumentGenerationRule]:
     """读取全局生成文档规则。还没保存过时返回内置的「模板文件」规则。"""
-    settings = user_settings()
-    raw = settings.value(_SETTINGS_KEY_GENERATION_RULES)
-    if raw is None or raw == "":
-        return default_generation_rules()
-    try:
-        if isinstance(raw, str):
-            data = json.loads(raw)
-        elif isinstance(raw, (list, tuple)):
-            data = list(raw)
-        else:
-            return default_generation_rules()
-    except (json.JSONDecodeError, TypeError):
-        return default_generation_rules()
-    if not isinstance(data, list):
-        return default_generation_rules()
-    out: list[DocumentGenerationRule] = []
-    seen: set[str] = set()
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        rule = rule_from_dict(item)
-        if rule is None or rule.id in seen:
-            continue
-        seen.add(rule.id)
-        out.append(rule)
-    return out if out else default_generation_rules()
+    return _store_read_document_generation_rules()
 
 
 def write_document_generation_rules(rules: list[DocumentGenerationRule]) -> None:

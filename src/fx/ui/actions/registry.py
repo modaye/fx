@@ -12,8 +12,8 @@ from fx.ui.actions.reference_directory import ReferenceDirectoryProvider
 from fx.ui.document_actions.folder_export import FolderExportProvider
 from fx.features.document_ops.presentation.merge import MergeDocxProvider, MergePdfProvider
 from fx.features.document_ops.presentation.multi_file_convert import MultiFileLocalActionsProvider
-from fx.ui.document_actions.ovital_dxf import ExportOvitalDxfProvider
-from fx.ui.document_actions.ovital_map_image import ExportMapImageProvider
+from fx.features.map.presentation.actions.ovital_dxf import ExportOvitalDxfProvider
+from fx.features.map.presentation.actions.ovital_map_image import ExportMapImageProvider
 from fx.features.document_ops.presentation.pdf_export import (
     ExportDocxDoubleLayerPdfProvider,
     ExportDocxPdfProvider,

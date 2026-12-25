@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Protocol
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
 
-from fx.ui.background_tasks import attach_task_worker
-from fx.ui.task_worker import request_worker_cancel
-from fx.ui.worker_lifecycle import release_qthread
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
+from fx.presentation.adapters.qt_worker_lifecycle import release_qthread
 from fx.ui.workers.spreadsheet_preview_load_worker import SpreadsheetPreviewLoadWorker
 
 if TYPE_CHECKING:

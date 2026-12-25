@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QMenu, QWidget
 
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext
-from fx.ui.document_actions.ovital_dxf import (
+from fx.features.map.presentation.actions.ovital_dxf import (
     ExportOvitalDxfProvider,
     default_dxf_output_name,
 )
@@ -181,7 +181,7 @@ def test_convert_failure_does_not_write(qapp, vfs: VirtualFsService, monkeypatch
     _stub_dialog(monkeypatch, "坏的.dxf")
     warnings: list[str] = []
     monkeypatch.setattr(
-        "fx.ui.document_actions.ovital_dxf.QMessageBox.warning",
+        "fx.features.map.presentation.actions.ovital_dxf.QMessageBox.warning",
         lambda _parent, _title, text: warnings.append(text),
     )
 
@@ -206,9 +206,9 @@ def _stub_dialog(monkeypatch, filename: str) -> None:
         def normalized_filename(self) -> str:
             return filename
 
-    monkeypatch.setattr("fx.ui.document_actions.ovital_dxf.OutputFilenameDialog", _Dialog)
+    monkeypatch.setattr("fx.features.map.presentation.actions.ovital_dxf.OutputFilenameDialog", _Dialog)
     monkeypatch.setattr(
-        "fx.ui.document_actions.ovital_dxf.QMessageBox.information",
+        "fx.features.map.presentation.actions.ovital_dxf.QMessageBox.information",
         lambda *_args, **_kwargs: None,
     )
 

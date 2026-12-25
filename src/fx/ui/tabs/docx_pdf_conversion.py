@@ -15,8 +15,8 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
 from fx.features.document_ops.presentation.docx2pdf_worker import Docx2PdfWorker
-from fx.ui.background_tasks import attach_task_worker
-from fx.ui.task_worker import request_worker_cancel
+from fx.presentation.adapters.qt_task_runtime import attach_task_worker
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
 
 __all__ = ["DocxPdfConversion", "DocxPdfSink"]
 

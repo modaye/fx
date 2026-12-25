@@ -21,7 +21,7 @@ from fx.features.cad.application.api import (
     take_cached_cad_document,
 )
 from fx.core.vfs.service import VirtualFsService
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class CadDocumentLoadWorker(QThread, TaskBoundMixin):

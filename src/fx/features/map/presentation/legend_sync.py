@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from fx.features.map.presentation.drawing import SymbolLibrary
 from fx.features.map.presentation.drawing import canonical_marker_kind
-from fx.ui.map_sheet_session import MapSheetSession
+from fx.features.map.presentation.sheet_session import MapSheetSession
 
 __all__ = ["sync_library_from_session"]
 

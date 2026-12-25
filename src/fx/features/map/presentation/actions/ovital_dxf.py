@@ -34,7 +34,7 @@ from fx.ui.document_actions.common import (
     notify_vfs_file_created,
 )
 from fx.ui.icons import Icons
-from fx.ui.user_preferences import read_file_conflict_strategy
+from fx.features.map.presentation.prefs import read_file_conflict_strategy
 
 __all__ = ["ExportOvitalDxfProvider", "default_dxf_output_name"]
 

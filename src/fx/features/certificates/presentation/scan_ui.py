@@ -13,16 +13,14 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog, QWidget
 from loguru import logger
 
 from fx.features.certificates.domain.scan_result import CertScanTaskResult
-from fx.ui.components.status_bar import AppStatusBar
-from fx.ui.generation_task_center import GenerationTaskCenter
-from fx.ui.signals import AppSignals
-from fx.ui.local_output_reveal import collect_local_output_paths, reveal_local_outputs
-from fx.ui.user_preferences import (
+from fx.features.certificates.presentation.prefs import (
     read_cert_result_reveal_in_explorer,
     read_cert_scan_include_docx_images,
 )
-from fx.ui.task_worker import request_worker_cancel
-from fx.ui.worker_lifecycle import stop_qthread
+from fx.presentation.ports.host import HostSignals, HostStatusBar, HostTaskCenter
+from fx.ui.local_output_reveal import collect_local_output_paths, reveal_local_outputs
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
+from fx.presentation.adapters.qt_worker_lifecycle import stop_qthread
 from fx.features.certificates.presentation.scan_worker import CertScanWorker
 from fx_certscan.rules import RuleSet
 
@@ -81,7 +79,7 @@ def run_cert_scan_for_folder(
         QMessageBox.warning(host, _TASK_LABEL, "找不到该文件夹。")
         return
 
-    folder_label = GenerationTaskCenter.vfs_node_display_path(vfs, folder_id) or folder.name
+    folder_label = vfs.node_display_path(folder_id) or folder.name
 
     include_docx = (
         read_cert_scan_include_docx_images()
@@ -130,9 +128,9 @@ class CertScanController(QObject):
     def __init__(
         self,
         *,
-        status_bar: AppStatusBar,
-        signals: AppSignals,
-        task_center: GenerationTaskCenter,
+        status_bar: HostStatusBar,
+        signals: HostSignals,
+        task_center: HostTaskCenter,
         run_rules_provider,
         refresh_host=None,
         task_board=None,  # noqa: ANN001

@@ -31,9 +31,9 @@ from fx.features.map.presentation.drawing import (
     cell_identity,
     place_visibility_choices,
 )
-from fx.ui.map_sheet_session import MapSheetSession
-from fx.ui.widgets.legend_edit_dialogs import AddLegendCellDialog
-from fx.ui.widgets.symbol_palette import SYMBOL_MIME_TYPE, symbol_icon
+from fx.features.map.presentation.sheet_session import MapSheetSession
+from fx.features.map.presentation.widgets.legend_edit_dialogs import AddLegendCellDialog
+from fx.features.map.presentation.widgets.symbol_palette import SYMBOL_MIME_TYPE, symbol_icon
 
 __all__ = ["LegendPanel"]
 

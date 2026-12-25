@@ -17,7 +17,7 @@ if TYPE_CHECKING:
         LineStyle,
         TextStyle,
     )
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 __all__ = [
     "AddLegendCellCommand",

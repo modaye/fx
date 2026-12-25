@@ -191,7 +191,7 @@ def test_hidden_project_feature_name_keeps_geometry_and_source_id(qapp) -> None:
 def test_replacing_legend_keeps_hidden_lines_and_shows_new_ones(qapp) -> None:
     """换图例表时，原来关掉的线条继续关着，新加的线条默认画出。"""
     from fx.features.map.infrastructure.map_export.sheet_edit import LEGEND_CELLS, LegendCell
-    from fx.ui.map_sheet_session import MapSheetSession
+    from fx.features.map.presentation.sheet_session import MapSheetSession
 
     session = MapSheetSession("legend-visibility", load_prefs=False)
     session.toggle_line("kv", False)
@@ -206,12 +206,12 @@ def test_replacing_legend_keeps_hidden_lines_and_shows_new_ones(qapp) -> None:
 
 def test_session_sheet_prefs_keep_form_and_follow_session(qapp) -> None:
     """地图页改显隐后，偏好里的图例字段跟会话走，出图表单仍保持上次的值。"""
-    from fx.ui.map_export_prefs import (
+    from fx.features.map.presentation.export_prefs import (
         MapExportPreviewPrefs,
         load_map_export_preview_prefs,
         save_map_export_preview_prefs,
     )
-    from fx.ui.map_sheet_session import MapSheetSession, persist_session_sheet
+    from fx.features.map.presentation.sheet_session import MapSheetSession, persist_session_sheet
 
     save_map_export_preview_prefs(MapExportPreviewPrefs(width=1800, height=1200, basemap_key="esri"))
     session = MapSheetSession("persist-sheet", load_prefs=False)

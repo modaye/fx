@@ -20,8 +20,8 @@ from fx.core.tasks.runtime import (
     WorkspaceTaskGate,
 )
 from fx.core.workspace.context import WorkspaceContext
-from fx.ui.task_worker import TaskBoundMixin
-from fx.ui.worker_lifecycle import stop_qthread
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_worker_lifecycle import stop_qthread
 
 __all__ = [
     "ActiveTask",

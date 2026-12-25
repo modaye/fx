@@ -25,7 +25,7 @@ from fx.features.map.infrastructure.map_annotations import (
 )
 from fx.features.map.infrastructure.map_export import ExportOptions, render_map_image
 from fx.features.map.infrastructure.ovital import read_ovital_bytes
-from fx.ui.widgets.annotation_controller import InteractionMode
+from fx.features.map.presentation.widgets.annotation_controller import InteractionMode
 
 _KML_WITH_EXTENSIONS = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
@@ -305,7 +305,7 @@ def test_remove_reports_whether_something_was_removed() -> None:
 @pytest.fixture
 def annotated_canvas(qapp, tmp_path):
     """带一条线、已开启标注层的画布。"""
-    from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
+    from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
 
     document = read_ovital_bytes(_PLAIN_KML, filename="t.ovkml")
     canvas = OvitalMapCanvas(basemap=False)

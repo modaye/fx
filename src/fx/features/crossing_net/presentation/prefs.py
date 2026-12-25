@@ -19,7 +19,7 @@ from fx.domain.scene_rules import (
     rules_from_dicts,
     rules_to_dicts,
 )
-from fx.presentation.adapters.qt_settings import user_settings
+from fx.presentation.settings_values import settings_store as user_settings
 
 _SETTINGS_KEY = "preferences/crossing_net_prefs"
 _SETTINGS_KEY_SCENE_RULES = "preferences/scene_rules"

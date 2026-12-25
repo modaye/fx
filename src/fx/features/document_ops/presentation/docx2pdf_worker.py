@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal
 
 from fx.features.document_ops.application.api import convert_office_to_pdf, is_excel_pdf_source
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class Docx2PdfWorker(QThread, TaskBoundMixin):

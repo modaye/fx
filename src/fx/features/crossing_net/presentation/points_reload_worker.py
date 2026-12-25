@@ -17,7 +17,7 @@ from loguru import logger
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs
 from fx.features.crossing_net.application.api import CrossingPointsTable, read_points_from_bytes
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 __all__ = ["CrossingPointsReloadWorker"]
 

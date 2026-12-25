@@ -14,7 +14,7 @@ from fx.features.batch_generation.application.api import (
 )
 from fx.core.vfs.service import VirtualFsService
 from fx.core.workspace.catalog import open_workspace_vfs
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class TemplateMarkerValidationWorker(QThread, TaskBoundMixin):

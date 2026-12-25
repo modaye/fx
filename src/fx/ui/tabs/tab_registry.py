@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QWidget
 
 from fx.domain.dtos import NodeDTO
 from fx.core.vfs.service import VirtualFsService
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 
 
 @dataclass(frozen=True, slots=True)

@@ -25,7 +25,7 @@ from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.action_registry import ActionContext, ActionRegistry
 from fx.ui.document_area_keys import folder_tab_key
 from fx.ui.file_icon_registry import FileIconRegistry
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.reference_appearance import PROJECTION_BANNER_BG
 from fx.ui.tabs.folder_browse_crumbs import FolderBreadcrumbs
 from fx.ui.tabs.folder_browse_model import FolderTableModel

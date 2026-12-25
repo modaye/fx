@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread
 
-from fx.ui.worker_lifecycle import stop_qthread
+from fx.presentation.adapters.qt_worker_lifecycle import stop_qthread
 
 
 class _InstantThread(QThread):

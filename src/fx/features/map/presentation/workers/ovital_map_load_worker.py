@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from fx.features.map.application.api import OvitalMapError, read_ovital_bytes
 from fx.core.vfs.service import VirtualFsService
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 __all__ = ["OvitalMapLoadWorker"]
 

@@ -15,8 +15,8 @@ from fx.features.map.infrastructure.ovital.projection import (
     tile_mercator_bounds,
     zoom_for_scale,
 )
-from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
-from fx.ui.widgets.ovital_tile_layer import tile_draw_transform
+from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
+from fx.features.map.presentation.widgets.tile_layer import tile_draw_transform
 
 _GUANGYUAN = (105.9, 31.84)
 

@@ -32,7 +32,7 @@ from fx.features.map.presentation.drawing import (
     LegendCell,
     new_custom_legend_cell,
 )
-from fx.ui.map_export_prefs import copy_legend_icon
+from fx.features.map.presentation.export_prefs import copy_legend_icon
 
 __all__ = ["AddLegendCellDialog", "LegendSymbolDialog"]
 

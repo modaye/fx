@@ -22,16 +22,16 @@ from PySide6.QtWidgets import (
 )
 
 from fx.features.map.presentation.drawing import SheetFacts
-from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings, MapExportSettingsPanel
-from fx.ui.map_export_prefs import (
+from fx.features.map.presentation.dialogs.export_settings_dialog import MapExportSettings, MapExportSettingsPanel
+from fx.features.map.presentation.export_prefs import (
     MapExportPreviewPrefs,
     load_map_export_preview_prefs,
     save_map_export_preview_prefs,
 )
-from fx.ui.map_sheet_session import MapSheetSession
-from fx.ui.widgets.legend_panel import LegendPanel
-from fx.ui.widgets.map_name_tree import MapNameTree
-from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+from fx.features.map.presentation.sheet_session import MapSheetSession
+from fx.features.map.presentation.widgets.legend_panel import LegendPanel
+from fx.features.map.presentation.widgets.map_name_tree import MapNameTree
+from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 __all__ = [
     "PREVIEW_LONG_EDGE",
@@ -498,8 +498,8 @@ class MapExportPreviewPane(QWidget):
     def _sync_library_from_legend(self) -> None:
         """图例里的项目部、材料站、班组与符号库共用同一套 key。"""
         from fx.features.map.presentation.drawing import default_symbol_library
-        from fx.ui.map_legend_sync import sync_library_from_session
-        from fx.ui.map_sheet_session import MapSheetSession
+        from fx.features.map.presentation.legend_sync import sync_library_from_session
+        from fx.features.map.presentation.sheet_session import MapSheetSession
 
         library = default_symbol_library()
         if self._session is not None:

@@ -15,8 +15,8 @@ from fx.features.map.infrastructure.map_annotations.model import LineAnnotation
 from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
 from fx.features.map.infrastructure.map_context.overpass import refine_context_bundle
 from fx.features.map.infrastructure.ovital.model import GeometryKind, MapPart
-from fx.ui.map_sheet_session import MapSheetSession
-from fx.ui.widgets.map_name_tree import MapNameTree
+from fx.features.map.presentation.sheet_session import MapSheetSession
+from fx.features.map.presentation.widgets.map_name_tree import MapNameTree
 
 _DATE_XLSX = Path(
     r"F:\ai20260401\fx\.fx\workspaces\4c1089b5-fc77-4ba2-af20-9502a44bedc5"
@@ -211,7 +211,7 @@ def test_name_tree_lists_drawn_lines_and_can_hide_them(qapp) -> None:
 
 def test_export_settings_keep_session_highway_color(qapp) -> None:
     """地图页改过的高速颜色，出图保存必须沿用，不能退回默认橙色。"""
-    from fx.ui.dialogs.map_export_preview_dialog import MapExportPreviewPane
+    from fx.features.map.presentation.dialogs.export_preview_dialog import MapExportPreviewPane
 
     session = MapSheetSession("export-style", load_prefs=False)
     session.set_line_style("highway", "#00aa00", 3.0)
@@ -234,7 +234,7 @@ def test_export_preview_uses_save_pixel_size() -> None:
     """出图预览按保存尺寸排版，不再先缩到 960 长边。"""
     from pathlib import Path
 
-    source = Path("src/fx/ui/tabs/ovital_map_export_tab.py").read_text(encoding="utf-8")
+    source = Path("src/fx/features/map/presentation/export_tab.py").read_text(encoding="utf-8")
     assert "preview_pixel_size" not in source
     assert "settings.width" in source
     assert "settings.height" in source

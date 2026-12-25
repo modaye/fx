@@ -12,8 +12,8 @@ from __future__ import annotations
 from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Signal
 
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
-from fx.ui.tabs.ovital_map_export_tab import OvitalMapExportTab
-from fx.ui.tabs.ovital_map_preview_tab import OvitalMapPreviewTab
+from fx.features.map.presentation.export_tab import OvitalMapExportTab
+from fx.features.map.presentation.preview_tab import OvitalMapPreviewTab
 
 _KML = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>
@@ -62,7 +62,7 @@ def test_closing_tab_stops_export_worker(qapp, vfs: VirtualFsService) -> None:
     网络连接可能让进程在退出时卡住。
     """
     from fx.features.map.infrastructure.map_export import ExportOptions
-    from fx.ui.workers.map_export_worker import MapExportWorker
+    from fx.features.map.presentation.workers.map_export_worker import MapExportWorker
 
     folder = vfs.create_folder(ROOT_NODE_ID, "地图")
     node = vfs.create_file(folder.id, "线程.ovkml", _KML)
@@ -117,7 +117,7 @@ def test_destroyed_signals_are_disconnected(qapp, vfs: VirtualFsService) -> None
     回调打到已销毁的控件上会二次崩溃。
     """
     from fx.features.map.infrastructure.map_export import ExportOptions
-    from fx.ui.workers.map_export_worker import MapExportWorker
+    from fx.features.map.presentation.workers.map_export_worker import MapExportWorker
 
     folder = vfs.create_folder(ROOT_NODE_ID, "地图")
     node = vfs.create_file(folder.id, "信号.ovkml", _KML)

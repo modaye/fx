@@ -41,15 +41,13 @@ from fx.features.batch_generation.application.api import (
 from fx.core.external_edit.types import format_external_copy_notice
 from fx.core.document.templates.base import TemplateFormat
 from fx.core.vfs.service import VirtualFsService
-from fx.ui.components.status_bar import AppStatusBar
-from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog
-from fx.ui.dialogs.copyable_text_result_dialog import CopyableTextResultDialog
-from fx.ui.host_shell import HostShell
-from fx.ui.signals import AppSignals
-from fx.ui.user_preferences import (
+from fx.features.batch_generation.presentation.prefs import (
     read_document_generation_rules,
     read_file_conflict_strategy,
 )
+from fx.presentation.ports.host import HostShell, HostSignals, HostStatusBar
+from fx.ui.dialogs.batch_docx_conflict_dialog import BatchDocxConflictStrategyDialog
+from fx.ui.dialogs.copyable_text_result_dialog import CopyableTextResultDialog
 from fx.features.batch_generation.presentation.generation_worker import BatchDocxGenerationWorker
 from fx.ui.workers.template_marker_validation_worker import (
     TemplateMarkerValidationWorker,
@@ -83,10 +81,10 @@ class BatchGenerationSheet(Protocol):
     def feature_host(self) -> HostShell:
         """主窗口。用来刷新树和读取任务中心。"""
 
-    def task_status_bar(self) -> AppStatusBar:
+    def task_status_bar(self) -> HostStatusBar:
         """状态栏进度。"""
 
-    def preview_signals(self) -> AppSignals:
+    def preview_signals(self) -> HostSignals:
         """应用信号。用来通知任务中心。"""
 
     def rows_still_loading(self) -> bool:

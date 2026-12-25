@@ -14,7 +14,7 @@ from fx.domain.dtos import NodeDTO
 from fx.domain.windows_filename import sanitize_windows_filename, sanitize_windows_relative_path
 from fx.core.vfs.service import ROOT_NODE_ID
 from fx.ui.action_registry import ActionContext, ActionProvider
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.icons import Icons
 from fx.ui.system_open import unique_disk_path
 

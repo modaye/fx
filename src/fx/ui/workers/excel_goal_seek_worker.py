@@ -11,7 +11,7 @@ from PySide6.QtCore import QThread, Signal
 
 from fx.domain.goal_seek import MatchedGoalSeek
 from fx.core.document.excel.goal_seek import run_matched_goal_seek
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class ExcelGoalSeekWorker(QThread, TaskBoundMixin):

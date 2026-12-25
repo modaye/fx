@@ -19,9 +19,9 @@ from fx.core.events.workspace_types import (
 )
 from fx.core.vfs.service import VirtualFsService
 from fx.ui.components.status_bar import AppStatusBar
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.user_preferences import read_goal_seek_presets
-from fx.ui.task_worker import request_worker_cancel
+from fx.presentation.adapters.qt_task_worker import request_worker_cancel
 from fx.ui.workers.excel_goal_seek_worker import ExcelGoalSeekWorker
 
 __all__ = ["SpreadsheetGoalSeekController", "goal_seek_button_label"]

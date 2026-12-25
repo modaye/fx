@@ -18,7 +18,7 @@ from fx.core.vfs.service import (
     VirtualFsService,
 )
 from fx.ui.action_registry import ActionContext, ActionProvider
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.icons import Icons
 
 __all__ = [

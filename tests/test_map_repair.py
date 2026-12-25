@@ -128,7 +128,7 @@ def test_curve_line_roundtrip_keeps_flag() -> None:
 
 def test_rotated_box_uses_four_corners(qapp) -> None:
     """走廊放平后，框选范围要包住屏幕矩形的四个角。"""
-    from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
+    from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
 
     document = read_ovital_bytes(_KML, filename="t.ovkml")
     canvas = OvitalMapCanvas(basemap=False)
@@ -390,8 +390,8 @@ def test_legend_and_library_share_marker_keys() -> None:
 
 def test_preview_restores_remembered_north(qapp) -> None:
     """记下的指北针中心在换图后仍停在原处。"""
-    from fx.ui.map_export_prefs import MapExportPreviewPrefs
-    from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+    from fx.features.map.presentation.export_prefs import MapExportPreviewPrefs
+    from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
     canvas = ExportPreviewCanvas()
     canvas.resize(640, 480)
@@ -408,8 +408,8 @@ def test_preview_restores_remembered_north(qapp) -> None:
 def test_save_commits_unfinished_line(qapp) -> None:
     """保存前要把还没双击结束的折线收进文档。"""
     from fx.features.map.infrastructure.map_annotations.symbols import SymbolLibrary
-    from fx.ui.widgets.annotation_controller import InteractionMode
-    from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
+    from fx.features.map.presentation.widgets.annotation_controller import InteractionMode
+    from fx.features.map.presentation.widgets.map_canvas import OvitalMapCanvas
 
     document = read_ovital_bytes(_KML, filename="t.ovkml")
     canvas = OvitalMapCanvas(basemap=False)

@@ -6,9 +6,9 @@ from PySide6.QtCore import Qt
 
 from fx.features.map.infrastructure.map_annotations.symbols import default_symbol_library
 from fx.features.map.infrastructure.map_export.name_visibility import line_name_key, place_name_key
-from fx.ui.map_sheet_session import MapSheetSession
-from fx.ui.widgets.legend_panel import LegendPanel
-from fx.ui.widgets.map_name_tree import MapNameTree
+from fx.features.map.presentation.sheet_session import MapSheetSession
+from fx.features.map.presentation.widgets.legend_panel import LegendPanel
+from fx.features.map.presentation.widgets.map_name_tree import MapNameTree
 
 _ROLE_STYLE_KEY = Qt.ItemDataRole.UserRole + 3
 _ROLE_PLACE_KEY = Qt.ItemDataRole.UserRole + 4

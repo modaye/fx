@@ -52,7 +52,7 @@ from fx.features.map.application.api import (
 )
 from fx.features.map.application.api import AnnotationDocument, LineAnnotation
 from fx.features.map.presentation.drawing import SymbolLibrary
-from fx.ui.widgets.line_style_dialog import LineStyleDialog
+from fx.features.map.presentation.widgets.line_style_dialog import LineStyleDialog
 from fx.features.map.application.api import (
     MapCamera,
     WebMercatorProjector,
@@ -61,9 +61,9 @@ from fx.features.map.application.api import (
     mercator_to_lonlat,
     zoom_for_scale,
 )
-from fx.ui.widgets.annotation_controller import AnnotationController, InteractionMode
-from fx.ui.widgets.ovital_tile_layer import XyzTileLayer
-from fx.ui.widgets.symbol_palette import SYMBOL_MIME_TYPE
+from fx.features.map.presentation.widgets.annotation_controller import AnnotationController, InteractionMode
+from fx.features.map.presentation.widgets.tile_layer import XyzTileLayer
+from fx.features.map.presentation.widgets.symbol_palette import SYMBOL_MIME_TYPE
 
 __all__ = ["OvitalMapCanvas"]
 
@@ -209,7 +209,7 @@ class OvitalMapCanvas(QWidget):
     """选中的标注 id。取消选中时发出空串。"""
 
     region_selected = Signal(object)
-    """框选完成，携带 :class:`~fx.ui.widgets.annotation_controller.SelectionRect`。"""
+    """框选完成，携带 :class:`~fx.features.map.presentation.widgets.annotation_controller.SelectionRect`。"""
 
     def __init__(self, parent: QWidget | None = None, *, basemap: bool = True) -> None:
         super().__init__(parent)

@@ -51,7 +51,7 @@ from fx.features.crossing_net.presentation.pick_dialog import (
     CrossingNetPointPicker,
 )
 from fx.features.crossing_net.presentation.span_rename_dialog import CrossingNetSpanRenameDialog
-from fx.ui.worker_lifecycle import release_qthread
+from fx.presentation.adapters.qt_worker_lifecycle import release_qthread
 from fx.features.crossing_net.presentation.canvas_png import render_canvas_png
 from fx.features.crossing_net.presentation.point_save_worker import CrossingPointSaveWorker
 from fx.features.crossing_net.presentation.points_reload_worker import CrossingPointsReloadWorker

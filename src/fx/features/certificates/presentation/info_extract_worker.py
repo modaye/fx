@@ -15,7 +15,7 @@ from PySide6.QtCore import QThread, Signal
 
 from fx.features.certificates.application.info_extract import CertInfoExtractOptions, run_cert_info_extract
 from fx.core.workspace.catalog import open_workspace_vfs
-from fx.ui.task_worker import TaskBoundMixin
+from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 from fx_certscan.cert_profile import ProfileSet
 from fx_certscan.fields import FieldSpec
 from fx_certscan.rules import RuleSet

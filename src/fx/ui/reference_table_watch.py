@@ -11,7 +11,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QTabWidget
 
 from fx.core.vfs.reference_live_table import live_tables
-from fx.ui.host_shell import HostShell
+from fx.presentation.ports.host import HostShell
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
 

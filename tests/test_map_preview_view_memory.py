@@ -10,8 +10,8 @@ import json
 
 from PySide6.QtGui import QImage
 
-from fx.ui.map_export_prefs import MapExportPreviewPrefs, _from_payload, _to_payload
-from fx.ui.widgets.sheet_preview_canvas import ExportPreviewCanvas
+from fx.features.map.presentation.export_prefs import MapExportPreviewPrefs, _from_payload, _to_payload
+from fx.features.map.presentation.widgets.sheet_preview_canvas import ExportPreviewCanvas
 
 
 def _canvas(qapp) -> ExportPreviewCanvas:  # noqa: ARG001
