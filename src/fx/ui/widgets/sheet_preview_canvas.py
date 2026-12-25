@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.features.map.application.api import (
+from fx.features.map.presentation.drawing import (
     _legend_geom,
     _note_layout,
     _paint_sheet_border,
@@ -59,8 +59,8 @@ from fx.features.map.application.api import (
     paint_note_block,
     paint_title_block,
 )
-from fx.features.map.application.api import NameVisibility
-from fx.features.map.application.api import (
+from fx.features.map.presentation.drawing import NameVisibility
+from fx.features.map.presentation.drawing import (
     LEGEND_CELLS,
     LEGEND_COLUMNS,
     MARKER_SIZE,
@@ -2048,7 +2048,7 @@ class ExportPreviewCanvas(QGraphicsView):
         self._applying_session = True
         try:
             self.replace_legend_cells(session.legend_cells, record_undo=False)
-            from fx.features.map.application.api import default_symbol_library
+            from fx.features.map.presentation.drawing import default_symbol_library
 
             library = default_symbol_library()
             kinds = {

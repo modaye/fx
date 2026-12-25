@@ -12,7 +12,7 @@ import time
 import pytest
 
 from fx.features.map.infrastructure.ovital import ovobj as ovobj_mod
-from fx.features.map.infrastructure.ovital.errors import OvitalDecodeError, OvitalFormatError
+from fx.features.map.domain.errors import OvitalDecodeError, OvitalFormatError
 
 
 def _plain_ovobj() -> bytes:

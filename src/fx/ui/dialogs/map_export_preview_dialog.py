@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.features.map.application.api import SheetFacts
+from fx.features.map.presentation.drawing import SheetFacts
 from fx.ui.dialogs.map_export_settings_dialog import MapExportSettings, MapExportSettingsPanel
 from fx.ui.map_export_prefs import (
     MapExportPreviewPrefs,
@@ -120,7 +120,7 @@ class MapExportPreviewPane(QWidget):
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self._legend = legend if legend is not None else LegendPanel(splitter)
         if session is not None:
-            from fx.features.map.application.api import default_symbol_library
+            from fx.features.map.presentation.drawing import default_symbol_library
 
             self._legend.bind(session, default_symbol_library())
         splitter.addWidget(self._legend)
@@ -497,7 +497,7 @@ class MapExportPreviewPane(QWidget):
 
     def _sync_library_from_legend(self) -> None:
         """图例里的项目部、材料站、班组与符号库共用同一套 key。"""
-        from fx.features.map.application.api import default_symbol_library
+        from fx.features.map.presentation.drawing import default_symbol_library
         from fx.ui.map_legend_sync import sync_library_from_session
         from fx.ui.map_sheet_session import MapSheetSession
 

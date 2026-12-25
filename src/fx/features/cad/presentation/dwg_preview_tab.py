@@ -37,11 +37,10 @@ from fx.domain.scene_rules import FEATURE_GENERAL_PLAN_HINT
 from fx.features.cad.application.api import (
     CadDocumentLoader,
     cad_bytes_digest,
-    create_cad_canvas,
     drop_cached_cad_document,
-    release_cad_canvas,
     remember_cad_document,
 )
+from fx.features.cad.presentation.canvas import create_cad_canvas, release_cad_canvas
 from fx.features.crossing_net.application.api import inspect_crossing_scene, resolve_crossing_scene
 from fx.services.scene_rules import has_feature
 from fx.core.vfs.service import VirtualFsService

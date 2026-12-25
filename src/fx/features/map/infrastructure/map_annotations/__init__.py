@@ -14,7 +14,7 @@ from fx.features.map.infrastructure.map_annotations.kml_store import (
     merge_annotations_into_kml,
     read_annotations_from_kml,
 )
-from fx.features.map.infrastructure.map_annotations.geodesy import format_distance_m, haversine_m, path_length_m
+from fx.features.map.domain.geodesy import format_distance_m, haversine_m, path_length_m
 from fx.features.map.infrastructure.map_annotations.model import (
     AnchorCorner,
     AnnotationDocument,
@@ -25,7 +25,7 @@ from fx.features.map.infrastructure.map_annotations.model import (
     TextBoxAnnotation,
     new_annotation_id,
 )
-from fx.features.map.infrastructure.map_annotations.symbols import (
+from fx.features.map.drawing.symbols import (
     BUILTIN_ICONS,
     SymbolLibrary,
     builtin_symbols,

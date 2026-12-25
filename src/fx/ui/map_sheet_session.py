@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
 
-from fx.features.map.application.api import (
+from fx.features.map.presentation.drawing import (
     KEY_LINE_NAMES,
     KEY_MASTER,
     KEY_PLACE_NAMES,
@@ -20,7 +20,7 @@ from fx.features.map.application.api import (
     migrated_hidden_name_keys,
     place_name_key,
 )
-from fx.features.map.application.api import (
+from fx.features.map.presentation.drawing import (
     LEGEND_CELLS,
     LegendCell,
     canonical_marker_kind,

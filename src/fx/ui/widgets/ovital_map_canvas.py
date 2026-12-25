@@ -35,11 +35,23 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QDialog, QMenu, QWidget
 
-from fx.features.map.application.api import KEY_MASTER, NameVisibility
-from fx.features.map.application.api import LineStyle, feature_style_key, normalize_visible_line_keys
-from fx.features.map.application.api import GeometryKind, MapDocument, MapFeature, SourceCrs
+from fx.features.map.presentation.drawing import (
+    KEY_MASTER,
+    NameVisibility,
+)
+from fx.features.map.presentation.drawing import (
+    LineStyle,
+    feature_style_key,
+    normalize_visible_line_keys,
+)
+from fx.features.map.application.api import (
+    GeometryKind,
+    MapDocument,
+    MapFeature,
+    SourceCrs,
+)
 from fx.features.map.application.api import AnnotationDocument, LineAnnotation
-from fx.features.map.application.api import SymbolLibrary
+from fx.features.map.presentation.drawing import SymbolLibrary
 from fx.ui.widgets.line_style_dialog import LineStyleDialog
 from fx.features.map.application.api import (
     MapCamera,

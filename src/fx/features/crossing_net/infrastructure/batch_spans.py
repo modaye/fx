@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from io import BytesIO
 
 from loguru import logger
+from fx.features.crossing_net.application.dtos import BatchCreateResult, SpanRenameResult
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, normalize_prefs
 from fx.domain.dtos import NodeDTO
 from fx.features.crossing_net.infrastructure.points_store import (
@@ -26,25 +26,6 @@ from fx.features.crossing_net.infrastructure.sheet_layout import (
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 _LOG = "[crossing-net]"
-
-
-@dataclass(frozen=True, slots=True)
-class BatchCreateResult:
-    """批量建档摘要。"""
-
-    created_spans: tuple[str, ...]
-    skipped_spans: tuple[str, ...]
-    scene_folder_id: str
-
-
-@dataclass(frozen=True, slots=True)
-class SpanRenameResult:
-    """档号重命名摘要。"""
-
-    old_name: str
-    new_name: str
-    folder_renamed: bool
-    table_updated: bool
 
 
 def list_span_names_from_workbook(

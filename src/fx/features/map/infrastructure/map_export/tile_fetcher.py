@@ -18,7 +18,7 @@ from loguru import logger
 from PySide6.QtGui import QImage
 
 from fx.paths import get_app_data_dir
-from fx.features.map.infrastructure.ovital.projection import tile_mercator_bounds
+from fx.features.map.domain.projection import tile_mercator_bounds
 from fx.features.map.drawing.tile_sources import TileSource
 
 __all__ = [
@@ -67,7 +67,7 @@ def covering_tile_keys(
     if east < west or north < south:
         raise ValueError(f"包围盒方向错误: {bounds}")
 
-    from fx.features.map.infrastructure.ovital.projection import _tile_lonlat_range
+    from fx.features.map.domain.projection import _tile_lonlat_range
 
     ranged = _tile_lonlat_range((west, south, east, north), gcj_grid=gcj_grid)
     if ranged is None:

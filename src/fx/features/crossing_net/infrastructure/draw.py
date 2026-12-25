@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from loguru import logger
 
 from fx.features.crossing_net.domain.crossing_net import (
@@ -34,7 +32,7 @@ from fx.features.crossing_net.domain.crossing_net import (
     sling_ticks,
     support_pulley_symbols,
 )
-from fx.features.crossing_net.infrastructure.points_store import CrossingPointsTable
+from fx.features.crossing_net.application.dtos import CrossingNetDrawResult, CrossingPointsTable
 
 _LOG = "[crossing-net]"
 
@@ -45,20 +43,6 @@ _CONTROL_KINDS = (
     CrossingPointKind.CONTROL_D,
     CrossingPointKind.CONTROL_E,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class CrossingNetDrawResult:
-    """一次绘制的摘要。"""
-
-    ok: bool
-    message: str
-    curve_points: int = 0
-    line_count: int = 0
-    hanger_count: int = 0
-    label_count: int = 0
-    symbol_count: int = 0
-    plan_drawn: bool = False
 
 
 def draw_crossing_net(

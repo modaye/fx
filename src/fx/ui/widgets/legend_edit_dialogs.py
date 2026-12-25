@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fx.features.map.application.api import (
+from fx.features.map.presentation.drawing import (
     DEFAULT_LINE_WIDTH,
     LegendCell,
     new_custom_legend_cell,

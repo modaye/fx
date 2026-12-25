@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fx.features.map.drawing.tile_sources import TileGrid
-from fx.features.map.infrastructure.ovital.projection import (
+from fx.features.map.domain.projection import (
     gcj02_mercator_to_wgs84_mercator,
     tile_mercator_bounds,
 )

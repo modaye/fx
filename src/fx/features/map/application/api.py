@@ -1,9 +1,20 @@
 """地图 Application API。
 
-界面、Worker 和出图页从这里进入。标注模型、渲染辅助和投影函数都经本模块转出，
-调用方不直接导入地图基础设施。
+界面、Worker 和出图页从这里进入用例、Domain 模型和稳定 DTO。
+纯几何函数从 Domain 转出。仅界面绘制用的 renderer 细节改由 Presentation 入口提供。
 """
 
+from __future__ import annotations
+
+from typing import Any
+
+from fx.features.map.application.ports.map import MapPort
+from fx.features.map.application.use_cases.map import (
+    ExportMap,
+    FetchContext,
+    ReadMap,
+    ReadWriteAnnotations,
+)
 from fx.features.map.domain.annotations import (
     AnchorCorner,
     AnnotationDocument,
@@ -14,109 +25,11 @@ from fx.features.map.domain.annotations import (
     new_annotation_id,
 )
 from fx.features.map.domain.context import ContextBundle
+from fx.features.map.domain.curves import smooth_curve
 from fx.features.map.domain.document import GeometryKind, MapDocument, MapFeature, SourceCrs
-from fx.features.map.infrastructure.map_annotations import (
-    merge_annotations_into_kml,
-    read_annotations_from_kml,
-)
-from fx.features.map.infrastructure.map_annotations.curves import smooth_curve
-from fx.features.map.infrastructure.map_annotations.geodesy import format_distance_m, path_length_m
-from fx.features.map.infrastructure.map_annotations.sidecar import (
-    load_annotations_for_map,
-    read_sidecar_annotations,
-    visible_nodes,
-    write_sidecar_annotations,
-)
-from fx.features.map.infrastructure.map_annotations.symbols import (
-    ALLOWED_SUFFIXES,
-    SymbolLibrary,
-    default_symbol_library,
-)
-from fx.features.map.infrastructure.map_context import fetch_context
-from fx.features.map.infrastructure.map_export import (
-    ExportOptions,
-    ExportResult,
-    ImageFormat,
-    render_map_image,
-)
-from fx.features.map.infrastructure.map_export.name_visibility import (
-    KEY_DRAWN_LINES,
-    KEY_LINE_NAMES,
-    KEY_MASTER,
-    KEY_PINS,
-    KEY_PLACE_NAMES,
-    KEY_PROJECT,
-    KEY_PROJECT_LINES,
-    KEY_TOWERS,
-    NameVisibility,
-    construction_hidden_name_keys,
-    drawn_line_key,
-    folder_key,
-    folder_prefixes,
-    is_point_only,
-    line_name_key,
-    migrated_hidden_name_keys,
-    pin_key,
-    place_name_key,
-    project_feature_key,
-)
-from fx.features.map.infrastructure.map_export.renderer import (
-    _legend_geom,
-    _note_layout,
-    _paint_sheet_border,
-    _title_layout,
-    clip_polyline_to_bounds,
-    default_note_origin,
-    default_title_origin,
-    fit_note_beside_legend,
-    fit_note_inside_sheet,
-    paint_legend_block,
-    paint_note_block,
-    paint_title_block,
-)
-from fx.features.map.infrastructure.map_export.sheet_edit import (
-    DEFAULT_LINE_WIDTH,
-    LEGEND_CELLS,
-    LEGEND_COLUMNS,
-    MARKER_SIZE,
-    PLACE_SIZE,
-    LegendCell,
-    LineStyle,
-    PlacedText,
-    SheetEdits,
-    SheetFacts,
-    TextStyle,
-    canonical_marker_kind,
-    cell_identity,
-    clone_legend_cells,
-    construction_visible_line_keys,
-    construction_visible_place_keys,
-    decode_legend_cells,
-    default_legend_label,
-    default_line_styles,
-    default_visible_line_keys,
-    encode_legend_cells,
-    feature_style_key,
-    legend_cells_for_sheet,
-    legend_cells_or_default,
-    legend_includes_north,
-    line_visibility_choices,
-    marker_color,
-    marker_icon_name,
-    new_custom_legend_cell,
-    normalize_visible_line_keys,
-    normalize_visible_place_keys,
-    place_visibility_choices,
-    resolved_line_styles,
-)
-from fx.features.map.infrastructure.ovital import (
-    OVITAL_MIME_TYPES,
-    OVITAL_SUFFIX_SET,
-    OvitalMapError,
-    read_ovital_bytes,
-)
-from fx.features.map.infrastructure.ovital.dxf_export import export_document_to_dxf
-from fx.features.map.infrastructure.ovital.projection import (
+from fx.features.map.domain.errors import OvitalMapError
+from fx.features.map.domain.geodesy import format_distance_m, path_length_m
+from fx.features.map.domain.projection import (
     TILE_PIXELS,
     MapCamera,
     WebMercatorProjector,
@@ -128,111 +41,117 @@ from fx.features.map.infrastructure.ovital.projection import (
     tile_mercator_bounds,
     zoom_for_scale,
 )
+from fx.features.map.drawing.map_renderer import ExportOptions, ExportResult, ImageFormat
+
+OVITAL_SUFFIXES: tuple[str, ...] = (".ovkml", ".kml", ".ovobj")
+OVITAL_SUFFIX_SET = frozenset(OVITAL_SUFFIXES)
+OVITAL_MIME_TYPES = frozenset(
+    {
+        "application/vnd.google-earth.kml+xml",
+        "application/vnd.ovital.ovkml",
+        "application/vnd.ovital.ovobj",
+    }
+)
+
+
+def _port() -> MapPort:
+    from fx.features.map.composition import map_port
+
+    return map_port()
+
+
+def read_ovital_bytes(data: bytes, **kwargs: Any) -> MapDocument:
+    """读取一份奥维地图字节。"""
+    return ReadMap(_port()).execute(data, **kwargs)
+
+
+def load_annotations_for_map(vfs: Any, node: Any, raw_bytes: bytes) -> AnnotationDocument:
+    """打开地图时读标注。"""
+    return ReadWriteAnnotations(_port()).load_for_map(vfs, node, raw_bytes)
+
+
+def read_sidecar_annotations(vfs: Any, ovobj: Any) -> AnnotationDocument:
+    """读 ``.ovobj`` 的旁路标注。"""
+    return ReadWriteAnnotations(_port()).read_sidecar(vfs, ovobj)
+
+
+def write_sidecar_annotations(vfs: Any, ovobj: Any, annotations: AnnotationDocument) -> Any:
+    """把标注写入旁路 KML。"""
+    return ReadWriteAnnotations(_port()).write_sidecar(vfs, ovobj, annotations)
+
+
+def read_annotations_from_kml(kml_bytes: bytes) -> AnnotationDocument:
+    """从 KML 字节读出标注文档。"""
+    return ReadWriteAnnotations(_port()).read_kml(kml_bytes)
+
+
+def merge_annotations_into_kml(kml_bytes: bytes, annotations: AnnotationDocument) -> bytes:
+    """把标注合并进原始 KML。"""
+    return ReadWriteAnnotations(_port()).merge_kml(kml_bytes, annotations)
+
+
+def visible_nodes(nodes: list[Any]) -> list[Any]:
+    """过滤掉地图标注旁路节点。"""
+    return ReadWriteAnnotations(_port()).visible_nodes(nodes)
+
+
+def fetch_context(bounds: tuple[float, float, float, float], **kwargs: Any) -> ContextBundle:
+    """按范围抓取周边要素。"""
+    return FetchContext(_port()).execute(bounds, **kwargs)
+
+
+def render_map_image(
+    document: MapDocument | None,
+    context: ContextBundle | None,
+    options: ExportOptions,
+    **kwargs: Any,
+) -> ExportResult:
+    """渲染一张出图。"""
+    return ExportMap(_port()).render(document, context, options, **kwargs)
+
+
+def export_document_to_dxf(document: MapDocument, target: Any, **kwargs: Any) -> Any:
+    """把地图文档导出为 DXF。"""
+    return ExportMap(_port()).export_dxf(document, target, **kwargs)
+
 
 __all__ = [
-    "ALLOWED_SUFFIXES",
     "AnchorCorner",
     "AnnotationDocument",
     "ContextBundle",
-    "DEFAULT_LINE_WIDTH",
     "ExportOptions",
     "ExportResult",
     "GeometryKind",
     "ImageFormat",
-    "KEY_DRAWN_LINES",
-    "KEY_LINE_NAMES",
-    "KEY_MASTER",
-    "KEY_PINS",
-    "KEY_PLACE_NAMES",
-    "KEY_PROJECT",
-    "KEY_PROJECT_LINES",
-    "KEY_TOWERS",
-    "LEGEND_CELLS",
-    "LEGEND_COLUMNS",
-    "LegendCell",
     "LineAnnotation",
-    "LineStyle",
-    "MARKER_SIZE",
     "MapCamera",
     "MapDocument",
     "MapFeature",
-    "NameVisibility",
     "OVITAL_MIME_TYPES",
     "OVITAL_SUFFIX_SET",
     "OvitalMapError",
-    "PLACE_SIZE",
     "PinAnnotation",
-    "PlacedText",
-    "SheetEdits",
-    "SheetFacts",
     "SourceCrs",
     "SymbolDefinition",
-    "SymbolLibrary",
     "TILE_PIXELS",
     "TextBoxAnnotation",
-    "TextStyle",
     "WebMercatorProjector",
-    "_legend_geom",
-    "_note_layout",
-    "_paint_sheet_border",
-    "_title_layout",
-    "canonical_marker_kind",
-    "cell_identity",
-    "clip_polyline_to_bounds",
-    "clone_legend_cells",
-    "construction_hidden_name_keys",
-    "construction_visible_line_keys",
-    "construction_visible_place_keys",
     "corridor_rotation",
     "covering_tiles",
-    "decode_legend_cells",
-    "default_legend_label",
-    "default_line_styles",
-    "default_note_origin",
-    "default_symbol_library",
-    "default_title_origin",
-    "default_visible_line_keys",
-    "drawn_line_key",
-    "encode_legend_cells",
     "export_document_to_dxf",
-    "feature_style_key",
     "fetch_context",
-    "fit_note_beside_legend",
-    "fit_note_inside_sheet",
-    "folder_key",
-    "folder_prefixes",
     "format_distance_m",
     "gcj02_mercator_to_wgs84_mercator",
-    "is_point_only",
-    "legend_cells_for_sheet",
-    "legend_cells_or_default",
-    "legend_includes_north",
-    "line_name_key",
-    "line_visibility_choices",
     "load_annotations_for_map",
     "lonlat_bounds_to_wgs84",
-    "marker_color",
-    "marker_icon_name",
-    "mercator_to_lonlat",
     "merge_annotations_into_kml",
-    "migrated_hidden_name_keys",
+    "mercator_to_lonlat",
     "new_annotation_id",
-    "new_custom_legend_cell",
-    "normalize_visible_line_keys",
-    "normalize_visible_place_keys",
-    "paint_legend_block",
-    "paint_note_block",
-    "paint_title_block",
     "path_length_m",
-    "pin_key",
-    "place_name_key",
-    "place_visibility_choices",
-    "project_feature_key",
     "read_annotations_from_kml",
     "read_ovital_bytes",
     "read_sidecar_annotations",
     "render_map_image",
-    "resolved_line_styles",
     "smooth_curve",
     "tile_mercator_bounds",
     "visible_nodes",

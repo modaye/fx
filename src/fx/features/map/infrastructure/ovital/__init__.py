@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from fx.features.map.infrastructure.ovital.errors import (
+from fx.features.map.domain.errors import (
     OvitalDecodeError,
     OvitalFormatError,
     OvitalMapError,

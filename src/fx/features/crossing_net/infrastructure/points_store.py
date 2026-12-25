@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from io import BytesIO
 from collections.abc import Callable
 from typing import Any
@@ -11,6 +10,7 @@ from loguru import logger
 from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
+from fx.features.crossing_net.application.dtos import CrossingPointsTable
 from fx.features.crossing_net.domain.crossing_net import (
     CrossingNetPrefs,
     CrossingPointField,
@@ -43,19 +43,6 @@ from fx.core.vfs.service import VirtualFsService
 
 _LOG = "[crossing-net]"
 _POINT_EPS = 1e-6
-
-
-@dataclass
-class CrossingPointsTable:
-    """某一档号在点位表中的一行。"""
-
-    span_name: str
-    points: dict[CrossingPointKind, XY] = field(default_factory=dict)
-    rope_tensions: list[RopeTensionValue] = field(default_factory=list)
-    scale_x: float | None = None
-    scale_y: float | None = None
-    bearing_sag: float | None = None
-    row_1based: int | None = None
 
 
 def load_crossing_points(

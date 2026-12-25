@@ -122,7 +122,7 @@ class SymbolDefinition:
     """主色。用于图例线条与缺省填充，也是编辑面板的色块。"""
 
     icon: str = "marker"
-    """内置图标名。见 :data:`fx.features.map.infrastructure.map_annotations.symbols.BUILTIN_ICONS`。"""
+    """内置图标名。见 :data:`fx.features.map.drawing.symbols.BUILTIN_ICONS`。"""
 
     image_path: str | None = None
     """自定义符号的图片绝对路径。``None`` 表示用内置图标绘制。"""

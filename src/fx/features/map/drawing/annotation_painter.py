@@ -34,7 +34,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 
-from fx.features.map.infrastructure.map_annotations.geodesy import format_distance_m, path_length_m
+from fx.features.map.domain.geodesy import format_distance_m, path_length_m
 from fx.features.map.infrastructure.map_annotations.model import (
     AnchorCorner,
     AnnotationDocument,
@@ -839,7 +839,7 @@ def paint_lines(
         draft_lonlat = list(draft_vertices)
         draft_pts = list(control_pts)
         if draft_curve and len(draft_lonlat) >= 2:
-            from fx.features.map.infrastructure.map_annotations.curves import smooth_curve
+            from fx.features.map.domain.curves import smooth_curve
 
             smoothed = smooth_curve(draft_lonlat)
             draft_pts = [project(lon, lat) for lon, lat in smoothed]

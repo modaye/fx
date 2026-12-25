@@ -16,7 +16,7 @@ from typing import Any
 
 from loguru import logger
 
-from fx.features.map.infrastructure.ovital.errors import OvitalDecodeError
+from fx.features.map.domain.errors import OvitalDecodeError
 from fx.features.map.infrastructure.ovital.model import (
     GeometryKind,
     MapDocument,
@@ -24,7 +24,7 @@ from fx.features.map.infrastructure.ovital.model import (
     MapPart,
     SourceCrs,
 )
-from fx.features.map.infrastructure.ovital.projection import describe_crs
+from fx.features.map.domain.projection import describe_crs
 
 __all__ = [
     "geodataframe_to_map_document",

@@ -206,7 +206,7 @@ def test_qsettings_is_only_constructed_in_adapter() -> None:
 
 
 def test_map_renderer_does_not_import_ui_widgets() -> None:
-    renderer = FEATURES / "map" / "infrastructure" / "map_export" / "renderer.py"
+    renderer = FEATURES / "map" / "drawing" / "map_renderer.py"
     text = renderer.read_text(encoding="utf-8")
     assert "fx.ui.widgets" not in text
     fetcher = FEATURES / "map" / "infrastructure" / "map_export" / "tile_fetcher.py"

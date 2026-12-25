@@ -22,13 +22,7 @@ from pathlib import Path
 from loguru import logger
 
 from fx.domain.dtos import NodeDTO
-from fx.features.certificates.infrastructure.export_options import cert_extract_fit_columns
 from fx.features.certificates.domain.info_extract_result import CertInfoExtractResult, CertInfoFile
-from fx.features.certificates.infrastructure.result_folder import (
-    RESULT_FOLDER_NAME,
-    ensure_result_folder,
-    node_is_inside_result_folder,
-)
 from fx.features.document_ops.application.api import (
     DocxCertificateText,
     DocxImageExtractError,
@@ -47,9 +41,17 @@ from fx_certscan.types import OcrLine, Rect, Verdict
 
 __all__ = [
     "CertInfoExtractOptions",
+    "cert_extract_fit_columns",
     "collect_info_targets_in_subtree",
     "run_cert_info_extract",
 ]
+
+
+def cert_extract_fit_columns() -> bool:
+    """信息表是否按内容收窄列宽。经结果 Port 读取，便于测试替换。"""
+    from fx.features.certificates.composition import result_port
+
+    return result_port().extract_fit_columns()
 
 
 @dataclass(frozen=True)
@@ -127,16 +129,19 @@ def _iter_candidate_nodes(
     include_docx: bool,
 ) -> Iterator[NodeDTO]:
     """遍历子树中的图片（可选 Word 文档），跳过回收站等系统子树。"""
-    from fx.services.reference_directory import ReferenceDirectoryService
+    from fx.features.certificates.composition import result_port, scope_port
 
-    scope = ReferenceDirectoryService(vfs)
-    for node_id in scope.content_node_ids(folder_id):
+    scope = scope_port()
+    results = result_port()
+    for node_id in scope.content_node_ids(vfs, folder_id):
         if _is_under_skipped(node_id, vfs, skip_ids):
             continue
         node = vfs.get(node_id)
         if node is None or not node.is_file:
             continue
-        if node_is_inside_result_folder(vfs, node_id, stop_at=scope.operation_stop_id(folder_id)):
+        if results.node_is_inside_result_folder(
+            vfs, node_id, stop_at=scope.operation_stop_id(vfs, folder_id)
+        ):
             continue
         if is_supported_image(Path(node.name)) or (
             include_docx and _is_docx(node.name)
@@ -657,13 +662,19 @@ def _write_info_files(
         return
 
     try:
-        parent_id, container_id = ensure_result_folder(vfs, folder_id)
+        from fx.features.certificates.composition import result_port
+
+        parent_id, container_id = result_port().ensure_result_folder(vfs, folder_id)
     except Exception as exc:  # noqa: BLE001 - 目录创建失败则整批信息表都写不出去
         logger.warning("创建证件扫描结果文件夹失败: {}", exc)
-        result.add_detail(None, "-", f"无法创建「{RESULT_FOLDER_NAME}」文件夹：{exc}")
+        from fx.features.certificates.composition import result_port
+
+        result.add_detail(None, "-", f"无法创建「{result_port().result_folder_name()}」文件夹：{exc}")
         return
     result.output_container_id = container_id
-    result.output_location = RESULT_FOLDER_NAME
+    from fx.features.certificates.composition import result_port
+
+    result.output_location = result_port().result_folder_name()
     for sheet in sheets:
         try:
             payload = write_info_workbook(sheet, fit_columns=cert_extract_fit_columns())

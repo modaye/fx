@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from loguru import logger
 
+from fx.features.crossing_net.application.dtos import CrossingSceneContext
 from fx.features.crossing_net.domain.crossing_net import (
     CrossingNetPrefs,
     CrossingSceneMatch,
@@ -20,16 +20,6 @@ from fx.domain.dtos import NodeDTO
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 _LOG = "[crossing-net]"
-
-
-@dataclass(frozen=True, slots=True)
-class CrossingSceneContext:
-    """已命中场景时的完整上下文。"""
-
-    match: CrossingSceneMatch
-    prefs: CrossingNetPrefs
-    dwg_node: NodeDTO
-    data_workbook: NodeDTO | None = None
 
 
 def _ancestor_chain(vfs: VirtualFsService, node_id: str) -> tuple[list[str], list[str]]:

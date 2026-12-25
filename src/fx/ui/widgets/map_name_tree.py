@@ -13,7 +13,7 @@ from PySide6.QtGui import QBrush, QIcon
 from PySide6.QtWidgets import QLabel, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from fx.features.map.application.api import LineAnnotation, PinAnnotation
-from fx.features.map.application.api import (
+from fx.features.map.presentation.drawing import (
     KEY_DRAWN_LINES,
     KEY_MASTER,
     KEY_PINS,
