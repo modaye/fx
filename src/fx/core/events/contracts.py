@@ -28,7 +28,7 @@ class NodeContentChangedEvent:
         return "NodeContentChanged"
 
 
-class EventPublisher:
+class InProcessEventBus:
     """进程内同步发布。订阅方自己决定是否投递到界面线程。"""
 
     def __init__(self) -> None:

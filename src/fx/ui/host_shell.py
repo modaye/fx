@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from fx.features.document_ops.application.api import DocxIntegrityTaskResult
     from fx.presentation.adapters.qt_external_edit import ExternalEditService
     from fx.core.workspace.catalog import WorkspaceCatalog
-    from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
+    from fx.presentation.adapters.qt_workspace_events import QtWorkspaceEventAdapter
     from fx.ui.background_tasks import BackgroundTaskBoard
     from fx.ui.components.status_bar import AppStatusBar
     from fx.ui.generation_task_center import GenerationTaskCenter
@@ -65,7 +65,7 @@ class WorkspaceHost(Protocol):
         """当前工作区目录；未打开时为 None。"""
 
     @property
-    def workspace_events(self) -> WorkspaceEvents:
+    def workspace_events(self) -> QtWorkspaceEventAdapter:
         """工作区变更总线。页签用它订阅文件内容变化，不要再各自连专用信号。"""
 
     @property

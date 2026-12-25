@@ -16,7 +16,7 @@ from fx.core.events.workspace_types import (
     Origin,
     Topic,
 )
-from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
+from fx.presentation.adapters.qt_workspace_events import QtWorkspaceEventAdapter
 
 
 class _Recorder(QObject):
@@ -44,12 +44,12 @@ def _pump(qapp, ms: int = 400) -> None:
 
 @pytest.fixture
 def bus(qapp):  # noqa: ARG001
-    events = WorkspaceEvents()
+    events = QtWorkspaceEventAdapter()
     yield events
     events.close_all()
 
 
-def test_one_write_delivers_once(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_one_write_delivers_once(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """一次内容变更只投递一次。"""
     versions = ContentVersions()
     owner = _Recorder()
@@ -60,7 +60,7 @@ def test_one_write_delivers_once(bus: WorkspaceEvents, qapp) -> None:  # noqa: A
     assert owner.contents[0].node_id == "n1"
 
 
-def test_five_writes_coalesce_to_latest_generation(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_five_writes_coalesce_to_latest_generation(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """同一节点连续写入只投递一次，代次是最后一次。"""
     versions = ContentVersions()
     owner = _Recorder()
@@ -72,7 +72,7 @@ def test_five_writes_coalesce_to_latest_generation(bus: WorkspaceEvents, qapp) -
     assert owner.contents[0].generation == 5
 
 
-def test_other_node_is_not_delivered(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_other_node_is_not_delivered(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """订阅只覆盖自己声明的节点。"""
     versions = ContentVersions()
     owner = _Recorder()
@@ -82,7 +82,7 @@ def test_other_node_is_not_delivered(bus: WorkspaceEvents, qapp) -> None:  # noq
     assert owner.contents == []
 
 
-def test_ignored_origin_marks_generation_as_delivered(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_ignored_origin_marks_generation_as_delivered(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """忽略的来源不调槽，但同一代次之后也不会补投。"""
     versions = ContentVersions()
     owner = _Recorder()
@@ -103,7 +103,7 @@ def test_ignored_origin_marks_generation_as_delivered(bus: WorkspaceEvents, qapp
     assert owner.contents == []
 
 
-def test_new_generation_after_ignored_one_is_delivered(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_new_generation_after_ignored_one_is_delivered(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """忽略一次之后，更新的代次仍要投递。"""
     versions = ContentVersions()
     owner = _Recorder()
@@ -121,7 +121,7 @@ def test_new_generation_after_ignored_one_is_delivered(bus: WorkspaceEvents, qap
     assert owner.contents[0].generation == 2
 
 
-def test_destroyed_owner_is_unsubscribed(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_destroyed_owner_is_unsubscribed(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """订阅方销毁后再发布不回调、不报错。"""
     from PySide6.QtCore import QCoreApplication, QEvent
 
@@ -136,7 +136,7 @@ def test_destroyed_owner_is_unsubscribed(bus: WorkspaceEvents, qapp) -> None:  #
     assert owner.contents == []
 
 
-def test_non_qobject_owner_is_rejected(bus: WorkspaceEvents) -> None:
+def test_non_qobject_owner_is_rejected(bus: QtWorkspaceEventAdapter) -> None:
     """非 QObject 订阅方直接拒绝，避免 lambda 捕获 self 导致退订失效。"""
 
     class _Plain:
@@ -148,7 +148,7 @@ def test_non_qobject_owner_is_rejected(bus: WorkspaceEvents) -> None:
         bus.subscribe(owner=plain, slot=plain.take, topics={Topic.CONTENT})  # type: ignore[arg-type]
 
 
-def test_publish_inside_slot_does_not_recurse(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_publish_inside_slot_does_not_recurse(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """槽内再发布时进入下一轮，不在同一次投递里递归。"""
     versions = ContentVersions()
     seen: list[int] = []
@@ -167,7 +167,7 @@ def test_publish_inside_slot_does_not_recurse(bus: WorkspaceEvents, qapp) -> Non
     assert seen == [1, 2]
 
 
-def test_publish_from_worker_thread_reaches_bus_thread(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_publish_from_worker_thread_reaches_bus_thread(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """工作线程发布不崩，主线程收到。"""
     versions = ContentVersions()
     owner = _Recorder()
@@ -183,7 +183,7 @@ def test_publish_from_worker_thread_reaches_bus_thread(bus: WorkspaceEvents, qap
     assert len(owner.contents) == 1
 
 
-def test_slot_exception_does_not_block_other_subscribers(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_slot_exception_does_not_block_other_subscribers(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """一个订阅方抛错，另一个仍能收到。"""
     versions = ContentVersions()
     bad_owner = QObject()
@@ -199,7 +199,7 @@ def test_slot_exception_does_not_block_other_subscribers(bus: WorkspaceEvents, q
     assert len(good.contents) == 1
 
 
-def test_meta_events_merge_keys(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_meta_events_merge_keys(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """同一节点连续两次元数据变更合并成一条，键取并集。"""
     owner = _Recorder()
     bus.subscribe(owner=owner, slot=owner.take, topics={Topic.META}, node_ids={"n1"})
@@ -212,7 +212,7 @@ def test_meta_events_merge_keys(bus: WorkspaceEvents, qapp) -> None:  # noqa: AR
     assert event.keys == frozenset({"a", "b"})
 
 
-def test_structure_events_merge_parents(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_structure_events_merge_parents(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """批量新建合并成一次结构事件，父节点取并集。"""
     owner = _Recorder()
     bus.subscribe(owner=owner, slot=owner.take, topics={Topic.STRUCTURE})
@@ -226,7 +226,7 @@ def test_structure_events_merge_parents(bus: WorkspaceEvents, qapp) -> None:  # 
     assert event.node_ids == frozenset({"c1", "c2"})
 
 
-def test_max_wait_forces_periodic_delivery(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_max_wait_forces_periodic_delivery(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """持续高频写入时，最长 max_wait_ms 也要投递一次，避免刷新被饿死。"""
     versions = ContentVersions()
     owner = _Recorder()
@@ -246,7 +246,7 @@ def test_max_wait_forces_periodic_delivery(bus: WorkspaceEvents, qapp) -> None: 
     assert len(owner.contents) >= 2
 
 
-def test_clear_drops_pending(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_clear_drops_pending(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """切换工作区时清空待投递项，旧事件不再刷到新界面。"""
     versions = ContentVersions()
     owner = _Recorder()
@@ -259,7 +259,7 @@ def test_clear_drops_pending(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG00
 
 def test_unknown_node_is_skipped_when_guard_provided(qapp) -> None:  # noqa: ARG001
     """节点已删除时不再投递，避免订阅方去读不存在的节点。"""
-    events = WorkspaceEvents(node_exists=lambda node_id: node_id != "gone")
+    events = QtWorkspaceEventAdapter(node_exists=lambda node_id: node_id != "gone")
     owner = _Recorder()
     events.subscribe(owner=owner, slot=owner.take, topics={Topic.CONTENT}, node_ids={"gone"})
     events.publish_content("gone", 1)

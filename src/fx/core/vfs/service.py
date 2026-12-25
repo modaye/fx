@@ -39,7 +39,7 @@ from fx.core.vfs.spec import (
     ImportCancelled,
     VirtualFsError,
 )
-from fx.core.events.publisher import EventPublisher
+from fx.core.events.publisher import EventPublisherPort
 from fx.core.events.workspace_types import (
     NodeContentChanged,
     NodeMetaChanged,
@@ -68,7 +68,7 @@ class VirtualFsService:
         storage: StoragePort,
         *,
         versions: ContentVersions | None = None,
-        events: EventPublisher | None = None,
+        events: EventPublisherPort | None = None,
         workspace_id: str | None = None,
         workspace_generation: int | None = None,
         write_guard: Callable[[], None] | None = None,

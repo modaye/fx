@@ -23,7 +23,7 @@ from fx.core.events.workspace_types import (
     Topic,
     origin,
 )
-from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
+from fx.presentation.adapters.qt_workspace_events import QtWorkspaceEventAdapter
 
 
 def _workbook_bytes(*, left_x: float | None = 855.786) -> bytes:
@@ -63,12 +63,12 @@ class _Collector:
 
 @pytest.fixture
 def bus(qapp):  # noqa: ARG001
-    events = WorkspaceEvents()
+    events = QtWorkspaceEventAdapter()
     yield events
     events.close_all()
 
 
-def test_vfs_write_publishes_content_event(vfs: VirtualFsService, bus: WorkspaceEvents, qapp) -> None:
+def test_vfs_write_publishes_content_event(vfs: VirtualFsService, bus: QtWorkspaceEventAdapter, qapp) -> None:
     """写字节成功后发布一次内容事件，代次从 1 开始。"""
     from PySide6.QtCore import QObject
 
@@ -103,7 +103,7 @@ def test_catalog_vfs_instances_share_versions_and_events(tmp_path, qapp) -> None
     from fx.persistence.session import init_catalog_db
 
     init_catalog_db(root)
-    events = WorkspaceEvents()
+    events = QtWorkspaceEventAdapter()
     try:
         catalog = WorkspaceCatalog(root, events=events)
         try:
@@ -122,7 +122,7 @@ def test_catalog_vfs_instances_share_versions_and_events(tmp_path, qapp) -> None
         events.close_all()
 
 
-def test_cad_pick_origin_is_ignored_by_spreadsheet_subscription(bus: WorkspaceEvents, qapp) -> None:  # noqa: ARG001
+def test_cad_pick_origin_is_ignored_by_spreadsheet_subscription(bus: QtWorkspaceEventAdapter, qapp) -> None:  # noqa: ARG001
     """CAD 写点带 ``cad_pick`` 来源：表格订阅忽略它，不触发整表重读。"""
     from PySide6.QtCore import QObject
 
@@ -162,7 +162,7 @@ def test_cad_pick_origin_is_ignored_by_spreadsheet_subscription(bus: WorkspaceEv
     assert len(cad_seen.events) == 1
 
 
-def test_origin_context_marks_write_source(bus: WorkspaceEvents) -> None:
+def test_origin_context_marks_write_source(bus: QtWorkspaceEventAdapter) -> None:
     """``origin()`` 上下文让写入方声明来源，不必穿透函数签名。"""
     from fx.core.events.workspace_types import current_origin
 

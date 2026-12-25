@@ -38,7 +38,7 @@ from fx.core.events.workspace_types import (
     Topic,
     origin,
 )
-from fx.presentation.adapters.qt_workspace_events import WorkspaceEvents
+from fx.presentation.adapters.qt_workspace_events import QtWorkspaceEventAdapter
 from fx.core.workspace.context import WorkspaceState
 from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.core.workspace.session import WorkspaceSession
@@ -101,7 +101,7 @@ class MainWindow(QMainWindow):
         self.resize(1200, 700)
         registry = WorkspaceRegistryService(app_paths)
         self._workspace = WorkspaceSession(registry)
-        self._workspace_events = WorkspaceEvents(self)
+        self._workspace_events = QtWorkspaceEventAdapter(self)
         """工作区变更总线。页签订阅它，而不是各自连专用信号。"""
         self._action_registry = build_default_action_registry()
         self._file_icons = build_default_file_icon_registry()
@@ -328,7 +328,7 @@ class MainWindow(QMainWindow):
         return self._workspace.catalog
 
     @property
-    def workspace_events(self) -> WorkspaceEvents:
+    def workspace_events(self) -> QtWorkspaceEventAdapter:
         """工作区变更总线。订阅文件内容变化统一走它。"""
         return self._workspace_events
 
