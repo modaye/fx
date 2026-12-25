@@ -25,12 +25,6 @@ from fx.features.map.infrastructure.map_annotations.model import (
     TextBoxAnnotation,
     new_annotation_id,
 )
-from fx.features.map.drawing.symbols import (
-    BUILTIN_ICONS,
-    SymbolLibrary,
-    builtin_symbols,
-    default_symbol_library,
-)
 
 __all__ = [
     "ANNOTATION_FOLDER_NAME",
@@ -52,3 +46,21 @@ __all__ = [
     "path_length_m",
     "read_annotations_from_kml",
 ]
+
+_SYMBOL_EXPORTS = frozenset(
+    {
+        "BUILTIN_ICONS",
+        "SymbolLibrary",
+        "builtin_symbols",
+        "default_symbol_library",
+    }
+)
+
+
+def __getattr__(name: str):
+    """符号库属于 Drawing。按需转出，避免标注包初始化时加载 Qt。"""
+    if name in _SYMBOL_EXPORTS:
+        from fx.features.map.drawing import symbols
+
+        return getattr(symbols, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

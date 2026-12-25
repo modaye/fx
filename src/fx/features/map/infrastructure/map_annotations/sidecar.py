@@ -97,26 +97,28 @@ def write_sidecar_annotations(
     if ovobj.parent_id is None:
         raise VirtualFsError("地图文件没有所在文件夹，不能保存标注。")
     payload = merge_annotations_into_kml(empty_annotation_kml(), annotations)
-    sidecar = find_sidecar_for(vfs, ovobj)
-    if sidecar is None:
-        sidecar = vfs.create_file(
-            ovobj.parent_id,
-            _unique_sidecar_name(vfs, ovobj.parent_id, sidecar_file_name(ovobj.name)),
-            payload,
-            extra={
-                SIDECAR_EXTRA_KEY: True,
-                SIDECAR_OWNER_KEY: ovobj.id,
-            },
+    # 旁路文件、Owner 元数据和主节点关联必须同一次提交，避免留下孤儿旁路。
+    with vfs.unit_of_work():
+        sidecar = find_sidecar_for(vfs, ovobj)
+        if sidecar is None:
+            sidecar = vfs.create_file(
+                ovobj.parent_id,
+                _unique_sidecar_name(vfs, ovobj.parent_id, sidecar_file_name(ovobj.name)),
+                payload,
+                extra={
+                    SIDECAR_EXTRA_KEY: True,
+                    SIDECAR_OWNER_KEY: ovobj.id,
+                },
+            )
+            vfs.merge_node_extra(ovobj.id, {_OWNER_SIDECAR_KEY: sidecar.id})
+            return sidecar
+        vfs.write_file_bytes(sidecar.id, payload)
+        vfs.merge_node_extra(
+            sidecar.id,
+            {SIDECAR_EXTRA_KEY: True, SIDECAR_OWNER_KEY: ovobj.id},
         )
         vfs.merge_node_extra(ovobj.id, {_OWNER_SIDECAR_KEY: sidecar.id})
         return sidecar
-    vfs.write_file_bytes(sidecar.id, payload)
-    vfs.merge_node_extra(
-        sidecar.id,
-        {SIDECAR_EXTRA_KEY: True, SIDECAR_OWNER_KEY: ovobj.id},
-    )
-    vfs.merge_node_extra(ovobj.id, {_OWNER_SIDECAR_KEY: sidecar.id})
-    return sidecar
 
 
 def relink_cloned_sidecars(vfs: VirtualFsService, folder_id: str) -> None:

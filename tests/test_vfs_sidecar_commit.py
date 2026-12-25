@@ -257,6 +257,123 @@ def test_deleting_sidecar_does_not_delete_owner(vfs: VirtualFsService) -> None:
     assert vfs.get(ovobj.id) is not None
 
 
+def _owner_sidecar_id(vfs: VirtualFsService, ovobj_id: str) -> str | None:
+    node = vfs.get(ovobj_id)
+    if node is None or not isinstance(node.extra, dict):
+        return None
+    value = node.extra.get("fx_annotation_sidecar_id")
+    return value if isinstance(value, str) else None
+
+
+def _blob_files(root: object) -> set[str]:
+    blobs = getattr(root, "joinpath")("data", "blobs")
+    if not blobs.is_dir():
+        return set()
+    return {str(path) for path in blobs.rglob("*") if path.is_file()}
+
+
+def test_new_sidecar_rolls_back_when_owner_link_fails(
+    vfs_fixture: tuple[VirtualFsService, Session, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """新建旁路后主节点关联失败时，不能留下无法关联的旁路或孤儿 blob。"""
+    vfs, session, root = vfs_fixture
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    ovobj = vfs.create_file(folder.id, "现场.ovobj", _ovobj_bytes())
+    before_blobs = _blob_files(root)
+    real_merge = vfs.merge_node_extra
+
+    def _fail_owner(node_id: str, patch: dict) -> object:
+        if node_id == ovobj.id and "fx_annotation_sidecar_id" in patch:
+            raise RuntimeError("owner link failed")
+        return real_merge(node_id, patch)
+
+    monkeypatch.setattr(vfs, "merge_node_extra", _fail_owner)
+    with pytest.raises(RuntimeError, match="owner link failed"):
+        write_sidecar_annotations(
+            vfs,
+            ovobj,
+            AnnotationDocument(
+                pins=[PinAnnotation(id="p1", symbol_key="office", lon=105.84, lat=32.43, label="项目部")]
+            ),
+        )
+
+    monkeypatch.undo()
+    session.rollback()
+    assert _sidecar_in(vfs, folder.id) == []
+    assert _owner_sidecar_id(vfs, ovobj.id) is None
+    assert vfs.get(ovobj.id) is not None
+    assert _blob_files(root) == before_blobs
+
+
+def test_sidecar_update_rolls_back_when_owner_refresh_fails(
+    vfs_fixture: tuple[VirtualFsService, Session, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """更新旁路内容后 Owner 刷新失败时，内容和关联 ID 必须一起回到旧状态。"""
+    vfs, session, root = vfs_fixture
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    ovobj, sidecar = _write_map_with_sidecar(vfs, folder.id, "现场.ovobj", label="旧标注")
+    before_bytes = vfs.read_file_bytes(sidecar.id)
+    before_owner = _owner_sidecar_id(vfs, ovobj.id)
+    before_blobs = _blob_files(root)
+    real_merge = vfs.merge_node_extra
+    calls = {"n": 0}
+
+    def _fail_second_owner(node_id: str, patch: dict) -> object:
+        if node_id == ovobj.id and "fx_annotation_sidecar_id" in patch:
+            calls["n"] += 1
+            raise RuntimeError("owner refresh failed")
+        return real_merge(node_id, patch)
+
+    monkeypatch.setattr(vfs, "merge_node_extra", _fail_second_owner)
+    with pytest.raises(RuntimeError, match="owner refresh failed"):
+        write_sidecar_annotations(
+            vfs,
+            vfs.get(ovobj.id),  # type: ignore[arg-type]
+            AnnotationDocument(
+                pins=[PinAnnotation(id="p2", symbol_key="office", lon=105.84, lat=32.43, label="新标注")]
+            ),
+        )
+
+    monkeypatch.undo()
+    session.rollback()
+    assert calls["n"] == 1
+    assert vfs.read_file_bytes(sidecar.id) == before_bytes
+    assert _owner_sidecar_id(vfs, ovobj.id) == before_owner
+    restored = load_annotations_for_map(vfs, vfs.get(ovobj.id), b"")  # type: ignore[arg-type]
+    assert restored.pins[0].label == "旧标注"
+    assert _blob_files(root) == before_blobs
+
+
+def test_new_sidecar_rolls_back_when_unit_of_work_commit_fails(
+    vfs_fixture: tuple[VirtualFsService, Session, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旁路已写入但整次提交失败时，主节点、旁路、关联 ID 和 blob 都回到保存前。"""
+    vfs, session, root = vfs_fixture
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    ovobj = vfs.create_file(folder.id, "现场.ovobj", _ovobj_bytes())
+    before_blobs = _blob_files(root)
+    _always_fail_commit(session, monkeypatch)
+
+    with pytest.raises(RuntimeError, match="commit failed"):
+        write_sidecar_annotations(
+            vfs,
+            ovobj,
+            AnnotationDocument(
+                pins=[PinAnnotation(id="p1", symbol_key="office", lon=105.84, lat=32.43, label="项目部")]
+            ),
+        )
+
+    monkeypatch.undo()
+    session.rollback()
+    assert _sidecar_in(vfs, folder.id) == []
+    assert _owner_sidecar_id(vfs, ovobj.id) is None
+    assert vfs.get(ovobj.id) is not None
+    assert _blob_files(root) == before_blobs
+
+
 def test_folder_clone_relinks_sidecar_to_cloned_map(vfs: VirtualFsService) -> None:
     """复制含地图的文件夹后，副本旁路挂到新地图上。"""
     folder = vfs.create_folder(ROOT_NODE_ID, "总平面")

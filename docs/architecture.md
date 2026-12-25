@@ -164,7 +164,7 @@ ui / presentation → core
 
 `tests/test_architecture_boundaries.py` 用 AST 导入图和真实运行时行为锁住这些方向。地图绘制可以使用 QtGui/QImage，但渲染器不再导入 UI Widget。出图渲染实现放在 `features/map/drawing/`。
 
-界面和 Presentation 通过各 Feature 的 Application API 进入用例。CAD 页通过 `create_crossing_net_panel` 装配封网面板；场景规则和封网偏好也从跨越封网 Application API 读取。地图标注、文档和上下文模型在 `features/map/domain/`。VFS 用例层只通过 `NodeRepository` 读写节点。装配放在 Feature 根的 `composition.py`：Application 只从 Port 容器取实现。
+界面和 Presentation 通过各 Feature 的 Application API 进入用例。CAD 页通过 `create_crossing_net_panel` 装配封网面板；场景规则和封网偏好也从跨越封网 Application API 读取。地图标注、文档和上下文模型在 `features/map/domain/`。出图参数 `ExportOptions`、`ExportResult`、`ImageFormat` 放在 `features/map/application/dtos.py`，Application API 不再为了这些类型加载 Qt 渲染器。VFS 用例层只通过 `NodeRepository` 读写节点。装配放在 Feature 根的 `composition.py`：Application 只从 Port 容器取实现。
 
 `HostShell` 现位于 `src/fx/presentation/ports/host.py`，用 Protocol 声明主窗口能力。测试 `tests/test_host_shell_protocol.py` 校验 `MainWindow` 具备全部成员。`MainWindow` 不继承该协议。树控制器取工作区事件时仍保留一处 `getattr`。
 
@@ -216,7 +216,7 @@ oar-ocr-json         stdin/stdout JSON 行协议
 - 主菜单与工具栏由 `MainWindowChrome` 直接接线，不走右键动作注册表
 - 窗口几何和分割比例经 Qt Settings Adapter 写入本机配置
 
-`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。`TaskRuntime.start()` 在绑定工作区时向会话询问是否接受新任务。
+`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。任务准入与 `begin_quiesce()` 共用同一把生命周期锁：`acquire_task_lease()` 在确认 `OPEN` 后登记租约，任务结束时释放。仍有租约时 `close()` 拒绝进入排空。
 
 打开工作空间的顺序：
 
@@ -280,7 +280,9 @@ catalog 连接打开 WAL、`synchronous=NORMAL`、`foreign_keys=ON`，并允许�
 
 blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_journal.jsonl`：完整一行并 `flush`。顺序是 blob 落盘 → `prepared` → SQLite commit → `committed`。提交成功后才把日志标为 committed。回滚或提交失败时，引用计数为 0 的新键会被回收；已被其他节点共用的 Blob 保留。
 
-打开工作区时先恢复未完成日志，再扫描磁盘上没有任何 `storage_key` 引用的孤儿文件。尾行截断会被忽略；中间损坏行记警告后跳过，不阻断打开。若仍是 `prepared` 但节点已引用该 blob，只补记恢复，不删文件。恢复可重复执行；完成后压缩日志，只保留仍 pending 的键。
+打开工作区时先恢复未完成日志，再扫描磁盘上没有任何 `storage_key` 引用的孤儿文件。日志按字节逐行解码：尾行截断、非法 UTF-8 和中间损坏行都记警告后跳过，不阻断打开。若仍是 `prepared` 但节点已引用该 blob，只补记恢复，不删文件。SQLite 已提交后若 journal 的 committed 标记失败，只记恢复告警，业务写入仍算成功并继续发布事件。恢复可重复执行；完成后压缩日志，只保留仍 pending 的键。
+
+地图标注旁路的新建和更新放在同一次 `unit_of_work` 里：旁路文件、Owner 元数据和主节点关联 ID 一起提交或一起回滚。
 
 ### 7.3 回收站
 

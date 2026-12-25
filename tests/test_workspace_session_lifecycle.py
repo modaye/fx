@@ -195,3 +195,77 @@ def test_quiescing_refuses_new_workspace_tasks(registry: WorkspaceRegistryServic
         runtime.finish(resumed_id, TaskState.SUCCEEDED)
     finally:
         session.close()
+
+
+def test_close_refuses_while_task_lease_is_held(registry: WorkspaceRegistryService) -> None:
+    """仍有任务租约时，close() 不能进入排空。"""
+    created = registry.create_workspace("租约")
+    session = WorkspaceSession(registry)
+    session.open(created.id)
+    context = session.context
+    assert context is not None
+    runtime = TaskRuntime()
+    runtime.bind_workspace_session(session)
+    handle = runtime.start_handle("占用关闭", workspace=context, binds_workspace=True)
+    try:
+        with pytest.raises(WorkspaceSessionError, match="任务"):
+            session.close()
+        assert session.state is WorkspaceState.OPEN
+        runtime.finish(handle.task_id, TaskState.SUCCEEDED)
+        session.close()
+        assert session.state is WorkspaceState.CLOSED
+    finally:
+        if session.state is not WorkspaceState.CLOSED:
+            runtime.finish(handle.task_id, TaskState.CANCELLED)
+            session.close()
+
+
+def test_quiesce_and_task_admission_are_atomic(registry: WorkspaceRegistryService) -> None:
+    """静默与任务准入共用同一生命周期锁，不能在 QUIESCING 后再登记新任务。"""
+    import threading
+
+    created = registry.create_workspace("竞态")
+    session = WorkspaceSession(registry)
+    session.open(created.id)
+    context = session.context
+    assert context is not None
+    runtime = TaskRuntime()
+    runtime.bind_workspace_session(session)
+    started: list[str] = []
+    rejected = {"n": 0}
+    barrier = threading.Barrier(2)
+
+    def _start_task() -> None:
+        barrier.wait()
+        try:
+            handle = runtime.start_handle("并发启动", workspace=context, binds_workspace=True)
+            started.append(handle.task_id)
+        except RuntimeError:
+            rejected["n"] += 1
+
+    try:
+        for _ in range(40):
+            started.clear()
+            rejected["n"] = 0
+            if session.state is WorkspaceState.QUIESCING:
+                session.abort_quiesce()
+            worker = threading.Thread(target=_start_task)
+            worker.start()
+            barrier.wait()
+            session.begin_quiesce()
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+            if started:
+                # 若任务先拿到租约，静默后仍允许它跑完，但不能再开新任务。
+                with pytest.raises(RuntimeError, match="拒绝新"):
+                    runtime.start("静默后新任务", workspace=context, binds_workspace=True)
+                runtime.finish(started[0], TaskState.SUCCEEDED)
+            else:
+                assert rejected["n"] == 1
+            session.abort_quiesce()
+    finally:
+        if session.state is WorkspaceState.QUIESCING:
+            session.abort_quiesce()
+        for task_id in started:
+            runtime.finish(task_id, TaskState.CANCELLED)
+        session.close()

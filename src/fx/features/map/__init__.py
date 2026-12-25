@@ -1,6 +1,4 @@
-"""地图 Feature。"""
+"""地图 Feature。
 
-from fx.features.map.sidecar_hooks import register_map_sidecar_hooks
-
-register_map_sidecar_hooks()
-
+旁路钩子由应用启动和测试夹具显式注册，避免导入 Application 时连带加载 Infrastructure。
+"""

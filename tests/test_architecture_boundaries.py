@@ -224,6 +224,38 @@ def test_application_does_not_import_infrastructure() -> None:
     assert offenders == []
 
 
+def test_application_transitive_imports_exclude_qt_and_infrastructure() -> None:
+    """导入 Map Application API / DTO 时，不得连带加载 Qt、Drawing 或 Infrastructure。"""
+    import subprocess
+    import sys
+
+    script = """
+import sys
+import fx.features.map.application.api
+import fx.features.map.application.dtos
+bad = sorted(
+    name
+    for name in sys.modules
+    if name.startswith("PySide6")
+    or name.startswith("fx.features.map.drawing")
+    or name.startswith("fx.features.map.infrastructure")
+)
+print("\\n".join(bad))
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    offenders = [line for line in completed.stdout.splitlines() if line.strip()]
+    api = FEATURES / "map" / "application" / "api.py"
+    text = api.read_text(encoding="utf-8")
+    assert "fx.features.map.drawing.map_renderer" not in text
+    assert "fx.features.map.application.dtos" in text
+    assert offenders == []
+
+
 def test_core_modules_have_no_import_cycles() -> None:
     modules = {
         name: path
@@ -302,6 +334,8 @@ def test_map_application_api_imports_domain_models() -> None:
     assert "fx.features.map.domain.context" in text
     assert "fx.features.map.infrastructure.map_annotations.model" not in text
     assert "fx.features.map.infrastructure.ovital.model" not in text
+    assert "fx.features.map.drawing.map_renderer" not in text
+    assert "fx.features.map.application.dtos" in text
 
 
 def test_qsettings_is_only_constructed_in_adapter() -> None:
