@@ -106,6 +106,7 @@ class WorkspaceActions:
         document_area = getattr(self._parent, "document_area", None)
         if document_area is not None and not document_area.reset():
             return
+        self._session.begin_quiesce()
         self._session.close()
         root = self._registry.delete_workspace(workspace_id)
         if root is not None and root.is_dir():

@@ -33,6 +33,8 @@ def test_workspace_session_increments_generation(tmp_path: Path) -> None:
         assert first_context is not None
         assert first_context.generation == 1
         assert session.state is WorkspaceState.OPEN
+        session.begin_quiesce()
+        session.close()
         session.open(second.id)
         second_context = session.context
         assert second_context is not None

@@ -102,9 +102,10 @@ def test_session_open_binds_catalog_and_closes_previous(registry: WorkspaceRegis
     assert opened.last_opened_at is not None
     assert session.vfs() is not None
 
+    session.close()
     catalog_b = session.open(b.id)
     assert session.catalog is catalog_b
-    # 上一个 catalog 已关闭：其会话不可再使用，但对象仍持有引用。
+    # 再次打开前必须先关闭上一个 catalog。
     assert catalog_b.workspace_root == Path(b.root_path).resolve()
 
     session.close()
