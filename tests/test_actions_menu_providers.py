@@ -145,5 +145,5 @@ class TestRegistry:
         reg = build_default_action_registry()
         priorities = [p.priority for p in reg._providers]  # noqa: SLF001
         # 新增动作时同步这个数字，避免漏注册或多注册。
-        assert len(priorities) == 14
+        assert len(priorities) == 16
         assert priorities == sorted(priorities, reverse=True)

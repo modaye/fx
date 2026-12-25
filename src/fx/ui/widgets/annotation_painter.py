@@ -688,6 +688,7 @@ def north_arrow_center(spec: NorthArrowSpec, frame: QRectF) -> QPointF:
 
 def north_arrow_padding(size_px: float) -> float:
     """圆外留给 ``N`` 的边距。旋转后字会转到任意一侧，四周都要留出这一圈。"""
+    # 字号下限与 draw_north_arrow 里保持一致，否则小图标会把字顶到圆上。
     font_px = max(9, int(size_px * 0.28))
     return size_px * 0.08 + font_px
 
@@ -763,7 +764,8 @@ def draw_north_arrow(
 
     font = QFont(painter.font())
     font.setBold(True)
-    font.setPixelSize(max(8, int(size_px * (0.28 if label_outside else 0.20))))
+    # 小于 9px 时 'N' 只有几个像素，抗锯齿后几乎没有实心笔画，图例里会看不清。
+    font.setPixelSize(max(9, int(size_px * (0.28 if label_outside else 0.20))))
     painter.setFont(font)
     painter.setPen(QColor("#212121"))
     metrics = QFontMetrics(font)

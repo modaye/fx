@@ -296,7 +296,8 @@ def test_report_appends_status_columns(vfs_fixture: VirtualFsService) -> None:
     assert row[12] == "已过期"
     assert row[13] == "2025-01-01"
     assert row[14] < 0
-    assert row[15] == "建造师.png"
+    # 「工作区内路径」是相对工作区根显示的，带上所在文件夹，便于直接定位。
+    assert row[15] == "证件 / 建造师.png"
 
 
 def test_inspector_period_follows_configured_rule(vfs_fixture: VirtualFsService) -> None:
@@ -518,7 +519,10 @@ def test_progress_reports_total(vfs_fixture: VirtualFsService) -> None:
     )
 
     assert calls[0] == (0, 3)
-    assert [done for done, _total in calls[1:]] == [1, 2, 3]
+    # 预取阶段会再报一次 0/N（加载 OCR 引擎），逐项进度从 1 递增到 3。
+    done = [value for value, _total in calls]
+    assert done[0] == 0
+    assert done[-3:] == [1, 2, 3]
 
 
 def test_empty_folder_produces_nothing(vfs_fixture: VirtualFsService) -> None:

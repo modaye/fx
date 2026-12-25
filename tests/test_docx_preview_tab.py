@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,12 @@ requires_sample = pytest.mark.skipif(
     not _SAMPLE.is_file(),
     reason=f"缺少样例文档 {_SAMPLE.name}（examples/ 不入库）",
 )
+
+requires_webview_platform = pytest.mark.skipif(
+    os.environ.get("QT_QPA_PLATFORM", "").startswith("offscreen"),
+    reason="offscreen 平台下 QWebView 加载页面会直接崩溃，渲染用例需在有窗口平台运行",
+)
+"""``QWebView`` 是原生窗口，offscreen 平台没有可用的渲染后端，一加载就访问冲突。"""
 
 
 class _FakeEdits(QObject):
@@ -47,6 +54,7 @@ class _FakeHost:
 
 
 @requires_sample
+@requires_webview_platform
 def test_docx_preview_tab_renders_sample(qtbot, vfs: VirtualFsService) -> None:  # noqa: ANN001
     node = vfs.create_file(ROOT_NODE_ID, "安全目标.docx", _SAMPLE.read_bytes())
     tab = DocxPreviewTab(node.id, vfs, _FakeHost())  # type: ignore[arg-type]

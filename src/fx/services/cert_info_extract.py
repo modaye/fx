@@ -224,7 +224,7 @@ def run_cert_info_extract(
         progress(0, total, f"共发现 {total} 项")
 
     # 独立图片材料先分块 OCR（带进度），Word 材料仍在循环内处理。
-    image_ocr_cache = _prefetch_image_material_ocr(
+    image_ocr_cache, prefetch_failed = _prefetch_image_material_ocr(
         materials,
         vfs,
         ocr,
@@ -237,6 +237,12 @@ def run_cert_info_extract(
         if should_stop is not None and should_stop():
             result.cancelled = True
             break
+        if (index - 1) in prefetch_failed:
+            # 预取阶段已经失败并计过数，这里只推进进度，不再重试造成重复计数。
+            result.processed += 1
+            if progress is not None:
+                progress(index, total, material.node.name)
+            continue
         path_text = display(material.node.id)
         row = _extract_from_material(
             material,
@@ -471,9 +477,15 @@ def _prefetch_image_material_ocr(
     *,
     progress: Callable[[int, int, str], None] | None = None,
     progress_total: int | None = None,
-) -> dict[int, list[dict]]:
-    """独立图片材料：主线程读字节，分块 OCR 并刷新进度。"""
+) -> tuple[dict[int, list[dict]], set[int]]:
+    """
+    独立图片材料：主线程读字节，分块 OCR。
+
+    Returns:
+        ``(已识别结果, 失败的材料下标)``。失败项由调用方跳过，避免重试重复计数。
+    """
     indexed: list[tuple[int, bytes, str, str]] = []
+    failed: set[int] = set()
     for index, material in enumerate(materials):
         if material.whole_document:
             continue
@@ -481,10 +493,11 @@ def _prefetch_image_material_ocr(
         if payload is None:
             result.error_count += 1
             result.add_detail(material.node.id, "-", f"{material.node.name} — 读取文件失败。")
+            failed.add(index)
             continue
         indexed.append((index, payload, material.node.name, material.node.id))
     if not indexed:
-        return {}
+        return {}, failed
 
     total = progress_total if progress_total is not None else len(materials)
     if progress is not None:
@@ -495,13 +508,19 @@ def _prefetch_image_material_ocr(
     chunk = _ocr_prefetch_chunk_size()
     for start in range(0, len(indexed), chunk):
         part = indexed[start : start + chunk]
-        rows_list = _map_ocr(ocr, [item[1] for item in part])
-        for (index, _payload, name, node_id), rows in zip(part, rows_list, strict=False):
+        for (index, payload, name, node_id) in part:
+            # 单张失败只计数并跳过，不能中断整批——与循环内的 _ocr_bytes 语义一致。
+            try:
+                rows = _map_ocr(ocr, [payload])[0]
+            except Exception as exc:  # noqa: BLE001 - 单张失败不能中断整批
+                logger.warning("证件信息 OCR 失败: {} ({})", name, exc)
+                result.error_count += 1
+                result.add_detail(node_id, "-", f"{name} — OCR 失败：{exc}")
+                failed.add(index)
+                continue
             out[index] = rows
-            _ = (name, node_id)
-            if progress is not None:
-                progress(index + 1, total, name)
-    return out
+            # 进度统一由外层逐项循环上报，这里再报会让同一条被计两次。
+    return out, failed
 
 
 def _ensure_ocr_engine_ready(ocr: Callable[[bytes], list[dict]]) -> None:
