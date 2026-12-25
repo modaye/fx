@@ -40,6 +40,7 @@ class WorkspaceSession:
         self._catalog: WorkspaceCatalog | None = None
         self._generation = 0
         self._state = WorkspaceState.CLOSED
+        self._task_leases = 0
         self._lock = threading.Lock()
 
     @property
@@ -76,6 +77,30 @@ class WorkspaceSession:
         """仅 ``OPEN`` 接受新的 workspace-scoped 任务。"""
         with self._lock:
             return self._state is WorkspaceState.OPEN
+
+    def acquire_task_lease(self) -> bool:
+        """
+        在生命周期锁内检查 ``OPEN`` 并登记任务租约。
+
+        与 :meth:`begin_quiesce` 共用同一把锁，避免检查通过后状态已变成静默。
+        调用方必须在任务结束时配对调用 :meth:`release_task_lease`。
+        """
+        with self._lock:
+            if self._state is not WorkspaceState.OPEN:
+                return False
+            self._task_leases += 1
+            return True
+
+    def release_task_lease(self) -> None:
+        """任务完成或取消后释放租约。多余释放会被忽略。"""
+        with self._lock:
+            if self._task_leases > 0:
+                self._task_leases -= 1
+
+    def active_task_leases(self) -> int:
+        """当前仍持有的任务租约数。"""
+        with self._lock:
+            return self._task_leases
 
     def write_guard_for(self, context: WorkspaceContext) -> Callable[[], None]:
         """返回写入前检查。同时校验身份、代次和会话状态。"""
@@ -196,11 +221,13 @@ class WorkspaceSession:
         关闭当前 catalog 并回到 ``CLOSED``。
 
         ``OPEN`` 会先进入 ``QUIESCING``，再 ``DRAINING`` 释放资源。
-        排空期间拒绝新写入。
+        仍有任务租约时拒绝关闭，避免排空依赖界面调用顺序。
         """
         with self._lock:
             if self._state is WorkspaceState.CLOSED:
                 return
+            if self._task_leases:
+                raise WorkspaceSessionError("仍有任务未结束，不能关闭工作区")
             if self._state is WorkspaceState.OPEN:
                 self._state = WorkspaceState.QUIESCING
             self._state = WorkspaceState.DRAINING

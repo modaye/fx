@@ -75,6 +75,12 @@ def test_quiescing_still_refuses_new_workspace_tasks() -> None:
         def accepts_new_tasks(self) -> bool:
             return self.open
 
+        def acquire_task_lease(self) -> bool:
+            return self.open
+
+        def release_task_lease(self) -> None:
+            return None
+
     gate = _Gate()
     runtime = TaskRuntime(gate)
     context = WorkspaceContext("ws", 1, Path("."))

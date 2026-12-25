@@ -6,6 +6,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from fx.core.storage.blob_store import StoragePort
 from fx.core.storage.commit_protocol import BlobCommitJournal
 from fx.core.vfs.service import ROOT_NODE_ID
@@ -240,6 +242,77 @@ def test_compact_keeps_only_pending_keys(tmp_path: Path) -> None:
     assert len(lines) == 1
     assert json.loads(lines[0]) == {"state": "prepared", "blob_key": pending_key}
     assert journal.pending_keys() == {pending_key}
+
+
+def test_invalid_utf8_line_is_skipped(tmp_path: Path) -> None:
+    """日志出现非法 UTF-8 字节时，跳过坏行，其它有效记录仍可回放。"""
+    root = _workspace(tmp_path)
+    key = "data/blobs/ee/" + ("e" * 64)
+    journal = BlobCommitJournal(root)
+    journal.record_prepared(key)
+    path = _journal_path(root)
+    with path.open("ab") as handle:
+        handle.write(b"\xff\xfe not utf-8\n")
+    journal.record_committed(key)
+
+    assert journal.pending_keys() == set()
+
+
+def test_invalid_utf8_does_not_block_workspace_open(tmp_path: Path) -> None:
+    """打开工作区时，字节级损坏不得阻断恢复。"""
+    registry = WorkspaceRegistryService(AppPaths(tmp_path / "appdata"))
+    registry.ensure_schema()
+    summary = registry.create_workspace("字节损坏日志")
+    root = Path(summary.root_path)
+    storage = StoragePort(root)
+    key = storage.write_blob(b"open-with-invalid-utf8")
+    BlobCommitJournal(root).record_prepared(key)
+    with _journal_path(root).open("ab") as handle:
+        handle.write(b'{"state": "prepared", "blob_key": "\xff"}\n')
+
+    session = WorkspaceSession(registry)
+    try:
+        catalog = session.open(summary.id)
+        assert not storage.exists(key)
+        assert catalog.vfs().recover_blob_commits() == 0
+        assert BlobCommitJournal(root).pending_keys() == set()
+    finally:
+        session.close()
+
+
+def test_journal_commit_mark_failure_keeps_sqlite_write_and_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SQLite 已提交后 journal 标记失败：写入仍算成功，并继续发布事件。"""
+    import pytest
+    from sqlmodel import Session
+
+    from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
+    from fx.persistence.session import catalog_engine
+
+    root = _workspace(tmp_path)
+    published: list[object] = []
+
+    class _Bus:
+        def publish(self, event: object) -> None:
+            published.append(event)
+
+    engine = catalog_engine(root)
+    db = Session(engine)
+    try:
+        vfs = VirtualFsService(db, StoragePort(root), events=_Bus())
+
+        def _boom(self: BlobCommitJournal, blob_key: str) -> None:
+            raise OSError("journal disk full")
+
+        monkeypatch.setattr(BlobCommitJournal, "record_committed", _boom)
+        node = vfs.create_file(ROOT_NODE_ID, "kept.txt", b"committed-without-journal")
+        assert vfs.read_file_bytes(node.id) == b"committed-without-journal"
+        assert published
+    finally:
+        db.close()
+        engine.dispose()
 
 
 def test_complete_last_line_without_newline_is_applied(tmp_path: Path) -> None:

@@ -41,7 +41,7 @@ from fx.features.map.domain.projection import (
     tile_mercator_bounds,
     zoom_for_scale,
 )
-from fx.features.map.drawing.map_renderer import ExportOptions, ExportResult, ImageFormat
+from fx.features.map.application.dtos import ExportOptions, ExportResult, ImageFormat
 
 OVITAL_SUFFIXES: tuple[str, ...] = (".ovkml", ".kml", ".ovobj")
 OVITAL_SUFFIX_SET = frozenset(OVITAL_SUFFIXES)

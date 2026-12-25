@@ -18,6 +18,12 @@ class WorkspaceTaskGate(Protocol):
     def accepts_new_tasks(self) -> bool:
         """当前是否允许启动新的 workspace-scoped 任务。"""
 
+    def acquire_task_lease(self) -> bool:
+        """在同一生命周期锁下检查打开态并登记任务租约。"""
+
+    def release_task_lease(self) -> None:
+        """任务结束后释放租约。"""
+
 
 class TaskState(StrEnum):
     """任务状态。终态不可逆。"""
@@ -89,6 +95,7 @@ class _TaskRecord:
     workspace_generation: int | None
     cancellable: bool
     binds_workspace: bool
+    holds_lease: bool = False
     finished_once: bool = False
     result: TaskResult | None = None
     progress_current: int = 0
@@ -210,8 +217,15 @@ class TaskRuntime:
         token = CancellationToken()
         scoped = workspace is not None if binds_workspace is None else binds_workspace
         session = self._workspace_session
-        if scoped and session is not None and not session.accepts_new_tasks():
-            raise RuntimeError("工作区未处于打开状态，拒绝新任务")
+        holds_lease = False
+        if scoped and session is not None:
+            acquire = getattr(session, "acquire_task_lease", None)
+            if callable(acquire):
+                if not acquire():
+                    raise RuntimeError("工作区未处于打开状态，拒绝新任务")
+                holds_lease = True
+            elif not session.accepts_new_tasks():
+                raise RuntimeError("工作区未处于打开状态，拒绝新任务")
         record = _TaskRecord(
             snapshot_name=name,
             state=TaskState.RUNNING,
@@ -220,13 +234,18 @@ class TaskRuntime:
             workspace_generation=None if workspace is None else workspace.generation,
             cancellable=cancellable,
             binds_workspace=scoped,
+            holds_lease=holds_lease,
         )
-        with self._lock:
-            existing = self._registry.get(assigned)
-            if existing is not None and existing.state not in _TERMINAL:
-                raise RuntimeError(f"任务仍在运行: {assigned}")
-            self._registry.put(assigned, record)
-            context = record.context(assigned)
+        try:
+            with self._lock:
+                existing = self._registry.get(assigned)
+                if existing is not None and existing.state not in _TERMINAL:
+                    raise RuntimeError(f"任务仍在运行: {assigned}")
+                self._registry.put(assigned, record)
+                context = record.context(assigned)
+        except Exception:
+            self._release_lease(record)
+            raise
         return TaskHandle(self, assigned, context)
 
     def context_for(self, task_id: str) -> TaskContext | None:
@@ -290,13 +309,16 @@ class TaskRuntime:
             record = self._registry.get(task_id)
             if record is None or record.finished_once:
                 return False
+            leased = record
             resolved = state
             if record.state is TaskState.CANCELLING and state is TaskState.SUCCEEDED:
                 resolved = TaskState.CANCELLED
             self._transition_unlocked(record, resolved)
             record.finished_once = True
             record.result = TaskResult(task_id=task_id, state=resolved, value=value, error=error)
-            return True
+            leased = record
+        self._release_lease(leased)
+        return True
 
     def result_of(self, task_id: str) -> TaskResult | None:
         """返回已记录的终态结果。尚未完成时为 ``None``。"""
@@ -343,6 +365,16 @@ class TaskRuntime:
                 record.workspace_id == workspace.workspace_id
                 and record.workspace_generation == workspace.generation
             )
+
+    def _release_lease(self, record: _TaskRecord) -> None:
+        """任务进入终态或登记失败时释放工作区租约。"""
+        if not record.holds_lease:
+            return
+        record.holds_lease = False
+        session = self._workspace_session
+        release = getattr(session, "release_task_lease", None) if session is not None else None
+        if callable(release):
+            release()
 
     def _transition_unlocked(self, record: _TaskRecord, target: TaskState) -> None:
         allowed = _ALLOWED_TRANSITIONS.get(record.state, frozenset())

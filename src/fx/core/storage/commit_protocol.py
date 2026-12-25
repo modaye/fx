@@ -75,18 +75,35 @@ class BlobCommitJournal:
         """
         if not self._path.is_file():
             return []
-        raw = self._path.read_text(encoding="utf-8")
+        raw = self._path.read_bytes()
         if not raw:
             return []
 
-        ends_with_newline = raw.endswith("\n")
+        ends_with_newline = raw.endswith(b"\n")
         lines = raw.splitlines()
         last_index = len(lines) - 1
         records: list[dict[str, Any]] = []
-        for index, line in enumerate(lines):
+        for index, line_bytes in enumerate(lines):
+            truncated_tail = index == last_index and not ends_with_newline
+            try:
+                line = line_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                if truncated_tail:
+                    logger.warning(
+                        "blob 提交日志尾部截断，已忽略无法解码的行: {} ({})",
+                        self._path,
+                        exc,
+                    )
+                else:
+                    logger.warning(
+                        "blob 提交日志第 {} 行不是合法 UTF-8，已跳过: {} ({})",
+                        index + 1,
+                        self._path,
+                        exc,
+                    )
+                continue
             if not line.strip():
                 continue
-            truncated_tail = index == last_index and not ends_with_newline
             record = self._parse_line(
                 line,
                 line_number=index + 1,

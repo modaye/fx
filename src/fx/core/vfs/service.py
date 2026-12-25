@@ -714,7 +714,12 @@ class VirtualFsService:
                 self._release_blob_if_unused(blob)
             raise
         self._note_blob_committed(blob)
-        self._release_blob_if_unused(previous_key, exclude_id=node_id)
+        # 单元工作未提交前不能删旧 blob，否则回滚后节点仍指向已删除的字节。
+        if self._uow_depth:
+            if previous_key:
+                self._uow_blob_releases.append(previous_key)
+        else:
+            self._release_blob_if_unused(previous_key, exclude_id=node_id)
         self._publish_content(node_id)
 
     def assert_write_context(self, workspace_id: str, generation: int) -> None:
@@ -735,13 +740,24 @@ class VirtualFsService:
         """单元工作内先记下，等外层提交成功后再标 committed。"""
         if not storage_key or self._uow_depth:
             return
-        self._journal.record_committed(storage_key)
+        self._mark_journal_committed(storage_key)
 
     def _commit_uow_journal(self) -> None:
         keys = list(dict.fromkeys(self._uow_journal_keys))
         self._uow_journal_keys = []
         for key in keys:
-            self._journal.record_committed(key)
+            self._mark_journal_committed(key)
+
+    def _mark_journal_committed(self, storage_key: str) -> None:
+        """SQLite 已提交后补记 journal。失败只告警，保留 prepared 供下次恢复。"""
+        try:
+            self._journal.record_committed(storage_key)
+        except OSError as exc:
+            logger.warning(
+                "blob 已提交但 journal 标记失败，将在下次打开时恢复: {} ({})",
+                storage_key,
+                exc,
+            )
 
     def _remember_uow_blob(self, storage_key: str) -> None:
         """单元工作中记下新 blob，失败时才能在回滚后回收。"""
