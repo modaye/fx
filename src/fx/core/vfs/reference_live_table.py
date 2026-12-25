@@ -21,7 +21,12 @@ class ReferenceLiveTable:
         self._published: set[tuple[str, str]] = set()
 
     def publish_frame(self, node_id: str, sheet_name: str, frame: Any) -> None:
-        """用当前内存中的整张表替换该工作表已发布的列。"""
+        """
+        用当前内存中的整张表替换该工作表已发布的列。
+
+        合并表头会让多列同名。此时 ``frame[column]`` 是 DataFrame，没有 ``tolist``。
+        因此按列位置取值；同名列的非空文本按从左到右拼在一起。
+        """
         if not isinstance(frame, pd.DataFrame):
             return
         sheet = sheet_name.strip()
@@ -31,12 +36,21 @@ class ReferenceLiveTable:
         for key in stale:
             del self._columns[key]
         self._published.add((node_id, sheet))
-        for column in frame.columns:
-            name = str(column).strip()
+        collected: dict[str, list[str]] = {}
+        order: list[str] = []
+        for index in range(int(frame.shape[1])):
+            name = str(frame.columns[index]).strip()
             if not name:
                 continue
-            texts = tuple(text for value in frame[column].tolist() if (text := cell_text(value)))
-            self._columns[(node_id, sheet, name)] = texts
+            if name not in collected:
+                collected[name] = []
+                order.append(name)
+            series = frame.iloc[:, index]
+            collected[name].extend(
+                text for value in series.tolist() if (text := cell_text(value))
+            )
+        for name in order:
+            self._columns[(node_id, sheet, name)] = tuple(collected[name])
 
     def values(self, node_id: str, sheet_name: str, column: str) -> tuple[str, ...] | None:
         """

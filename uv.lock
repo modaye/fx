@@ -75,7 +75,7 @@ dependencies = [
     { name = "pyside6" },
 ]
 wheels = [
-    { filename = "cad_editor-0.1.0-py3-none-any.whl", hash = "sha256:5519578637b4f3b98cfe3fe1230c7cda9f802c55c903a4521b578e0748502fcf" },
+    { filename = "cad_editor-0.1.0-py3-none-any.whl", hash = "sha256:c51c7dd975231b7a62022226a525d1a35cad97bff3c011db36fecc4033ab02eb" },
 ]
 
 [package.metadata]
