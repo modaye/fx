@@ -10,7 +10,7 @@ from fx.domain.vfs_node_extra import (
     DOCX_INTEGRITY_OK,
     FX_DOCX_INTEGRITY_KEY,
 )
-from fx.features.document_ops.infrastructure.docx_integrity import (
+from fx.features.document_ops.application.api import (
     DocxIntegrityTaskResult,
     collect_docx_files_in_subtree,
     is_docx_bytes_healthy,

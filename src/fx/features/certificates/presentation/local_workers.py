@@ -13,7 +13,7 @@ from pathlib import Path
 from loguru import logger
 from PySide6.QtCore import QThread, Signal
 
-from fx.features.certificates.infrastructure.local_folder import extract_local_folder, scan_local_folder
+from fx.features.certificates.application.api import extract_local_folder, scan_local_folder
 from fx_certscan.cert_profile import ProfileSet
 from fx_certscan.fields import FieldSpec
 from fx_certscan.rules import RuleSet

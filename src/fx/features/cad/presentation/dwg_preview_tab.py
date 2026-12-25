@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 from loguru import logger
 
 from fx.domain.scene_rules import FEATURE_GENERAL_PLAN_HINT
-from fx.features.cad.infrastructure.service import (
+from fx.features.cad.application.api import (
     CadDocumentLoader,
     cad_bytes_digest,
     create_cad_canvas,
@@ -55,7 +55,7 @@ from fx.features.crossing_net.presentation.prefs import read_crossing_net_prefs,
 from fx.ui.host_shell import HostShell
 from fx.ui.signals import AppSignals
 from fx.ui.widgets.busy_indicator import BusyLoadingPanel
-from fx.features.crossing_net.presentation.panel import CrossingNetPanel
+from fx.features.crossing_net.presentation.factory import create_crossing_net_panel
 from fx.ui.worker_lifecycle import release_qthread
 from fx.features.cad.presentation.document_load_worker import CadDocumentLoadWorker
 
@@ -88,7 +88,7 @@ class DwgPreviewTab(QWidget):
         self._loader = CadDocumentLoader(vfs)
         self._worker: CadDocumentLoadWorker | None = None
         self._canvas: QWidget | None = None
-        self._crossing_panel: CrossingNetPanel | None = None
+        self._crossing_panel: QWidget | None = None
         self._workbook_subscription: SubscriptionHandle | None = None
         """点位工作簿的内容订阅。页签销毁时随 owner 一起断开。"""
         self._scene_hint: QLabel | None = None
@@ -152,7 +152,7 @@ class DwgPreviewTab(QWidget):
         context = resolve_crossing_scene(self._vfs, self._node_id, prefs)
         if context is None:
             return
-        panel = CrossingNetPanel(
+        panel = create_crossing_net_panel(
             self._vfs,
             context,
             get_canvas=lambda: self._canvas,

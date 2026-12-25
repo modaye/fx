@@ -60,7 +60,7 @@ from fx.ui.local_import_controller import LocalImportController
 from fx.ui.main_window_chrome import ChromeDeps, MainWindowChrome
 from fx.ui.docx_integrity_ui import run_word_integrity_for_folder
 from fx.ui.components.status_bar import AppStatusBar
-from fx.features.document_ops.infrastructure.docx_integrity import DocxIntegrityTaskResult
+from fx.features.document_ops.application.api import DocxIntegrityTaskResult
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.workers.local_document_ops_worker import LocalDocumentOpKind
 from fx.ui.file_icon_registry import FileIconRegistry, build_default_file_icon_registry

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from fx.features.document_ops.infrastructure.word_compare import (
+from fx.features.document_ops.application.api import (
     WordCompareResult,
     WordPreview,
     build_embedded_preview,

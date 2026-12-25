@@ -16,7 +16,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from loguru import logger
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs
-from fx.features.crossing_net.infrastructure.points_store import CrossingPointsTable, _read_points_from_bytes
+from fx.features.crossing_net.application.api import CrossingPointsTable, read_points_from_bytes
 
 __all__ = ["CrossingPointsReloadWorker"]
 
@@ -47,7 +47,7 @@ class CrossingPointsReloadWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            table = _read_points_from_bytes(self._data, self._filename, self._span_name, self._prefs)
+            table = read_points_from_bytes(self._data, self._filename, self._span_name, self._prefs)
         except Exception as exc:  # noqa: BLE001
             if self.isInterruptionRequested():
                 return

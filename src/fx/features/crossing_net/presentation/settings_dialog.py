@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, normalize_prefs
-from fx.features.crossing_net.infrastructure.batch_spans import create_span_folders_from_table, rename_span
+from fx.features.crossing_net.application.api import create_span_folders_from_table, rename_span
 from fx.features.crossing_net.presentation.prefs import read_crossing_net_prefs, write_crossing_net_prefs
 from fx.features.crossing_net.presentation.span_rename_dialog import CrossingNetSpanRenameDialog
 

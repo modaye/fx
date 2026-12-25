@@ -4,21 +4,23 @@
 调用方不直接导入地图基础设施。
 """
 
-from fx.features.map.infrastructure.map_annotations import (
-    AnnotationDocument,
-    merge_annotations_into_kml,
-    read_annotations_from_kml,
-)
-from fx.features.map.infrastructure.map_annotations.curves import smooth_curve
-from fx.features.map.infrastructure.map_annotations.geodesy import format_distance_m, path_length_m
-from fx.features.map.infrastructure.map_annotations.model import (
+from fx.features.map.domain.annotations import (
     AnchorCorner,
+    AnnotationDocument,
     LineAnnotation,
     PinAnnotation,
     SymbolDefinition,
     TextBoxAnnotation,
     new_annotation_id,
 )
+from fx.features.map.domain.context import ContextBundle
+from fx.features.map.domain.document import GeometryKind, MapDocument, MapFeature, SourceCrs
+from fx.features.map.infrastructure.map_annotations import (
+    merge_annotations_into_kml,
+    read_annotations_from_kml,
+)
+from fx.features.map.infrastructure.map_annotations.curves import smooth_curve
+from fx.features.map.infrastructure.map_annotations.geodesy import format_distance_m, path_length_m
 from fx.features.map.infrastructure.map_annotations.sidecar import (
     load_annotations_for_map,
     read_sidecar_annotations,
@@ -30,7 +32,7 @@ from fx.features.map.infrastructure.map_annotations.symbols import (
     SymbolLibrary,
     default_symbol_library,
 )
-from fx.features.map.infrastructure.map_context import ContextBundle, fetch_context
+from fx.features.map.infrastructure.map_context import fetch_context
 from fx.features.map.infrastructure.map_export import (
     ExportOptions,
     ExportResult,
@@ -114,7 +116,6 @@ from fx.features.map.infrastructure.ovital import (
     read_ovital_bytes,
 )
 from fx.features.map.infrastructure.ovital.dxf_export import export_document_to_dxf
-from fx.features.map.infrastructure.ovital.model import GeometryKind, MapDocument, MapFeature, SourceCrs
 from fx.features.map.infrastructure.ovital.projection import (
     TILE_PIXELS,
     MapCamera,

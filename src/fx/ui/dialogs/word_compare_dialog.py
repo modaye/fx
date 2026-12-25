@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from fx.domain.windows_filename import sanitize_windows_filename
 from fx.core.vfs.service import VirtualFsService
-from fx.features.document_ops.infrastructure.word_compare import (
+from fx.features.document_ops.application.api import (
     WordCompareResult,
     WordCompareUnavailableError,
     format_change_list,
@@ -302,7 +302,7 @@ def run_word_compare_dialog(
 ) -> None:
     """打开比较对话框；扩展缺失时给出安装提示。"""
     try:
-        from fx.features.document_ops.infrastructure.word_compare import ensure_word_diff_available
+        from fx.features.document_ops.application.api import ensure_word_diff_available
 
         ensure_word_diff_available()
     except WordCompareUnavailableError as exc:

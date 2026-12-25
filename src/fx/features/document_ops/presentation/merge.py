@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
 from fx.domain.dtos import NodeDTO
-from fx.features.document_ops.infrastructure.document_ops import (
+from fx.features.document_ops.application.api import (
     merge_docx_files,
     merge_pdf_files,
 )

@@ -20,6 +20,7 @@ from fx.features.crossing_net.infrastructure.points_store import (
     build_crossing_point_bytes,
     ensure_rope_tension_headers,
     load_crossing_points,
+    read_points_from_bytes,
     save_crossing_point,
     save_crossing_point_bytes,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "grab_widget_png",
     "inspect_crossing_scene",
     "load_crossing_points",
+    "read_points_from_bytes",
     "rename_span",
     "render_canvas_png",
     "resolve_crossing_scene",

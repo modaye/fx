@@ -155,13 +155,7 @@ Domain 不依赖 PySide6、SQLModel
 
 `tests/test_architecture_boundaries.py` 锁住这些方向。地图绘制可以使用 QtGui/QImage，但渲染器不再导入 UI Widget。
 
-仍保留的偏离：
-
-| 偏离 | 位置 | 含义 |
-|---|---|---|
-| VFS 直接使用 ORM 行 | `core/vfs/service.py` | 用例层不只通过 `NodeRepository` 的 DTO 访问数据库 |
-| CAD 页装配封网面板 | `features/cad/presentation/dwg_preview_tab.py` | CAD 预览页组合跨越封网面板；面板自己只调用 Application API |
-| 地图 Application API 仍转出基础设施类型 | `features/map/application/api.py` | 界面只依赖 Application API；标注与渲染模型尚未拆成独立 Domain |
+界面和 Presentation 通过各 Feature 的 Application API 进入用例。CAD 页通过 `create_crossing_net_panel` 装配封网面板。地图标注、文档和上下文模型在 `features/map/domain/`。VFS 用例层只通过 `NodeRepository` 读写节点。
 
 `HostShell` 用 Protocol 声明主窗口能力，避免页签用 `getattr` 试探。测试 `tests/test_host_shell_protocol.py` 校验 `MainWindow` 具备全部成员。`MainWindow` 不继承该协议。部分页签和动作仍保留 `getattr`。
 

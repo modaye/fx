@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from loguru import logger
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
-from fx.features.crossing_net.infrastructure.points_store import CrossingPointsTable, build_crossing_point_bytes
+from fx.features.crossing_net.application.api import CrossingPointsTable, build_crossing_point_bytes
 
 
 class CrossingPointSaveWorker(QThread):

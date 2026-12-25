@@ -479,7 +479,7 @@ class SpreadsheetTab(QWidget):
         if sheet and "跨越封网" not in sheet:
             return
         from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS
-        from fx.features.crossing_net.infrastructure.points_store import CrossingPointsTable
+        from fx.features.crossing_net.application.api import CrossingPointsTable
 
         if not isinstance(table, CrossingPointsTable):
             return

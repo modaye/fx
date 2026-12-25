@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from fx.domain.windows_filename import sanitize_windows_filename
-from fx.features.document_ops.infrastructure.document_ops import (
+from fx.features.document_ops.application.api import (
     convert_office_to_pdf,
     is_excel_pdf_source,
     merge_docx_files,

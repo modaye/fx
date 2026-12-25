@@ -104,7 +104,7 @@ def isolate_map_runtime_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
 def _release_leftover_cad_widgets() -> None:
     """测试结束时关掉残留的 CAD 画布，避免浮动条过滤器污染后续用例。"""
-    from fx.features.cad.infrastructure.service import harden_canvas_chrome, release_cad_canvas
+    from fx.features.cad.application.api import harden_canvas_chrome, release_cad_canvas
 
     harden_canvas_chrome()
     app = QApplication.instance()
@@ -125,7 +125,7 @@ def _release_leftover_cad_widgets() -> None:
 def isolate_cad_widgets() -> Generator[None, None, None]:
     """用例开始前加固 CAD 浮动条，结束后回收残留画布。"""
     try:
-        from fx.features.cad.infrastructure.service import harden_canvas_chrome
+        from fx.features.cad.application.api import harden_canvas_chrome
 
         harden_canvas_chrome()
     except Exception:  # noqa: BLE001

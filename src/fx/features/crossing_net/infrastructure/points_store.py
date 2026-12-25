@@ -67,7 +67,7 @@ def load_crossing_points(
     """读取指定档号的点位；无行时返回空点集。"""
     prefs = normalize_prefs(prefs)
     data = vfs.read_file_bytes(workbook_node.id)
-    return _read_points_from_bytes(data, workbook_node.name, span_name, prefs)
+    return read_points_from_bytes(data, workbook_node.name, span_name, prefs)
 
 
 def save_crossing_point(
@@ -157,7 +157,7 @@ def build_crossing_point_bytes(
         point.y,
         filename,
     )
-    table = _read_points_from_bytes(saved, filename, span_name, prefs)
+    table = read_points_from_bytes(saved, filename, span_name, prefs)
     written = table.points.get(kind)
     if written is None or abs(written.x - point.x) > _POINT_EPS or abs(written.y - point.y) > _POINT_EPS:
         raise RuntimeError(
@@ -335,7 +335,7 @@ def ensure_rope_tension_headers(
     return created
 
 
-def _read_points_from_bytes(
+def read_points_from_bytes(
     data: bytes,
     filename: str,
     span_name: str,
@@ -658,6 +658,7 @@ __all__ = [
     "build_crossing_point_bytes",
     "ensure_rope_tension_headers",
     "load_crossing_points",
+    "read_points_from_bytes",
     "save_crossing_point",
     "save_crossing_point_bytes",
 ]

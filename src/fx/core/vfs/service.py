@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from loguru import logger
 
@@ -21,7 +21,6 @@ from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
 from fx.domain.windows_filename import sanitize_windows_filename, windows_filename_problem
 from fx.persistence.repository import NodeRepository
-from fx.persistence.tables import VfsNodeRow
 from fx.core.vfs.conflicts import ConflictResolver
 from fx.core.vfs.local_import import LocalImporter
 from fx.core.vfs.naming import (
@@ -201,12 +200,12 @@ class VirtualFsService:
             return
         self._session.commit()
 
-    def _refresh_row(self, row: VfsNodeRow) -> None:
+    def _refresh_node(self, node_id: str) -> None:
         """单元工作内不能 ``refresh``：那会立刻查库，事务还没提交。"""
         if self._uow_depth:
             self._session.flush()
             return
-        self._session.refresh(row)
+        self._repo.refresh_node(node_id)
 
     def _queue_event(self, event: object) -> None:
         """单元工作内先攒着，提交成功后再发。"""
@@ -304,8 +303,9 @@ class VirtualFsService:
         self._reject_reference_directory_parent(parent)
         if self._repo.child_name_exists(parent_id, name):
             raise VirtualFsError("同级已存在同名节点")
-        row = VfsNodeRow(
-            id=str(uuid.uuid4()),
+        node_id = str(uuid.uuid4())
+        self._repo.create_node(
+            node_id=node_id,
             parent_id=parent_id,
             name=name,
             kind=NodeKind.FOLDER.value,
@@ -315,13 +315,12 @@ class VirtualFsService:
             size_bytes=None,
             extra={},
         )
-        self._session.add(row)
         self._flush_if_needed()
-        self._refresh_row(row)
+        self._refresh_node(node_id)
         if parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
-        node = self._repo.get(row.id)
-        self._publish_structure((parent_id,), (row.id,), "created")
+        node = self._repo.get(node_id)
+        self._publish_structure((parent_id,), (node_id,), "created")
         return node  # type: ignore[return-value]
 
     def create_file(
@@ -348,32 +347,32 @@ class VirtualFsService:
         self._remember_uow_blob(blob)
         mime, _ = mimetypes.guess_type(name)
         extra_data = dict(extra) if extra else {}
-        row = VfsNodeRow(
-            id=str(uuid.uuid4()),
-            parent_id=parent_id,
-            name=name,
-            kind=NodeKind.FILE.value,
-            order_index=self._next_order(parent_id),
-            storage_key=blob,
-            mime_type=mime or "application/octet-stream",
-            size_bytes=len(data),
-            extra=extra_data,
-        )
+        node_id = str(uuid.uuid4())
         try:
-            self._session.add(row)
+            self._repo.create_node(
+                node_id=node_id,
+                parent_id=parent_id,
+                name=name,
+                kind=NodeKind.FILE.value,
+                order_index=self._next_order(parent_id),
+                storage_key=blob,
+                mime_type=mime or "application/octet-stream",
+                size_bytes=len(data),
+                extra=extra_data,
+            )
             self._flush_if_needed()
         except Exception:
             self._session.rollback()
             # 这次新建没有落库，按新键写的字节如果没有别人引用，可以清掉。
             self._release_blob_if_unused(blob)
             raise
-        self._refresh_row(row)
+        self._refresh_node(node_id)
         if parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
-        node = self._repo.get(row.id)
+        node = self._repo.get(node_id)
         self._note_blob_committed(blob)
-        self._publish_content(row.id)
-        self._publish_structure((parent_id,), (row.id,), "created")
+        self._publish_content(node_id)
+        self._publish_structure((parent_id,), (node_id,), "created")
         return node  # type: ignore[return-value]
 
     def create_folder_resolving_name_conflict(
@@ -431,57 +430,48 @@ class VirtualFsService:
             raise VirtualFsError("禁止重命名根节点")
         if self.is_recycle_bin_root_folder(node_id):
             raise VirtualFsError("不能重命名系统回收站")
-        row = self._session.get(VfsNodeRow, node_id)
-        if row is None:
+        current = self._repo.get(node_id)
+        if current is None:
             raise VirtualFsError("节点不存在")
         new_name = accept_node_name(new_name)
-        if self._repo.child_name_exists(row.parent_id, new_name, exclude_id=node_id):
+        if self._repo.child_name_exists(current.parent_id, new_name, exclude_id=node_id):
             raise VirtualFsError("同级已存在同名节点")
-        row.name = new_name
-        self._repo.save(row)
+        self._repo.rename(node_id, new_name)
         self._flush_if_needed()
-        self._refresh_row(row)
+        self._refresh_node(node_id)
         get_sidecar_hooks().after_rename(self, node_id)
         node = self._repo.get(node_id)
         self._publish_meta(node_id, ("name",))
-        self._publish_structure((row.parent_id,), (node_id,), "renamed")
+        self._publish_structure((current.parent_id,), (node_id,), "renamed")
         return node  # type: ignore[return-value]
 
     # -- 删除子树（硬删除：删 DB 行与 blob） --
-    def _delete_blob_if_file(self, row: VfsNodeRow) -> None:
-        if row.kind == NodeKind.FILE.value and row.storage_key:
-            self._release_blob_if_unused(row.storage_key)
-
     def delete_subtree(self, node_id: str) -> None:
         if node_id == ROOT_NODE_ID:
             raise VirtualFsError("禁止删除根节点")
         if self.is_recycle_bin_root_folder(node_id):
             raise VirtualFsError("不能删除系统回收站")
-        rows = {r.id: r for r in self._session.scalars(select(VfsNodeRow))}
-        if node_id not in rows:
+        nodes = {item.id: item for item in self._repo.list_all_nodes()}
+        if node_id not in nodes:
             raise VirtualFsError("节点不存在")
         get_sidecar_hooks().before_delete(self, node_id)
-        rows = {r.id: r for r in self._session.scalars(select(VfsNodeRow))}
-        if node_id not in rows:
+        nodes = {item.id: item for item in self._repo.list_all_nodes()}
+        if node_id not in nodes:
             return
         subset = set(self._repo.collect_descendant_ids(node_id))
         blob_keys = [
-            rows[lid].storage_key
+            nodes[lid].storage_key
             for lid in subset
-            if lid in rows and rows[lid].kind == NodeKind.FILE.value and rows[lid].storage_key
+            if lid in nodes and nodes[lid].is_file and nodes[lid].storage_key
         ]
         remaining = set(subset)
         while remaining:
-            parents_of = {rows[i].parent_id for i in remaining if i in rows}
+            parents_of = {nodes[i].parent_id for i in remaining if i in nodes}
             has_child = {pid for pid in parents_of if pid in remaining}
             leaves = [i for i in remaining if i not in has_child]
             if not leaves:
                 break
-            for lid in leaves:
-                if lid in rows:
-                    self._session.delete(rows[lid])
-            # 外键打开后，同一 flush 里 SQLAlchemy 可能先删父行。每层叶子先落库。
-            self._session.flush()
+            self._repo.delete_nodes([lid for lid in leaves if lid in nodes])
             remaining.difference_update(leaves)
         try:
             self._flush_if_needed()
@@ -496,25 +486,25 @@ class VirtualFsService:
                 self._versions.forget(deleted_id)
         # 只把「被删子树之外」的父节点交给树，子树内部的父节点自己也已经没了。
         parent_ids = {
-            rows[i].parent_id
+            nodes[i].parent_id
             for i in subset
-            if i in rows and rows[i].parent_id and rows[i].parent_id not in subset
+            if i in nodes and nodes[i].parent_id and nodes[i].parent_id not in subset
         }
         self._publish_structure(parent_ids, subset, "deleted")
 
     # -- 移动 --
     def is_descendant(self, ancestor_id: str, node_id: str) -> bool:
         """``node_id`` 沿父链上溯是否会经过 ``ancestor_id``（用于阻止移入自身子树）。"""
-        rows = {r.id: r for r in self._session.scalars(select(VfsNodeRow))}
+        nodes = {item.id: item for item in self._repo.list_all_nodes()}
         cur: str | None = node_id
         seen = 0
         while cur is not None and seen < 65536:
             if cur == ancestor_id:
                 return True
-            r = rows.get(cur)
-            if r is None:
+            item = nodes.get(cur)
+            if item is None:
                 break
-            cur = r.parent_id
+            cur = item.parent_id
             seen += 1
         return False
 
@@ -527,19 +517,17 @@ class VirtualFsService:
         if parent is None or not parent.is_folder:
             raise VirtualFsError("目标父节点不存在或不是文件夹")
         self._reject_reference_directory_parent(parent)
-        row = self._session.get(VfsNodeRow, node_id)
-        if row is None:
+        current = self._repo.get(node_id)
+        if current is None:
             raise VirtualFsError("节点不存在")
-        old_parent_id = row.parent_id
+        old_parent_id = current.parent_id
         if self.is_descendant(node_id, new_parent_id):
             raise VirtualFsError("不能把节点移动到其子孙之下")
-        if self._repo.child_name_exists(new_parent_id, row.name, exclude_id=node_id):
+        if self._repo.child_name_exists(new_parent_id, current.name, exclude_id=node_id):
             raise VirtualFsError("目标目录下已存在同名节点")
-        row.parent_id = new_parent_id
-        row.order_index = self._next_order(new_parent_id)
-        self._repo.save(row)
+        self._repo.relocate(node_id, new_parent_id, self._next_order(new_parent_id))
         self._flush_if_needed()
-        self._refresh_row(row)
+        self._refresh_node(node_id)
         if old_parent_id == ROOT_NODE_ID or new_parent_id == ROOT_NODE_ID:
             self._bin.pin_last_under_root()
         get_sidecar_hooks().after_move(self, node_id)
@@ -571,11 +559,7 @@ class VirtualFsService:
     def apply_order_indices(self, ordered_ids: list[str]) -> None:
         """按给定顺序把 ``order_index`` 重写为 ``0..n``；不校验集合，也不触发回收站置末。"""
         for idx, nid in enumerate(ordered_ids):
-            row = self._session.get(VfsNodeRow, nid)
-            if row is None:
-                continue
-            row.order_index = idx
-            self._repo.save(row)
+            self._repo.set_order_index(nid, idx)
         self._flush_if_needed()
 
     def reorder_within_parent(self, parent_id: str | None, ordered_ids: list[str]) -> None:
@@ -610,13 +594,10 @@ class VirtualFsService:
         blob = self._storage.write_blob(data)
         self._note_blob_prepared(blob)
         self._remember_uow_blob(blob)
-        row = self._session.get(VfsNodeRow, node_id)
-        if row is None:
+        updated = self._repo.update_file_storage(node_id, blob, len(data))
+        if updated is None:
             self._release_blob_if_unused(blob)
             raise VirtualFsError("节点不存在")
-        row.storage_key = blob
-        row.size_bytes = len(data)
-        self._repo.save(row)
         try:
             self._flush_if_needed()
         except Exception:
@@ -739,15 +720,11 @@ class VirtualFsService:
         """合并写入节点的 ``extra`` JSON（用于列配置等 UI 状态）。"""
         if node_id == ROOT_NODE_ID:
             raise VirtualFsError("禁止修改根节点元数据")
-        row = self._session.get(VfsNodeRow, node_id)
-        if row is None:
+        updated = self._repo.merge_extra(node_id, patch)
+        if updated is None:
             raise VirtualFsError("节点不存在")
-        current = dict(row.extra_json_parsed())
-        current.update(patch)
-        row.extra = current
-        self._repo.save(row)
         self._flush_if_needed()
-        self._refresh_row(row)
+        self._refresh_node(node_id)
         node = self._repo.get(node_id)
         self._publish_meta(node_id, patch.keys())
         return node  # type: ignore[return-value]

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QWidget
 
 if TYPE_CHECKING:
     from fx.domain.dtos import NodeDTO
-    from fx.features.document_ops.infrastructure.docx_integrity import DocxIntegrityTaskResult
+    from fx.features.document_ops.application.api import DocxIntegrityTaskResult
     from fx.services.external_edit import ExternalEditService
     from fx.core.workspace.catalog import WorkspaceCatalog
     from fx.services.workspace_events import WorkspaceEvents

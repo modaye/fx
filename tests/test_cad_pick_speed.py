@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from cad_editor.osnap import ObjectSnap
 from cad_editor.view_transform import ViewTransform
 from fx.features.crossing_net.domain.crossing_net import POINT_FIELDS, CrossingNetPrefs, CrossingPointKind, XY
-from fx.features.crossing_net.infrastructure.points_store import _read_points_from_bytes, save_crossing_point_bytes
+from fx.features.crossing_net.infrastructure.points_store import read_points_from_bytes, save_crossing_point_bytes
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 
 
@@ -70,7 +70,7 @@ def _book_without_crossing_sheet() -> bytes:
 
 def test_missing_crossing_sheet_does_not_need_filename() -> None:
     """点位表不存在时，读点位直接返回空表，不能因为缺文件名崩掉。"""
-    table = _read_points_from_bytes(
+    table = read_points_from_bytes(
         _book_without_crossing_sheet(),
         "date.xlsx",
         "N159-N160",

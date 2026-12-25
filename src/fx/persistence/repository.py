@@ -92,6 +92,94 @@ class NodeRepository:
         row.updated_at = _utc_now()
         self._session.add(row)
 
+    def create_node(
+        self,
+        *,
+        node_id: str,
+        parent_id: str | None,
+        name: str,
+        kind: str,
+        order_index: int,
+        storage_key: str | None,
+        mime_type: str | None,
+        size_bytes: int | None,
+        extra: dict | None = None,
+    ) -> NodeDTO:
+        """插入一个新节点并返回 DTO。ORM 行只留在仓储内。"""
+        row = VfsNodeRow(
+            id=node_id,
+            parent_id=parent_id,
+            name=name,
+            kind=kind,
+            order_index=order_index,
+            storage_key=storage_key,
+            mime_type=mime_type,
+            size_bytes=size_bytes,
+            extra=dict(extra or {}),
+        )
+        self._session.add(row)
+        return _row_to_dto(row)
+
+    def rename(self, node_id: str, new_name: str) -> NodeDTO | None:
+        """改节点名称。节点不存在时返回 ``None``。"""
+        row = self._session.get(VfsNodeRow, node_id)
+        if row is None:
+            return None
+        row.name = new_name
+        self.save(row)
+        return _row_to_dto(row)
+
+    def relocate(self, node_id: str, new_parent_id: str, order_index: int) -> NodeDTO | None:
+        """改父节点与排序。节点不存在时返回 ``None``。"""
+        row = self._session.get(VfsNodeRow, node_id)
+        if row is None:
+            return None
+        row.parent_id = new_parent_id
+        row.order_index = order_index
+        self.save(row)
+        return _row_to_dto(row)
+
+    def set_order_index(self, node_id: str, order_index: int) -> None:
+        """只改排序。节点不存在时忽略。"""
+        row = self._session.get(VfsNodeRow, node_id)
+        if row is None:
+            return
+        row.order_index = order_index
+        self.save(row)
+
+    def update_file_storage(self, node_id: str, storage_key: str, size_bytes: int) -> NodeDTO | None:
+        """更新文件节点的 blob 键与大小。"""
+        row = self._session.get(VfsNodeRow, node_id)
+        if row is None:
+            return None
+        row.storage_key = storage_key
+        row.size_bytes = size_bytes
+        self.save(row)
+        return _row_to_dto(row)
+
+    def merge_extra(self, node_id: str, patch: dict) -> NodeDTO | None:
+        """合并写入 ``extra``。节点不存在时返回 ``None``。"""
+        row = self._session.get(VfsNodeRow, node_id)
+        if row is None:
+            return None
+        current = dict(row.extra_json_parsed())
+        current.update(patch)
+        row.extra = current
+        self.save(row)
+        return _row_to_dto(row)
+
+    def refresh_node(self, node_id: str) -> None:
+        """从数据库刷新节点行。节点不存在时忽略。"""
+        row = self._session.get(VfsNodeRow, node_id)
+        if row is not None:
+            self._session.refresh(row)
+
+    def delete_nodes(self, node_ids: list[str]) -> None:
+        """按给定 id 删除节点行，并立刻 flush。"""
+        for node_id in node_ids:
+            self.delete_node(node_id)
+        self._session.flush()
+
     def count_storage_key_users(self, storage_key: str, *, exclude_id: str | None = None) -> int:
         """还有多少个节点引用这个 blob。内容寻址后多个节点会共用同一份字节。"""
         stmt = select(func.count()).select_from(VfsNodeRow).where(VfsNodeRow.storage_key == storage_key)

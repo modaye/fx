@@ -14,7 +14,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from loguru import logger
 
-from fx.features.cad.infrastructure.service import (
+from fx.features.cad.application.api import (
     CadDocumentLoader,
     cad_bytes_digest,
     remember_cad_document,

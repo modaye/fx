@@ -9,7 +9,7 @@ import pytest
 from openpyxl import Workbook
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
-from fx.features.crossing_net.infrastructure.points_store import _read_points_from_bytes, build_crossing_point_bytes
+from fx.features.crossing_net.infrastructure.points_store import read_points_from_bytes, build_crossing_point_bytes
 from fx.services.excel.reader import load_excel_sheet_for_display
 from fx.features.map.infrastructure.map_annotations.model import LineAnnotation
 from fx.features.map.infrastructure.map_context.model import ContextBundle, ContextCategory, ContextFeature
@@ -57,7 +57,7 @@ def _line(name: str, category: ContextCategory, vertices: tuple[tuple[float, flo
 
 def test_formula_anchor_is_not_treated_as_collected_point() -> None:
     """公式算出来的残留小数不能当成已经采集的锚点。"""
-    table = _read_points_from_bytes(_formula_anchor_book(), "date.xlsx", "N159-N160", CrossingNetPrefs())
+    table = read_points_from_bytes(_formula_anchor_book(), "date.xlsx", "N159-N160", CrossingNetPrefs())
     assert CrossingPointKind.LEFT_TOWER in table.points
     assert CrossingPointKind.LEFT_BEARING_ANCHOR not in table.points
 
@@ -84,7 +84,7 @@ def test_live_date_xlsx_formula_anchors_are_not_collected() -> None:
     """真实表里左承锚点还是公式缓存时，不能当成已经采集的坐标。"""
     if not _DATE_XLSX.is_file():
         pytest.skip("没有 date.xlsx 样本")
-    table = _read_points_from_bytes(_DATE_XLSX.read_bytes(), "date.xlsx", "N159-N160", CrossingNetPrefs())
+    table = read_points_from_bytes(_DATE_XLSX.read_bytes(), "date.xlsx", "N159-N160", CrossingNetPrefs())
     leftover = table.points.get(CrossingPointKind.LEFT_BEARING_ANCHOR)
     if leftover is not None:
         assert leftover.x > 1.0 and leftover.y > 1.0

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from fx.features.document_ops.infrastructure.document_ops import convert_office_to_pdf, is_excel_pdf_source
+from fx.features.document_ops.application.api import convert_office_to_pdf, is_excel_pdf_source
 
 
 class Docx2PdfWorker(QThread):

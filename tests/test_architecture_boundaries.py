@@ -147,13 +147,32 @@ def test_core_modules_have_no_import_cycles() -> None:
     assert cycles == []
 
 
-def test_ui_does_not_import_map_infrastructure() -> None:
+def test_ui_and_presentation_do_not_import_feature_infrastructure() -> None:
     offenders: list[str] = []
-    for path in (SRC / "ui").rglob("*.py"):
-        for module in _imports(path):
-            if module.startswith("fx.features.map.infrastructure"):
-                offenders.append(f"{path.relative_to(SRC)} -> {module}")
+    roots = [SRC / "ui", SRC / "presentation", *FEATURES.glob("*/presentation")]
+    for root in roots:
+        if not root.exists():
+            continue
+        for path in root.rglob("*.py"):
+            for module in _imports(path):
+                if module.startswith("fx.features.") and ".infrastructure" in module:
+                    offenders.append(f"{path.relative_to(SRC)} -> {module}")
     assert offenders == []
+
+
+def test_vfs_service_does_not_use_orm_rows() -> None:
+    text = (SRC / "core" / "vfs" / "service.py").read_text(encoding="utf-8")
+    assert "VfsNodeRow" not in text
+    assert "fx.persistence.tables" not in text
+
+
+def test_map_application_api_imports_domain_models() -> None:
+    text = (FEATURES / "map" / "application" / "api.py").read_text(encoding="utf-8")
+    assert "fx.features.map.domain.annotations" in text
+    assert "fx.features.map.domain.document" in text
+    assert "fx.features.map.domain.context" in text
+    assert "fx.features.map.infrastructure.map_annotations.model" not in text
+    assert "fx.features.map.infrastructure.ovital.model" not in text
 
 
 def test_qsettings_is_only_constructed_in_adapter() -> None:
