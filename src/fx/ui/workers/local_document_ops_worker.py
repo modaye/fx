@@ -15,6 +15,7 @@ from fx.features.document_ops.application.api import (
     merge_pdf_files,
 )
 from fx.ui.system_open import unique_disk_path
+from fx.ui.task_worker import TaskBoundMixin
 
 
 class LocalDocumentOpKind(Enum):
@@ -51,7 +52,7 @@ def resolve_local_output_path(
     return unique_disk_path(desired.parent, desired.name)
 
 
-class LocalDocumentOpsWorker(QThread):
+class LocalDocumentOpsWorker(QThread, TaskBoundMixin):
     """
     在子线程执行本机文档操作。
 
@@ -96,9 +97,20 @@ class LocalDocumentOpsWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
             outputs = self._run_impl()
-            self.finished_ok.emit([str(p) for p in outputs])
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            paths = [str(p) for p in outputs]
+            self.note_success(paths)
+            self.finished_ok.emit(paths)
+        except InterruptedError:
+            self.note_cancelled()
         except Exception as e:  # noqa: BLE001
+            self.note_failure(str(e))
             self.failed.emit(str(e))
 
     def _run_impl(self) -> list[Path]:
@@ -125,6 +137,8 @@ class LocalDocumentOpsWorker(QThread):
             begin_batch()
             try:
                 for i, src in enumerate(self._sources):
+                    if self.is_cancel_requested():
+                        raise InterruptedError("任务已取消")
                     self._emit_progress(i + 1, total, f"正在处理：{src.name}")
                     desired = _pdf_beside(src)
                     out = resolve_local_output_path(desired, overwrite=self._overwrite)
@@ -145,6 +159,8 @@ class LocalDocumentOpsWorker(QThread):
             begin_batch()
         try:
             for i, src in enumerate(self._sources):
+                if self.is_cancel_requested():
+                    raise InterruptedError("任务已取消")
                 self._emit_progress(i + 1, total, f"正在处理：{src.name}")
                 desired = _pdf_beside(src)
                 out = resolve_local_output_path(desired, overwrite=self._overwrite)

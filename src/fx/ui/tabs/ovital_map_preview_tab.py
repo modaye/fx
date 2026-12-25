@@ -53,6 +53,7 @@ from fx.ui.widgets.legend_panel import LegendPanel
 from fx.ui.widgets.map_name_tree import MapNameTree
 from fx.ui.widgets.ovital_map_canvas import OvitalMapCanvas
 from fx.ui.widgets.ovital_map_tool_rail import OvitalMapToolRail
+from fx.ui.background_tasks import attach_task_worker
 from fx.ui.worker_lifecycle import release_qthread
 from fx.ui.workers.ovital_map_load_worker import OvitalMapLoadWorker
 
@@ -373,6 +374,7 @@ class OvitalMapPreviewTab(QWidget):
         worker.finished_ok.connect(lambda document, payload, s=seq: self._on_loaded(document, payload, s))
         worker.failed.connect(lambda message, s=seq: self._on_failed(message, s))
         worker.finished.connect(self._on_worker_finished)
+        attach_task_worker(self, worker, name="加载奥维地图", workspace_bound=True)
         worker.start()
 
     def _on_loaded(self, document: object, payload: object, seq: int) -> None:

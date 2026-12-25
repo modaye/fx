@@ -11,9 +11,10 @@ from loguru import logger
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs, CrossingPointKind, XY
 from fx.features.crossing_net.application.api import CrossingPointsTable, build_crossing_point_bytes
+from fx.ui.task_worker import TaskBoundMixin
 
 
-class CrossingPointSaveWorker(QThread):
+class CrossingPointSaveWorker(QThread, TaskBoundMixin):
     """把「工作簿字节 + 一个坐标」算成新的工作簿字节，不碰工作区。"""
 
     finished_ok = Signal(object, bytes)
@@ -41,6 +42,9 @@ class CrossingPointSaveWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
             table, saved = build_crossing_point_bytes(
                 self._data,
                 self._filename,
@@ -51,8 +55,13 @@ class CrossingPointSaveWorker(QThread):
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("[crossing-net] 后台写入点位失败")
+            self.note_failure(str(exc))
             self.failed.emit(str(exc))
             return
+        if self.is_cancel_requested():
+            self.note_cancelled()
+            return
+        self.note_success(saved)
         self.finished_ok.emit(table, saved)
 
 

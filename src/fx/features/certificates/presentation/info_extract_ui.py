@@ -23,6 +23,7 @@ from fx.ui.dialogs.cert_field_rule_editor import load_cert_field_rules
 from fx.ui.dialogs.cert_profile_settings_dialog import profiles_file_path
 from fx.ui.generation_task_center import GenerationTaskCenter
 from fx.ui.signals import AppSignals
+from fx.ui.task_worker import request_worker_cancel
 from fx.ui.worker_lifecycle import stop_qthread
 from fx.features.certificates.presentation.info_extract_worker import CertInfoExtractWorker
 from fx_certscan.cert_profile import ProfileSet, load_profiles
@@ -169,6 +170,8 @@ class CertInfoExtractController(QObject):
             cooperative_ms=cooperative_ms,
             terminate_wait_ms=0,
             allow_terminate=False,
+            runtime=None if self._task_board is None else self._task_board.runtime,
+            task_id=self._task_id,
         )
         if stopped:
             self._close_dialog()
@@ -236,10 +239,10 @@ class CertInfoExtractController(QObject):
         worker.finished_with_result.connect(self._on_finished)
         worker.failed.connect(self._on_failed)
         worker.finished.connect(self._on_thread_finished)
-        dialog.canceled.connect(worker.requestInterruption)
+        dialog.canceled.connect(lambda current=worker: request_worker_cancel(current))
         self._worker = worker
-        worker.start()
         self._track_active_task()
+        worker.start()
         return True
 
     def start_local(self, *, parent: QWidget, folder: Path) -> bool:
@@ -285,10 +288,10 @@ class CertInfoExtractController(QObject):
         worker.finished_with_result.connect(self._on_finished)
         worker.failed.connect(self._on_failed)
         worker.finished.connect(self._on_thread_finished)
-        dialog.canceled.connect(worker.requestInterruption)
+        dialog.canceled.connect(lambda current=worker: request_worker_cancel(current))
         self._worker = worker
-        worker.start()
         self._track_active_task()
+        worker.start()
         return True
 
     def _field_registry(self):  # noqa: ANN202
@@ -364,6 +367,7 @@ class CertInfoExtractController(QObject):
             cancellable=True,
             workspace_bound=self._workspace_bound,
             running=self.is_running,
+            worker=self._worker,
         )
 
     def _untrack_active_task(self) -> None:

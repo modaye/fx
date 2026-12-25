@@ -278,6 +278,7 @@ class WorkspaceActions:
                 cancellable=False,
                 workspace_bound=True,
                 running=self.is_archive_busy,
+                worker=worker,
             )
         worker.start()
 

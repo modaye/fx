@@ -129,7 +129,11 @@ class ExportDocxPdfProvider(ActionProvider):
                 QMessageBox.warning(ctx.host, "转换失败", msg)
 
             def on_finished_ok(_pdf_path: str) -> None:
+                cancelled = worker.is_cancel_requested()
                 slot.release()
+                if cancelled:
+                    _cleanup_files()
+                    return
                 try:
                     data = Path(_pdf_path).read_bytes()
                     dto = ctx.vfs.write_file_resolving_name_conflict(
@@ -283,7 +287,11 @@ class ExportDocxDoubleLayerPdfProvider(ActionProvider):
                 QMessageBox.warning(ctx.host, "转换失败", msg)
 
             def on_finished_ok(_pdf_path: str) -> None:
+                cancelled = worker.is_cancel_requested()
                 slot.release()
+                if cancelled:
+                    _cleanup_files()
+                    return
                 try:
                     data = Path(_pdf_path).read_bytes()
                     dto = ctx.vfs.write_file_resolving_name_conflict(

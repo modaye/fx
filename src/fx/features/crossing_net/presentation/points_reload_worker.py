@@ -17,11 +17,12 @@ from loguru import logger
 
 from fx.features.crossing_net.domain.crossing_net import CrossingNetPrefs
 from fx.features.crossing_net.application.api import CrossingPointsTable, read_points_from_bytes
+from fx.ui.task_worker import TaskBoundMixin
 
 __all__ = ["CrossingPointsReloadWorker"]
 
 
-class CrossingPointsReloadWorker(QThread):
+class CrossingPointsReloadWorker(QThread, TaskBoundMixin):
     """把已经读出的工作簿字节解析成点位表。不碰工作区会话。"""
 
     finished_ok = Signal(object, int)
@@ -49,11 +50,15 @@ class CrossingPointsReloadWorker(QThread):
         try:
             table = read_points_from_bytes(self._data, self._filename, self._span_name, self._prefs)
         except Exception as exc:  # noqa: BLE001
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             logger.exception("[crossing-net] 后台解析点位失败")
+            self.note_failure(str(exc))
             self.failed.emit(str(exc))
             return
-        if self.isInterruptionRequested():
+        if self.is_cancel_requested():
+            self.note_cancelled()
             return
+        self.note_success(table)
         self.finished_ok.emit(table, self._generation)

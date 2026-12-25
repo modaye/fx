@@ -21,9 +21,10 @@ from fx.features.cad.application.api import (
     take_cached_cad_document,
 )
 from fx.core.vfs.service import VirtualFsService
+from fx.ui.task_worker import TaskBoundMixin
 
 
-class CadDocumentLoadWorker(QThread):
+class CadDocumentLoadWorker(QThread, TaskBoundMixin):
     """在后台把节点字节落成临时文件，并用 ``cadcore`` 打开为文档句柄。"""
 
     finished_ok = Signal(object, str)
@@ -62,17 +63,22 @@ class CadDocumentLoadWorker(QThread):
             document = take_cached_cad_document(digest)
             if document is None:
                 document = self._open_document(path)
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
                 # 用户已关闭页签：不交付结果，让 Tab 自行清理临时文件。
                 if document is not None:
                     remember_cad_document(digest, document)
+                self.note_cancelled()
                 return
+            self.note_success(document)
             self.finished_ok.emit(document, str(path))
         except Exception as exc:  # noqa: BLE001
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             logger.exception("CAD 图纸加载失败: node_id={} file={!r}", self._node_id, self._filename)
-            self.failed.emit(self._describe_failure(exc))
+            message = self._describe_failure(exc)
+            self.note_failure(message)
+            self.failed.emit(message)
 
     @staticmethod
     def _open_document(path: Path) -> object:

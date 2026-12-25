@@ -13,6 +13,7 @@ from fx.services.local_import_filters import should_skip_local_import_filename
 from fx.core.vfs.local_import import is_link_like, iter_import_files
 from fx.core.vfs.service import ImportCancelled
 from fx.core.workspace.catalog import open_workspace_vfs
+from fx.ui.task_worker import TaskBoundMixin
 
 
 def _all_sheet_names(path: Path, picked: list[str] | None) -> list[str] | None:
@@ -47,7 +48,7 @@ def count_import_files(sources: list[Path]) -> int:
     return n
 
 
-class LocalImportWorker(QThread):
+class LocalImportWorker(QThread, TaskBoundMixin):
     """
     在独立线程中创建新的 catalog ``Session`` 并执行导入。
 
@@ -120,9 +121,9 @@ class LocalImportWorker(QThread):
         cancelled = False
 
         def cancel_check() -> bool:
-            return self.isInterruptionRequested()
+            return self.is_cancel_requested()
 
-        with open_workspace_vfs(self._root, **self._vfs_open) as vfs:
+        with open_workspace_vfs(self._root, **self.guarded_vfs_open(self._vfs_open)) as vfs:
             done = 0
 
             def tick(fname: str) -> None:
@@ -176,12 +177,15 @@ class LocalImportWorker(QThread):
                     cancelled = True
                     break
                 except Exception as e:  # noqa: BLE001
+                    self.note_failure(str(e))
                     self.failed.emit(str(e))
                     return
                 self.job_finished.emit(self._target_parent_id, dto)
             if cancelled:
+                self.note_cancelled()
                 self.interrupted.emit()
             else:
+                self.note_success()
                 self.all_finished.emit()
 
 

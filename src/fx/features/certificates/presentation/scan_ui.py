@@ -21,6 +21,7 @@ from fx.ui.user_preferences import (
     read_cert_result_reveal_in_explorer,
     read_cert_scan_include_docx_images,
 )
+from fx.ui.task_worker import request_worker_cancel
 from fx.ui.worker_lifecycle import stop_qthread
 from fx.features.certificates.presentation.scan_worker import CertScanWorker
 from fx_certscan.rules import RuleSet
@@ -170,6 +171,8 @@ class CertScanController(QObject):
             cooperative_ms=cooperative_ms,
             terminate_wait_ms=0,
             allow_terminate=False,
+            runtime=None if self._task_board is None else self._task_board.runtime,
+            task_id=self._task_id,
         )
         if stopped:
             self._close_dialog()
@@ -244,10 +247,10 @@ class CertScanController(QObject):
         worker.finished_with_result.connect(self._on_finished)
         worker.failed.connect(self._on_failed)
         worker.finished.connect(self._on_thread_finished)
-        dialog.canceled.connect(worker.requestInterruption)
+        dialog.canceled.connect(lambda current=worker: request_worker_cancel(current))
         self._worker = worker
-        worker.start()
         self._track_active_task()
+        worker.start()
         return True
 
     def start_local(
@@ -297,10 +300,10 @@ class CertScanController(QObject):
         worker.failed.connect(self._on_failed)
         worker.finished.connect(self._on_thread_finished)
         if self._dialog is not None:
-            self._dialog.canceled.connect(worker.requestInterruption)
+            self._dialog.canceled.connect(lambda current=worker: request_worker_cancel(current))
         self._worker = worker
-        worker.start()
         self._track_active_task()
+        worker.start()
         return True
 
     # -- 内部回调 ---------------------------------------------------------- #
@@ -373,6 +376,7 @@ class CertScanController(QObject):
             cancellable=True,
             workspace_bound=self._workspace_bound,
             running=self.is_running,
+            worker=self._worker,
         )
 
     def _untrack_active_task(self) -> None:

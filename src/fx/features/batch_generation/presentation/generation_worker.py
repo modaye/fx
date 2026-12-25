@@ -18,6 +18,7 @@ from fx.services.excel.service import SpreadsheetService
 from fx.services.template_engine.base import TemplateFormat
 from fx.core.vfs.service import VirtualFsService
 from fx.core.workspace.catalog import open_workspace_vfs
+from fx.ui.task_worker import TaskBoundMixin
 
 
 class GenerationSourceError(ValueError):
@@ -63,7 +64,7 @@ def resolve_generation_dataframe(
     return fresh
 
 
-class BatchDocxGenerationWorker(QThread):
+class BatchDocxGenerationWorker(QThread, TaskBoundMixin):
     """在工作空间专用 catalog 会话中执行 :class:`BatchDocxGenerationService`。
 
     ``template_format`` 指定本次只生成哪一种格式：Word 与 Excel 按钮各自成批，
@@ -162,12 +163,14 @@ class BatchDocxGenerationWorker(QThread):
 
     def run(self) -> None:  # type: ignore[override]
         try:
-            with open_workspace_vfs(self._root, **self._vfs_open) as vfs:
+            with open_workspace_vfs(self._root, **self.guarded_vfs_open(self._vfs_open)) as vfs:
                 self._run_with_vfs(vfs)
         except Exception as e:  # noqa: BLE001
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 self.finished_ok.emit(BatchDocxBatchResult(cancelled=True))
             else:
+                self.note_failure(str(e))
                 self.failed.emit(str(e))
 
     def _run_with_vfs(self, vfs: VirtualFsService) -> None:
@@ -188,8 +191,12 @@ class BatchDocxGenerationWorker(QThread):
             output_parent_id=self._out_parent,
             conflict_strategy=self._conflict,
             progress=cb,
-            interrupt_check=lambda: self.isInterruptionRequested(),
+            interrupt_check=self.is_cancel_requested,
         )
+        if result.cancelled or self.is_cancel_requested():
+            self.note_cancelled()
+        else:
+            self.note_success(result)
         self.finished_ok.emit(result)
 
 

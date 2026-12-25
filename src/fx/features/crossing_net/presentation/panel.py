@@ -232,8 +232,8 @@ class CrossingNetPanel(QWidget):
         worker.finished_ok.connect(self._on_reload_finished)
         worker.failed.connect(self._on_reload_failed)
         worker.finished.connect(self._on_reload_worker_finished)
-        worker.start()
         self._track_worker(worker, "读取跨越封网点位")
+        worker.start()
 
     def _on_reload_finished(self, table: object, generation: int) -> None:
         """后台读完：代次没过期就刷新按钮。"""
@@ -478,8 +478,8 @@ class CrossingNetPanel(QWidget):
         worker.failed.connect(lambda message, w=worker: self._on_point_save_failed(w, message))
         worker.finished.connect(lambda w=worker: self._on_point_worker_finished(w))
         self._save_worker = worker
-        worker.start()
         self._track_worker(worker, "保存跨越封网点位")
+        worker.start()
 
     def _apply_optimistic_point(self, kind: CrossingPointKind, point: XY) -> None:
         """按钮先显示刚点的坐标，等后台写盘完成再以回读结果为准。"""
@@ -507,6 +507,8 @@ class CrossingNetPanel(QWidget):
     ) -> None:
         """后台算好新工作簿：主线程写回工作区，再刷新已打开的表格。"""
         if worker is not self._save_worker:
+            return
+        if worker.is_cancel_requested():
             return
         wb = self._context.data_workbook
         if wb is None:
@@ -572,6 +574,7 @@ class CrossingNetPanel(QWidget):
             cancellable=True,
             workspace_bound=True,
             running=worker.isRunning,  # type: ignore[attr-defined]
+            worker=worker,  # type: ignore[arg-type]
         )
         worker.finished.connect(lambda _wid=task_id: board.untrack(_wid))  # type: ignore[attr-defined]
 

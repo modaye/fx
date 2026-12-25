@@ -24,6 +24,7 @@ from fx.ui.host_shell import HostShell
 from fx.ui.map_pin_names import set_pin_group_names_visible, set_pin_name_visible
 from fx.ui.map_sheet_session import session_for
 from fx.ui.signals import AppSignals
+from fx.ui.task_worker import request_worker_cancel
 from fx.ui.workers.map_export_worker import MapExportWorker, query_bounds_cover, surrounding_query_bounds
 
 __all__ = ["OvitalMapExportTab"]
@@ -259,7 +260,7 @@ class OvitalMapExportTab(QWidget):
         if not isinstance(settings, MapExportSettings):
             return
         for worker in list(self._preview_workers.values()):
-            worker.requestInterruption()
+            request_worker_cancel(worker)
         self._preview_seq += 1
         seq = self._preview_seq
         # 预览按保存尺寸排版。缩到 960 长边时，最小边距和固定字号会改掉比例和名称疏密。
@@ -391,18 +392,19 @@ class OvitalMapExportTab(QWidget):
             )
         )
         worker.finished.connect(lambda w=worker: self._drop_preview_worker(w))
-        worker.start()
         board = getattr(self._host, "background_tasks", None)
         if board is not None:
             task_id = f"map-export-{id(worker)}"
-            board.register(task_id, lambda _task_id, current=worker: current.requestInterruption())
+            board.register(task_id, lambda _task_id, current=worker: request_worker_cancel(current))
             board.track(
                 task_id,
                 name="地图出图",
                 cancellable=True,
                 workspace_bound=True,
                 running=worker.isRunning,
+                worker=worker,
             )
+        worker.start()
         return worker
 
     def _context_key(self, settings: MapExportSettings) -> tuple[object, ...]:
@@ -574,7 +576,7 @@ class OvitalMapExportTab(QWidget):
             self._shutdown_worker(export_worker)
 
     def _shutdown_worker(self, worker: MapExportWorker) -> None:
-        worker.requestInterruption()
+        request_worker_cancel(worker)
         for signal in (worker.finished_ok, worker.failed, worker.progress, worker.finished, worker.context_loaded):
             self._disconnect_quietly(signal)
         if worker.isRunning() and not worker.wait(_EXPORT_SHUTDOWN_WAIT_MS):

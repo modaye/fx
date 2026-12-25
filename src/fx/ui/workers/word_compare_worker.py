@@ -14,6 +14,7 @@ from fx.features.document_ops.application.api import (
     compare_docx_paths,
     export_marked_docx,
 )
+from fx.ui.task_worker import TaskBoundMixin
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +28,7 @@ class WordCompareJobResult:
     preview_error: str | None
 
 
-class WordCompareWorker(QThread):
+class WordCompareWorker(QThread, TaskBoundMixin):
     """在子线程比较两份本机 DOCX，避免卡住菜单与对话框。"""
 
     progress = Signal(str)
@@ -50,13 +51,15 @@ class WordCompareWorker(QThread):
     def run(self) -> None:  # type: ignore[override]
         try:
             self.progress.emit("正在比较正文…")
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
             report = compare_docx_paths(self._left, self._right)
             marked_path: Path | None = None
             unbound = 0
             if self._marked_output is not None and not report.identical:
-                if self.isInterruptionRequested():
+                if self.is_cancel_requested():
+                    self.note_cancelled()
                     return
                 self.progress.emit("正在写出标记稿…")
                 unbound = export_marked_docx(self._left, self._right, self._marked_output)
@@ -64,25 +67,28 @@ class WordCompareWorker(QThread):
             preview: WordPreview | None = None
             preview_error: str | None = None
             if not report.identical:
-                if self.isInterruptionRequested():
+                if self.is_cancel_requested():
+                    self.note_cancelled()
                     return
                 self.progress.emit("正在排版预览…")
                 try:
                     preview = build_embedded_preview(self._left, self._right)
                 except Exception as exc:  # noqa: BLE001
                     preview_error = str(exc)
-            if self.isInterruptionRequested():
+            if self.is_cancel_requested():
+                self.note_cancelled()
                 return
-            self.finished_ok.emit(
-                WordCompareJobResult(
-                    report=report,
-                    marked_path=marked_path,
-                    unbound_count=unbound,
-                    preview=preview,
-                    preview_error=preview_error,
-                )
+            result = WordCompareJobResult(
+                report=report,
+                marked_path=marked_path,
+                unbound_count=unbound,
+                preview=preview,
+                preview_error=preview_error,
             )
+            self.note_success(result)
+            self.finished_ok.emit(result)
         except Exception as exc:  # noqa: BLE001
+            self.note_failure(str(exc))
             self.failed.emit(str(exc))
 
 
