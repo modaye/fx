@@ -346,6 +346,43 @@ def test_sidecar_update_rolls_back_when_owner_refresh_fails(
     assert _blob_files(root) == before_blobs
 
 
+def test_sidecar_update_rolls_back_when_owner_metadata_fails(
+    vfs_fixture: tuple[VirtualFsService, Session, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """更新旁路内容后 Owner 元数据写入失败时，内容和关联必须一起回到旧状态。"""
+    vfs, session, root = vfs_fixture
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    ovobj, sidecar = _write_map_with_sidecar(vfs, folder.id, "现场.ovobj", label="旧标注")
+    before_bytes = vfs.read_file_bytes(sidecar.id)
+    before_owner = _owner_sidecar_id(vfs, ovobj.id)
+    before_blobs = _blob_files(root)
+    real_merge = vfs.merge_node_extra
+
+    def _fail_sidecar_owner(node_id: str, patch: dict) -> object:
+        if node_id == sidecar.id and "fx_annotation_owner" in patch:
+            raise RuntimeError("sidecar owner failed")
+        return real_merge(node_id, patch)
+
+    monkeypatch.setattr(vfs, "merge_node_extra", _fail_sidecar_owner)
+    with pytest.raises(RuntimeError, match="sidecar owner failed"):
+        write_sidecar_annotations(
+            vfs,
+            vfs.get(ovobj.id),  # type: ignore[arg-type]
+            AnnotationDocument(
+                pins=[PinAnnotation(id="p2", symbol_key="office", lon=105.84, lat=32.43, label="新标注")]
+            ),
+        )
+
+    monkeypatch.undo()
+    session.rollback()
+    assert vfs.read_file_bytes(sidecar.id) == before_bytes
+    assert _owner_sidecar_id(vfs, ovobj.id) == before_owner
+    restored = load_annotations_for_map(vfs, vfs.get(ovobj.id), b"")  # type: ignore[arg-type]
+    assert restored.pins[0].label == "旧标注"
+    assert _blob_files(root) == before_blobs
+
+
 def test_new_sidecar_rolls_back_when_unit_of_work_commit_fails(
     vfs_fixture: tuple[VirtualFsService, Session, object],
     monkeypatch: pytest.MonkeyPatch,

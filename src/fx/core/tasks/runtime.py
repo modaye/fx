@@ -95,7 +95,7 @@ class _TaskRecord:
     workspace_generation: int | None
     cancellable: bool
     binds_workspace: bool
-    holds_lease: bool = False
+    lease_gate: WorkspaceTaskGate | None = None
     finished_once: bool = False
     result: TaskResult | None = None
     progress_current: int = 0
@@ -217,13 +217,13 @@ class TaskRuntime:
         token = CancellationToken()
         scoped = workspace is not None if binds_workspace is None else binds_workspace
         session = self._workspace_session
-        holds_lease = False
+        lease_gate: WorkspaceTaskGate | None = None
         if scoped and session is not None:
             acquire = getattr(session, "acquire_task_lease", None)
             if callable(acquire):
                 if not acquire():
                     raise RuntimeError("工作区未处于打开状态，拒绝新任务")
-                holds_lease = True
+                lease_gate = session
             elif not session.accepts_new_tasks():
                 raise RuntimeError("工作区未处于打开状态，拒绝新任务")
         record = _TaskRecord(
@@ -234,7 +234,7 @@ class TaskRuntime:
             workspace_generation=None if workspace is None else workspace.generation,
             cancellable=cancellable,
             binds_workspace=scoped,
-            holds_lease=holds_lease,
+            lease_gate=lease_gate,
         )
         try:
             with self._lock:
@@ -367,12 +367,12 @@ class TaskRuntime:
             )
 
     def _release_lease(self, record: _TaskRecord) -> None:
-        """任务进入终态或登记失败时释放工作区租约。"""
-        if not record.holds_lease:
+        """任务进入终态或登记失败时，把租约还给当初发给它的会话。"""
+        gate = record.lease_gate
+        if gate is None:
             return
-        record.holds_lease = False
-        session = self._workspace_session
-        release = getattr(session, "release_task_lease", None) if session is not None else None
+        record.lease_gate = None
+        release = getattr(gate, "release_task_lease", None)
         if callable(release):
             release()
 

@@ -216,13 +216,13 @@ oar-ocr-json         stdin/stdout JSON 行协议
 - 主菜单与工具栏由 `MainWindowChrome` 直接接线，不走右键动作注册表
 - 窗口几何和分割比例经 Qt Settings Adapter 写入本机配置
 
-`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。任务准入与 `begin_quiesce()` 共用同一把生命周期锁：`acquire_task_lease()` 在确认 `OPEN` 后登记租约，任务结束时释放。仍有租约时 `close()` 拒绝进入排空。
+`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。任务准入与 `begin_quiesce()` 共用同一把生命周期锁：`acquire_task_lease()` 在确认 `OPEN` 后登记租约。`TaskRuntime` 把租约记在申请它的会话上，任务结束时还给同一个会话，不因后来 `bind_workspace_session()` 换绑而释放到新会话。仍有租约时 `close()` 拒绝进入排空。`open()` 在 catalog 恢复和注册表写入都成功后才发布 `OPEN`；注册表失败时会话回到 `CLOSED`，活动工作区标记恢复为打开前的值。
 
 打开工作空间的顺序：
 
 1. 必要时关闭全部页签并放回导航页
 2. 若当前会话已打开，先 `begin_quiesce()`，再 `close()` 走到 `CLOSED`
-3. `WorkspaceSession.open` 打开新的 `WorkspaceCatalog`，打开路径会恢复 blob 提交日志
+3. `WorkspaceSession.open` 在 `OPENING` 中打开新的 `WorkspaceCatalog` 并恢复 blob 提交日志，注册表写入成功后才进入 `OPEN`
 4. 把主窗口持有的 `QtWorkspaceEventAdapter` 挂到 catalog，并 `clear()` 丢掉旧代次
 5. 树绑定新的 `VirtualFsService`
 6. 任务中心改绑该工作空间的 `task_record`
