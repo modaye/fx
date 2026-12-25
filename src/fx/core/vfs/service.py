@@ -685,6 +685,7 @@ class VirtualFsService:
         处理日志里尚未提交的 blob。
 
         仍被节点引用的键只补记恢复；没有引用的键按孤儿删除。可重复执行。
+        单行损坏不会阻断打开；处理完成后压缩日志，只保留仍 pending 的键。
         """
         removed = 0
         for key in sorted(self._journal.pending_keys()):
@@ -693,6 +694,7 @@ class VirtualFsService:
                 self._release_blob_if_unused(key)
                 removed += 1
             self._journal.record_recovered(key)
+        self._journal.compact()
         return removed
 
     def _storage_root(self) -> Path:
