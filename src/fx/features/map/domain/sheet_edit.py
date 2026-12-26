@@ -148,7 +148,7 @@ LEGEND_CELLS: tuple[LegendCell, ...] = (
     LegendCell("line", "乡村路、土路", "line", "track", "#e0b000", DEFAULT_LINE_WIDTH),
     LegendCell("line", "河流", "line", "river", "#3d7ea6", DEFAULT_LINE_WIDTH),
     LegendCell("line", "溪流", "line", "stream", "#42A5F5", DEFAULT_LINE_WIDTH),
-    LegendCell("line", "铁路", "line", "railway", "#424242", DEFAULT_LINE_WIDTH),
+    LegendCell("line", "铁路", "line", "railway", "#000000", DEFAULT_LINE_WIDTH),
 )
 """右下角图例的内置模板。预览里可以增删改，改过后不再引用这份常量。
 

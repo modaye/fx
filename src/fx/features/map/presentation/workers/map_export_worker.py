@@ -151,14 +151,11 @@ class MapExportWorker(QThread, TaskBoundMixin):
 
         context: ContextBundle | None = None
         if self._progressive:
-            context = self._load_context(document, options, allow_network=False)
-            if self.is_cancel_requested():
-                self.note_cancelled()
-                return
+            # 第一张图只画项目自身。覆盖缓存要扫上百兆本地文件，不能挡在预览前面。
             self.progress.emit("先显示已有的线路和底图…")
             local = self._render_payload(
                 document,
-                context,
+                None,
                 replace(options, allow_network=False),
             )
             if local is None:

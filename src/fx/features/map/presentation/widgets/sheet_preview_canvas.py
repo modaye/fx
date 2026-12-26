@@ -58,6 +58,7 @@ from fx.features.map.presentation.drawing import (
     clip_polyline_to_bounds,
     default_note_origin,
     default_title_origin,
+    fit_legend_inside_sheet,
     fit_note_beside_legend,
     fit_note_inside_sheet,
     paint_legend_block,
@@ -158,6 +159,10 @@ class _SheetLayer(QGraphicsItem):
     def content_width(self) -> float:
         """图层内容宽度，不含选中框外扩。"""
         return float(self._size.width())
+
+    def content_height(self) -> float:
+        """图层内容高度，不含选中框外扩。"""
+        return float(self._size.height())
 
     def place(self, pos: QPointF) -> None:
         """摆到默认或恢复后的位置，不记成用户拖动。"""
@@ -948,6 +953,7 @@ class ExportPreviewCanvas(QGraphicsView):
         super().mouseReleaseEvent(event)
         if event.button() == Qt.MouseButton.LeftButton:
             self._finish_move_tracking()
+            self._fit_legend_inside_sheet(snap=True)
             self._fit_note_beside_legend(snap_bottom=True)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
@@ -1139,6 +1145,7 @@ class ExportPreviewCanvas(QGraphicsView):
         self._legend.set_icons(self._icons)
         self._legend.set_labels(self._labels)
         self._legend.setVisible(self._show_legend)
+        self._fit_legend_inside_sheet(snap=self._legend.user_moved)
 
         # 指北针：图例含该项才显示；默认右上角（中心约 0.92, 0.08）。
         size = max(40.0, min(width, height) * 0.045)
@@ -1456,6 +1463,26 @@ class ExportPreviewCanvas(QGraphicsView):
         self._apply_line_styles()
         self._commit_session_legend()
         self.edits_changed.emit()
+
+    def _fit_legend_inside_sheet(self, *, snap: bool = False) -> None:
+        """图例留在图框内侧。靠近边框时吸回和说明框相同的内边距。"""
+        if self._image.isNull() or not self._legend.isVisible():
+            return
+        fitted_x, fitted_y = fit_legend_inside_sheet(
+            legend_x=self._legend.pos().x(),
+            legend_y=self._legend.pos().y(),
+            legend_width=self._legend.content_width(),
+            legend_height=self._legend.content_height(),
+            sheet_width=self._image.width(),
+            sheet_height=self._image.height(),
+            gap=self._sheet_inset,
+            snap=snap,
+        )
+        if (
+            abs(fitted_x - self._legend.pos().x()) > 0.5
+            or abs(fitted_y - self._legend.pos().y()) > 0.5
+        ):
+            self._legend.place(QPointF(fitted_x, fitted_y))
 
     def _fit_note_beside_legend(self, *, snap_bottom: bool = False) -> None:
         """说明留在图框内侧。内容变高时底边跟着上收，靠近下边框时再吸住。"""

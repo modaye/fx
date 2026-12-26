@@ -1122,15 +1122,114 @@ def _cache_path(bounds: tuple[float, float, float, float]) -> Path:
     return get_app_data_dir() / "map-context" / f"{digest}.json"
 
 
-def _read_cache(path: Path) -> ContextBundle | None:
-    """读磁盘缓存。文件损坏时当作没命中。"""
+def _read_cache_payload(path: Path) -> dict[str, Any] | None:
+    """读出缓存 JSON。文件损坏时当作没命中。"""
     if not path.is_file():
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _read_cache(path: Path) -> ContextBundle | None:
+    """读磁盘缓存。文件损坏时当作没命中。"""
+    payload = _read_cache_payload(path)
+    if payload is None:
+        return None
     return parse_overpass_payload(payload)
+
+
+_CACHE_INDEX_NAME = "index.json"
+_FX_BOUNDS_RE = re.compile(
+    r'"fx_bounds"\s*:\s*\[\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\]'
+)
+
+
+def _cache_dir() -> Path:
+    return get_app_data_dir() / "map-context"
+
+
+def _load_cache_index() -> dict[str, Any]:
+    path = _cache_dir() / _CACHE_INDEX_NAME
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _save_cache_index(index: dict[str, Any]) -> None:
+    path = _cache_dir() / _CACHE_INDEX_NAME
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        logger.warning("写入地图上下文缓存索引失败 {}: {}", path, exc)
+
+
+def _peek_cache_meta(path: Path) -> tuple[tuple[float, float, float, float] | None, bool]:
+    """只读文件尾部的查询范围和线路标记，避免为了判断覆盖而解析整份缓存。"""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > 8192:
+                handle.seek(size - 8192)
+            tail = handle.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return None, False
+    matched = _FX_BOUNDS_RE.search(tail)
+    bounds = None
+    if matched is not None:
+        west, south, east, north = (float(matched.group(index)) for index in range(1, 5))
+        if east > west and north > south:
+            bounds = (west, south, east, north)
+    routes = f'"{_ROUTE_CACHE_KEY}": true' in tail or f'"{_ROUTE_CACHE_KEY}":true' in tail
+    return bounds, routes
+
+
+def _index_entry_for(path: Path, index: dict[str, Any]) -> dict[str, Any] | None:
+    """取出一份缓存的范围。索引过期时再读文件，并写回索引。"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    current = index.get(path.name)
+    if (
+        isinstance(current, dict)
+        and current.get("mtime") == stat.st_mtime
+        and current.get("size") == stat.st_size
+        and isinstance(current.get("bounds"), list)
+        and len(current["bounds"]) == 4
+    ):
+        return current
+    bounds, routes = _peek_cache_meta(path)
+    empty = False
+    query_bounds = bounds is not None
+    if bounds is None:
+        payload = _read_cache_payload(path)
+        if payload is None:
+            return None
+        bundle = parse_overpass_payload(payload)
+        bounds = _payload_bounds(payload, bundle)
+        routes = bool(payload.get(_ROUTE_CACHE_KEY))
+        empty = bundle.is_empty
+        query_bounds = isinstance(payload.get("fx_bounds"), list)
+        if bounds is None:
+            return None
+    entry = {
+        "bounds": [float(value) for value in bounds],
+        "routes": routes,
+        "query": query_bounds,
+        "mtime": stat.st_mtime,
+        "size": stat.st_size,
+        "empty": empty,
+    }
+    index[path.name] = entry
+    return entry
 
 
 def _write_cache(
@@ -1146,6 +1245,10 @@ def _write_cache(
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+        index = _load_cache_index()
+        entry = _index_entry_for(path, index)
+        if entry is not None:
+            _save_cache_index(index)
     except OSError as exc:
         logger.warning("写入地图上下文缓存失败 {}: {}", path, exc)
 
@@ -1208,36 +1311,40 @@ def _read_covering_cache(
     cache_dir = _cache_path(bounds).parent
     if not cache_dir.is_dir():
         return None
-    best: ContextBundle | None = None
+    index = _load_cache_index()
+    before = json.dumps(index, sort_keys=True)
+    best_path: Path | None = None
     best_area = -1.0
     for path in cache_dir.glob("*.json"):
         if should_stop is not None and should_stop():
             return None
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        if path.name == _CACHE_INDEX_NAME or path.name.startswith("tdt-"):
             continue
-        if not isinstance(payload, dict):
+        entry = _index_entry_for(path, index)
+        if entry is None or entry.get("empty"):
             continue
-        if require_routes and not payload.get(_ROUTE_CACHE_KEY):
+        if require_routes and not entry.get("routes"):
             continue
-        bundle = _read_cache(path)
-        if bundle is None or bundle.is_empty:
+        raw_bounds = entry.get("bounds")
+        if not isinstance(raw_bounds, list) or len(raw_bounds) != 4:
             continue
-        cached_bounds = _payload_bounds(payload, bundle)
-        # 旧缓存没记下查询盒，只能用要素外包。视口比外包大几百米时仍应沿用，
-        # 否则离线打开会整层丢掉周边道路。
-        slack = 1e-4 if payload.get("fx_bounds") else 0.01
+        cached_bounds = tuple(float(value) for value in raw_bounds)
+        # 旧缓存没记下查询盒，只能用要素外包。视口比外包大几百米时仍应沿用。
+        slack = 1e-4 if entry.get("query") else 0.01
         if not _bounds_cover(cached_bounds, needed, slack=slack):
             continue
-        assert cached_bounds is not None
         area = max(0.0, cached_bounds[2] - cached_bounds[0]) * max(0.0, cached_bounds[3] - cached_bounds[1])
         # 选刚好盖住当前范围的最小缓存，避免把整座城市的旧结果整包拿来。
-        if best is None or area < best_area:
-            best = bundle
+        if best_path is None or area < best_area:
+            best_path = path
             best_area = area
-    if best is not None:
-        best = _clip_bundle_to_bounds(best, needed)
+    if json.dumps(index, sort_keys=True) != before:
+        _save_cache_index(index)
+    best: ContextBundle | None = None
+    if best_path is not None:
+        best = _read_cache(best_path)
+        if best is not None:
+            best = _clip_bundle_to_bounds(best, needed)
         logger.debug("地图上下文命中覆盖缓存: 要素 {} 个", len(best.features))
         # 裁完一个要素都不剩，说明这份旧缓存盖住的是查询盒，里面的路却不在当前范围。
         # 这时不能当成命中，否则周边道路会整层消失，也不会再去查本地或联网。

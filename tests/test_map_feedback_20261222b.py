@@ -116,7 +116,7 @@ def test_facts_keep_hidden_place_levels() -> None:
 
 
 def test_railway_is_sleeper_line_and_keeps_name() -> None:
-    """铁路用枕木符号，不再画成虚线；有名称时事实里要留下路名。"""
+    """铁路不再画成虚线；有名称时事实里要留下路名。"""
     result = render_map_image(
         _document(),
         _bundle(),

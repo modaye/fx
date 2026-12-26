@@ -96,7 +96,7 @@ _SPECS: dict[ContextCategory, CategorySpec] = {
     ContextCategory.ARTERIAL: CategorySpec("国省道", "#EF6C00", 1.8),
     ContextCategory.COUNTY: CategorySpec("县道", "#8A8A8A", 1.3),
     ContextCategory.ROAD: CategorySpec("乡村道路", "#8D6E63", 1.0),
-    ContextCategory.RAILWAY: CategorySpec("铁路", "#424242", 1.4, dashed=False),
+    ContextCategory.RAILWAY: CategorySpec("铁路", "#000000", 1.4, dashed=False),
     ContextCategory.VILLAGE: CategorySpec("村庄", "#4E342E", width=0.0, label_font_px=13),
     ContextCategory.TOWN: CategorySpec("乡镇", "#212121", width=0.0, label_font_px=16),
 }
