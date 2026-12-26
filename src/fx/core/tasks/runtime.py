@@ -24,6 +24,9 @@ class WorkspaceTaskGate(Protocol):
     def release_task_lease(self) -> None:
         """任务结束后释放租约。"""
 
+    def accepts(self, context: WorkspaceContext) -> bool:
+        """任务携带的工作区身份是否仍属于这次打开。"""
+
 
 class TaskState(StrEnum):
     """任务状态。终态不可逆。"""
@@ -182,7 +185,8 @@ class TaskRuntime:
 
     def bind_workspace_session(self, workspace_session: WorkspaceTaskGate | None) -> None:
         """绑定工作区会话。绑定后，workspace-scoped 任务须经会话准入。"""
-        self._workspace_session = workspace_session
+        with self._lock:
+            self._workspace_session = workspace_session
 
     def start(
         self,
@@ -216,37 +220,57 @@ class TaskRuntime:
         assigned = task_id or uuid.uuid4().hex
         token = CancellationToken()
         scoped = workspace is not None if binds_workspace is None else binds_workspace
-        session = self._workspace_session
+        with self._lock:
+            session = self._workspace_session
         lease_gate: WorkspaceTaskGate | None = None
-        if scoped and session is not None:
-            acquire = getattr(session, "acquire_task_lease", None)
-            if callable(acquire):
-                if not acquire():
-                    raise RuntimeError("工作区未处于打开状态，拒绝新任务")
-                lease_gate = session
-            elif not session.accepts_new_tasks():
-                raise RuntimeError("工作区未处于打开状态，拒绝新任务")
-        record = _TaskRecord(
-            snapshot_name=name,
-            state=TaskState.RUNNING,
-            token=token,
-            workspace_id=None if workspace is None else workspace.workspace_id,
-            workspace_generation=None if workspace is None else workspace.generation,
-            cancellable=cancellable,
-            binds_workspace=scoped,
-            lease_gate=lease_gate,
-        )
+        record: _TaskRecord | None = None
         try:
+            if scoped and session is not None:
+                self._reject_mismatched_workspace(session, workspace)
+                acquire = getattr(session, "acquire_task_lease", None)
+                if callable(acquire):
+                    if not acquire():
+                        raise RuntimeError("工作区未处于打开状态，拒绝新任务")
+                    lease_gate = session
+                elif not session.accepts_new_tasks():
+                    raise RuntimeError("工作区未处于打开状态，拒绝新任务")
+            record = _TaskRecord(
+                snapshot_name=name,
+                state=TaskState.RUNNING,
+                token=token,
+                workspace_id=None if workspace is None else workspace.workspace_id,
+                workspace_generation=None if workspace is None else workspace.generation,
+                cancellable=cancellable,
+                binds_workspace=scoped,
+                lease_gate=lease_gate,
+            )
             with self._lock:
                 existing = self._registry.get(assigned)
                 if existing is not None and existing.state not in _TERMINAL:
                     raise RuntimeError(f"任务仍在运行: {assigned}")
                 self._registry.put(assigned, record)
                 context = record.context(assigned)
-        except Exception:
-            self._release_lease(record)
+        except BaseException:
+            if record is not None:
+                self._release_lease(record)
+            elif lease_gate is not None:
+                release = getattr(lease_gate, "release_task_lease", None)
+                if callable(release):
+                    release()
             raise
         return TaskHandle(self, assigned, context)
+
+    def _reject_mismatched_workspace(
+        self,
+        session: WorkspaceTaskGate,
+        workspace: WorkspaceContext | None,
+    ) -> None:
+        """workspace-scoped 任务的身份必须属于正在发放租约的会话。"""
+        if workspace is None:
+            raise RuntimeError("工作区任务缺少工作区身份")
+        accepts = getattr(session, "accepts", None)
+        if callable(accepts) and not accepts(workspace):
+            raise RuntimeError("任务工作区身份与当前会话不一致")
 
     def context_for(self, task_id: str) -> TaskContext | None:
         """返回任务上下文。未知任务为 ``None``。"""

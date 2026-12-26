@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
+
+logger = logging.getLogger(__name__)
 
 
 class ApplicationEvent(Protocol):
@@ -40,4 +43,7 @@ class InProcessEventBus:
     def publish(self, event: ApplicationEvent) -> None:
         """按订阅顺序通知。单个订阅方失败不影响其他订阅方。"""
         for handler in list(self._subscribers):
-            handler(event)
+            try:
+                handler(event)
+            except Exception:  # noqa: BLE001
+                logger.exception("事件订阅方处理失败: %s", getattr(handler, "__name__", handler))

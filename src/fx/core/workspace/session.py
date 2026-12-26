@@ -42,6 +42,9 @@ class WorkspaceSession:
         self._state = WorkspaceState.CLOSED
         self._task_leases = 0
         self._lock = threading.Lock()
+        self._lifecycle = threading.Condition(self._lock)
+        self._opening_token = 0
+        self._opening_cancelled = False
 
     @property
     def workspace_id(self) -> str | None:
@@ -168,6 +171,7 @@ class WorkspaceSession:
         仅 ``CLOSED`` 可以打开。已打开时调用方必须先完成
         ``QUIESCING -> DRAINING -> CLOSED``。注册表写入成功后才进入 ``OPEN``。
         打开失败时回到 ``CLOSED``，并恢复打开前的活动工作区标记。
+        若打开过程中被 ``close()`` 取消，不得再发布 ``OPEN``。
         """
         with self._lock:
             if self._state is not WorkspaceState.CLOSED:
@@ -180,12 +184,16 @@ class WorkspaceSession:
             if self._state is not WorkspaceState.CLOSED:
                 raise WorkspaceSessionError("打开工作空间前必须先关闭当前会话")
             self._state = WorkspaceState.OPENING
+            self._opening_token += 1
+            opening_token = self._opening_token
+            self._opening_cancelled = False
             next_generation = self._generation + 1
 
         new_catalog: WorkspaceCatalog | None = None
-        previous_active = self._registry.load_active_workspace_id()
+        previous_active: str | None = None
         registry_touched = False
         try:
+            previous_active = self._registry.load_active_workspace_id()
             # 换工作区时内容代次必须重来，否则旧节点的代次会让新工作区的去重判断错位。
             versions = ContentVersions()
             new_catalog = WorkspaceCatalog(Path(summary.root_path), versions=versions)
@@ -207,26 +215,21 @@ class WorkspaceSession:
             self._registry.save_active_workspace_id(workspace_id)
             self._registry.mark_opened(workspace_id)
             with self._lock:
+                if not self._opening_still_active_unlocked(opening_token):
+                    raise WorkspaceSessionError("打开已被关闭取消")
                 self._generation = next_generation
                 self._workspace_id = workspace_id
                 self._catalog = new_catalog
                 self._state = WorkspaceState.OPEN
+                self._lifecycle.notify_all()
             return new_catalog
-        except Exception:
-            if new_catalog is not None:
-                new_catalog.close()
-            restore_error: Exception | None = None
-            if registry_touched:
-                try:
-                    self._registry.save_active_workspace_id(previous_active)
-                except Exception as exc:  # noqa: BLE001
-                    restore_error = exc
-            with self._lock:
-                self._catalog = None
-                self._workspace_id = None
-                self._state = WorkspaceState.CLOSED
-            if restore_error is not None:
-                raise restore_error
+        except BaseException as original:
+            self._abandon_open(
+                new_catalog,
+                previous_active=previous_active,
+                registry_touched=registry_touched,
+                original=original,
+            )
             raise
 
     def close(self) -> None:
@@ -235,22 +238,81 @@ class WorkspaceSession:
 
         ``OPEN`` 会先进入 ``QUIESCING``，再 ``DRAINING`` 释放资源。
         仍有任务租约时拒绝关闭，避免排空依赖界面调用顺序。
+        ``OPENING`` 时取消这次打开并等到它收口，避免关闭返回后 ``open()`` 再发布 ``OPEN``。
+        重叠的第二次 ``close()`` 等待同一次排空结束，不会再关同一份 catalog。
         """
+        catalog: WorkspaceCatalog | None = None
         with self._lock:
-            if self._state is WorkspaceState.CLOSED:
-                return
-            if self._task_leases:
-                raise WorkspaceSessionError("仍有任务未结束，不能关闭工作区")
-            if self._state is WorkspaceState.OPEN:
-                self._state = WorkspaceState.QUIESCING
-            self._state = WorkspaceState.DRAINING
-            catalog = self._catalog
+            while True:
+                if self._state is WorkspaceState.CLOSED:
+                    return
+                if self._state is WorkspaceState.OPENING:
+                    self._opening_cancelled = True
+                    while self._state is WorkspaceState.OPENING:
+                        self._lifecycle.wait()
+                    continue
+                if self._state is WorkspaceState.DRAINING:
+                    while self._state is WorkspaceState.DRAINING:
+                        self._lifecycle.wait()
+                    continue
+                if self._task_leases:
+                    raise WorkspaceSessionError("仍有任务未结束，不能关闭工作区")
+                if self._state is WorkspaceState.OPEN:
+                    self._state = WorkspaceState.QUIESCING
+                self._state = WorkspaceState.DRAINING
+                catalog = self._catalog
+                break
+        close_error: BaseException | None = None
         if catalog is not None:
-            catalog.close()
+            try:
+                catalog.close()
+            except BaseException as exc:
+                close_error = exc
         with self._lock:
             self._catalog = None
             self._workspace_id = None
             self._state = WorkspaceState.CLOSED
+            self._lifecycle.notify_all()
+        if close_error is not None:
+            raise close_error
+
+    def _opening_still_active_unlocked(self, opening_token: int) -> bool:
+        """在已持有锁时判断这次打开是否仍可发布 ``OPEN``。"""
+        return (
+            self._state is WorkspaceState.OPENING
+            and self._opening_token == opening_token
+            and not self._opening_cancelled
+        )
+
+    def _abandon_open(
+        self,
+        new_catalog: WorkspaceCatalog | None,
+        *,
+        previous_active: str | None,
+        registry_touched: bool,
+        original: BaseException,
+    ) -> None:
+        """
+        打开失败或被取消时收回资源，并回到 ``CLOSED``。
+
+        清理失败不得跳过状态恢复，也不得掩盖 ``original``。
+        """
+        if new_catalog is not None:
+            try:
+                new_catalog.close()
+            except BaseException as cleanup_error:  # noqa: BLE001
+                original.add_note(f"关闭未完成打开的 catalog 失败: {cleanup_error}")
+        if registry_touched:
+            try:
+                self._registry.save_active_workspace_id(previous_active)
+            except BaseException as restore_error:  # noqa: BLE001
+                original.add_note(f"恢复活动工作区标记失败: {restore_error}")
+        with self._lock:
+            self._catalog = None
+            self._workspace_id = None
+            self._state = WorkspaceState.CLOSED
+            self._opening_cancelled = False
+            self._lifecycle.notify_all()
 
     def _current_context_unlocked(self) -> WorkspaceContext | None:
         """在已持有 ``_lock`` 时读取当前身份。"""

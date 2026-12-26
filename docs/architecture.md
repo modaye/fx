@@ -216,7 +216,7 @@ oar-ocr-json         stdin/stdout JSON 行协议
 - 主菜单与工具栏由 `MainWindowChrome` 直接接线，不走右键动作注册表
 - 窗口几何和分割比例经 Qt Settings Adapter 写入本机配置
 
-`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。任务准入与 `begin_quiesce()` 共用同一把生命周期锁：`acquire_task_lease()` 在确认 `OPEN` 后登记租约。`TaskRuntime` 把租约记在申请它的会话上，任务结束时还给同一个会话，不因后来 `bind_workspace_session()` 换绑而释放到新会话。仍有租约时 `close()` 拒绝进入排空。`open()` 在 catalog 恢复和注册表写入都成功后才发布 `OPEN`；注册表失败时会话回到 `CLOSED`，活动工作区标记恢复为打开前的值。
+`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。任务准入与 `begin_quiesce()` 共用同一把生命周期锁：`acquire_task_lease()` 在确认 `OPEN` 后登记租约。`TaskRuntime` 把租约记在申请它的会话上，任务结束时还给同一个会话，不因后来 `bind_workspace_session()` 换绑而释放到新会话。仍有租约时 `close()` 拒绝进入排空。`OPENING` 期间的 `close()` 会取消这次打开并等到收口，不会在关闭返回后让 `open()` 再发布 `OPEN`。重叠的第二次 `close()` 等待同一次排空，不会把同一 Catalog 关两次。`open()` 在 catalog 恢复和注册表写入都成功、且这次打开仍有效时才发布 `OPEN`；失败或清理失败时会话回到 `CLOSED`，活动工作区标记恢复为打开前的值，原始错误不会被清理失败掩盖。
 
 打开工作空间的顺序：
 

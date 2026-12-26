@@ -22,12 +22,16 @@ from pathlib import Path
 
 import fsspec
 
-from fx.domain.storage_spec import BLOB_PREFIX, blob_rel_key_for
+from fx.domain.storage_spec import BLOB_PREFIX, blob_rel_key_for, digest_from_blob_key
 
-__all__ = ["StoragePort"]
+__all__ = ["BlobIntegrityError", "StoragePort"]
 
 #: 小于这个大小的文件不缓冲整份内容，直接流式拷贝。
 _HASH_CHUNK = 1 << 20
+
+
+class BlobIntegrityError(ValueError):
+    """blob 字节与内容寻址键不一致，文件可能已被外部改坏。"""
 
 
 class StoragePort:
@@ -58,9 +62,11 @@ class StoragePort:
         return Path(self._abs_posix(rel_key)).is_file()
 
     def read_bytes(self, rel_key: str) -> bytes:
-        path = self._abs_posix(rel_key)
-        with self._fs.open(path, mode="rb") as f:
-            return f.read()
+        path = Path(self._abs_posix(rel_key))
+        with self._fs.open(path.as_posix(), mode="rb") as f:
+            data = f.read()
+        self._verify_content_address(rel_key, path, data)
+        return data
 
     def write_bytes(self, rel_key: str, data: bytes) -> None:
         """原子写入：先落临时文件，再换名。崩溃不会留下半个文件。"""
@@ -101,35 +107,66 @@ class StoragePort:
         """
         按内容寻址写入，返回 ``storage_key``。
 
-        已经存在时直接复用，不重写也不更新时间戳，批量生成同一份输出只占一份空间。
+        已经存在时核对内容摘要后再复用，不能只凭文件大小判断。
+        批量生成同一份输出只占一份空间。
         """
         rel_key = self.blob_key_for_bytes(data)
         path = Path(self._abs_posix(rel_key))
-        if path.is_file() and path.stat().st_size == len(data):
+        if path.is_file():
+            self._verify_existing_blob(rel_key, path)
             return rel_key
         self.write_bytes(rel_key, data)
         return rel_key
 
     def copy_file_into_blob(self, source: Path) -> str:
-        """把本地文件按内容寻址复制进来，返回 ``storage_key``。"""
-        rel_key = self.blob_key_for_file(source)
-        path = Path(self._abs_posix(rel_key))
-        if path.is_file():
-            return rel_key
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".fx-tmp-", suffix=".part")
+        """把本地文件按内容寻址复制进来，返回 ``storage_key``。哈希与复制同一趟完成。"""
+        staging_dir = self._root / BLOB_PREFIX
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=staging_dir, prefix=".fx-tmp-", suffix=".part")
         tmp = Path(tmp_name)
+        digest = hashlib.sha256()
         try:
             with source.open("rb") as src, os.fdopen(fd, "wb") as dst:
                 while chunk := src.read(_HASH_CHUNK):
+                    digest.update(chunk)
                     dst.write(chunk)
                 dst.flush()
                 os.fsync(dst.fileno())
+            rel_key = blob_rel_key_for(digest.hexdigest())
+            path = Path(self._abs_posix(rel_key))
+            if path.is_file():
+                tmp.unlink(missing_ok=True)
+                self._verify_existing_blob(rel_key, path)
+                return rel_key
+            path.parent.mkdir(parents=True, exist_ok=True)
             os.replace(tmp, path)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
+        stored = path.read_bytes()
+        self._verify_content_address(rel_key, path, stored)
         return rel_key
+
+    def _verify_existing_blob(self, rel_key: str, path: Path) -> None:
+        """复用已有 blob 前核对其字节与键一致。"""
+        data = path.read_bytes()
+        self._verify_content_address(rel_key, path, data)
+
+    def _verify_content_address(self, rel_key: str, path: Path, data: bytes) -> None:
+        """
+        内容寻址键必须与字节摘要一致。
+
+        读路径已经拿到全部字节，再哈希一次即可核对。非内容寻址的旧键没有摘要可对，直接放过。
+        ``path`` 仅用于错误信息。
+        """
+        expected = digest_from_blob_key(rel_key)
+        if expected is None:
+            return
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != expected:
+            raise BlobIntegrityError(
+                f"blob 内容与键不一致: {rel_key} ({path}) 期望 {expected} 实际 {actual}"
+            )
 
     @property
     def blobs_root(self) -> Path:
