@@ -221,13 +221,6 @@ def cad_bytes_digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def cad_source_unchanged(current: bytes, source_digest: str) -> bool:
-    """工作区当前字节是否仍是打开图纸时记下的那一份。"""
-    if not source_digest:
-        return True
-    return cad_bytes_digest(current) == source_digest
-
-
 def take_cached_cad_document(digest: str) -> object | None:
     """取出上次关掉时留下的未改动图纸。取出后缓存不再持有，避免两页共用一份文档。"""
     document = _CAD_DOCUMENT_CACHE.pop(digest, None)
