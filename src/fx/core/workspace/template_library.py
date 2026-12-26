@@ -17,43 +17,84 @@ from fx.paths import get_app_data_dir
 TEMPLATE_LIBRARY_SNAPSHOT_DIR = ".fx-template-library"
 """工作空间备份里存放模板库快照的目录名。不进入虚拟目录树。"""
 
-_LIBRARY_LOCKS_GUARD = threading.Lock()
-_LIBRARY_LOCKS: dict[str, threading.RLock] = {}
+_ROOT_LOCKS: dict[str, threading.RLock] = {}
+_ROOT_LOCKS_GUARD = threading.Lock()
 
 
-class TemplateLibraryError(ValueError):
-    """模板库清单损坏，或 ``stored_filename`` 不能落在 ``files/`` 内。"""
-
-
-def _library_lock(root: Path) -> threading.RLock:
-    """同一模板库根目录共用一把可重入锁。"""
-    key = str(root.resolve())
-    with _LIBRARY_LOCKS_GUARD:
-        lock = _LIBRARY_LOCKS.get(key)
+def _lock_for_root(root: Path) -> threading.RLock:
+    """按模板库根目录返回进程内可重入库锁，读写共用同一把锁。"""
+    key = str(root)
+    with _ROOT_LOCKS_GUARD:
+        lock = _ROOT_LOCKS.get(key)
         if lock is None:
             lock = threading.RLock()
-            _LIBRARY_LOCKS[key] = lock
+            _ROOT_LOCKS[key] = lock
         return lock
 
 
-def resolve_stored_file(files_dir: Path, stored_filename: str) -> Path:
+def require_stored_filename(stored_filename: str) -> str:
     """
-    把清单里的 ``stored_filename`` 解析到 ``files_dir`` 之下。
+    只接受 ``files/`` 下的单层文件名。
 
-    只接受单层文件名。绝对路径、``..`` 和分隔符一律拒绝。
+    拒绝空名、``.``、``..``、绝对路径、盘符和路径分隔符，避免把托管路径拼出库目录。
     """
-    raw = (stored_filename or "").strip()
-    if not raw or raw in {".", ".."}:
-        raise TemplateLibraryError(f"模板文件名非法: {stored_filename!r}")
-    if Path(raw).is_absolute() or "/" in raw or "\\" in raw or raw != Path(raw).name:
-        raise TemplateLibraryError(f"模板文件名非法: {stored_filename!r}")
-    files_root = files_dir.resolve()
-    target = (files_root / raw).resolve()
+    name = str(stored_filename)
+    if not name or name in {".", ".."}:
+        raise ValueError(f"模板文件名非法: {stored_filename!r}")
+    if "/" in name or "\\" in name:
+        raise ValueError(f"模板文件名非法: {stored_filename!r}")
+    if Path(name).is_absolute() or (len(name) >= 2 and name[1] == ":"):
+        raise ValueError(f"模板文件名非法: {stored_filename!r}")
+    if name != Path(name).name:
+        raise ValueError(f"模板文件名非法: {stored_filename!r}")
+    return name
+
+
+def resolve_under_files(files_dir: Path, stored_filename: str) -> Path:
+    """把 ``stored_filename`` 解析到 ``files_dir`` 之下；越界则拒绝。"""
+    name = require_stored_filename(stored_filename)
+    root = files_dir.resolve()
+    candidate = (root / name).resolve()
     try:
-        target.relative_to(files_root)
+        candidate.relative_to(root)
     except ValueError as exc:
-        raise TemplateLibraryError(f"模板文件名非法: {stored_filename!r}") from exc
-    return target
+        raise ValueError(f"模板文件名非法: {stored_filename!r}") from exc
+    return candidate
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """先写同目录临时文件并 fsync，再 ``os.replace``，避免清单写到一半损坏。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".fx-tmp-", suffix=".part")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _load_manifest_rows(path: Path) -> list[dict[str, object]]:
+    """
+    读取模板清单。
+
+    文件不存在视为空库。JSON 损坏、无法读取或根节点不是列表时抛错，不得当成空库。
+    """
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError("无法读取模板库清单") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError("模板库清单损坏") from exc
+    if not isinstance(data, list):
+        raise ValueError("模板库清单损坏")
+    return [row for row in data if isinstance(row, dict)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +113,14 @@ class TemplateLibraryItem:
         return Path(self.original_filename).suffix
 
 
+@dataclass(slots=True)
+class _MergeInstall:
+    """一次合并里已经落到 ``files/`` 的文件，失败时用来撤回。"""
+
+    dest: Path
+    backup: Path | None
+
+
 class TemplateLibraryService:
     """管理复制到应用数据目录中的模板文件。"""
 
@@ -79,39 +128,38 @@ class TemplateLibraryService:
         self._root = (root or get_app_data_dir() / "template_library").resolve()
         self._files_dir = self._root / "files"
         self._manifest_path = self._root / "templates.json"
+        self._lock = _lock_for_root(self._root)
         self._files_dir.mkdir(parents=True, exist_ok=True)
-        self._lock = _library_lock(self._root)
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat()
 
-    def _read_rows(self) -> list[dict[str, str]]:
-        if not self._manifest_path.is_file():
-            return []
-        try:
-            data = json.loads(self._manifest_path.read_text(encoding="utf-8"))
-        except OSError as exc:
-            raise TemplateLibraryError(f"无法读取模板库清单: {exc}") from exc
-        except json.JSONDecodeError as exc:
-            raise TemplateLibraryError("模板库清单已损坏，拒绝当作空库继续写入") from exc
-        if not isinstance(data, list):
-            raise TemplateLibraryError("模板库清单格式无效，拒绝当作空库继续写入")
-        return [x for x in data if isinstance(x, dict)]
+    def _library_file(self, stored_filename: str) -> Path:
+        return resolve_under_files(self._files_dir, stored_filename)
 
-    def _write_rows(self, rows: list[dict[str, str]]) -> None:
+    def _snapshot_source(self, snapshot: Path, stored_filename: str) -> Path:
+        return resolve_under_files(snapshot / "files", stored_filename)
+
+    def _read_rows(self) -> list[dict[str, object]]:
+        return _load_manifest_rows(self._manifest_path)
+
+    def _write_rows(self, rows: list[dict[str, object]]) -> None:
         self._root.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(rows, ensure_ascii=False, indent=2)
-        fd, tmp_name = tempfile.mkstemp(dir=self._root, prefix=".templates-", suffix=".json")
-        tmp_path = Path(tmp_name)
+        _atomic_write_text(
+            self._manifest_path,
+            json.dumps(rows, ensure_ascii=False, indent=2),
+        )
+
+    def _safe_unlink(self, stored_filename: str) -> None:
+        """只删除 ``files/`` 内的托管文件；非法名直接忽略，避免删到库外。"""
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_path, self._manifest_path)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+            path = self._library_file(stored_filename)
+        except ValueError:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def list_templates(self) -> list[TemplateLibraryItem]:
         """返回按名称排序的模板条目。"""
@@ -127,9 +175,16 @@ class TemplateLibraryService:
                     updated_at=str(r.get("updated_at", "")),
                 )
                 for r in rows
-                if r.get("id") and r.get("stored_filename")
+                if r.get("id") and r.get("stored_filename") and self._is_listable(r)
             ]
             return sorted(items, key=lambda x: x.name.casefold())
+
+    def _is_listable(self, row: dict[str, object]) -> bool:
+        try:
+            require_stored_filename(str(row.get("stored_filename", "")))
+        except ValueError:
+            return False
+        return True
 
     def add_template(self, source: Path, name: str | None = None) -> TemplateLibraryItem:
         """复制本机文件到模板库。"""
@@ -137,9 +192,10 @@ class TemplateLibraryService:
         if not src.is_file():
             raise FileNotFoundError(f"模板文件不存在: {src}")
         with self._lock:
+            rows = self._read_rows()
             tid = uuid.uuid4().hex
             stored = f"{tid}{src.suffix.lower()}"
-            dest = resolve_stored_file(self._files_dir, stored)
+            dest = self._library_file(stored)
             shutil.copy2(src, dest)
             now = self._now()
             row = {
@@ -150,9 +206,12 @@ class TemplateLibraryService:
                 "created_at": now,
                 "updated_at": now,
             }
-            rows = self._read_rows()
             rows.append(row)
-            self._write_rows(rows)
+            try:
+                self._write_rows(rows)
+            except BaseException:
+                dest.unlink(missing_ok=True)
+                raise
             return self._row_to_item(row)
 
     def rename_template(self, template_id: str, name: str) -> None:
@@ -162,7 +221,7 @@ class TemplateLibraryService:
             changed = False
             for row in rows:
                 if row.get("id") == template_id:
-                    row["name"] = name.strip() or row.get("name", "")
+                    row["name"] = name.strip() or str(row.get("name", ""))
                     row["updated_at"] = self._now()
                     changed = True
                     break
@@ -170,7 +229,7 @@ class TemplateLibraryService:
                 self._write_rows(rows)
 
     def replace_template_file(self, template_id: str, source: Path) -> None:
-        """替换某个模板的文件内容。先复制到临时文件，成功后再改清单并替换正式文件。"""
+        """替换某个模板的文件内容。先复制到新文件，成功后再改清单并删除旧文件。"""
         src = source.resolve()
         if not src.is_file():
             raise FileNotFoundError(f"模板文件不存在: {src}")
@@ -179,113 +238,137 @@ class TemplateLibraryService:
             for row in rows:
                 if row.get("id") != template_id:
                     continue
+                old = str(row.get("stored_filename", ""))
                 stored = f"{template_id}{src.suffix.lower()}"
-                dest = resolve_stored_file(self._files_dir, stored)
-                fd, tmp_name = tempfile.mkstemp(dir=self._files_dir, prefix=".tpl-", suffix=".part")
-                os.close(fd)
-                tmp_path = Path(tmp_name)
+                dest = self._library_file(stored)
+                old_path = self._existing_library_file(old)
+                backup: Path | None = None
+                tmp = self._files_dir / f".{stored}.{uuid.uuid4().hex}.tmp"
                 try:
-                    shutil.copy2(src, tmp_path)
-                    old = str(row.get("stored_filename", ""))
-                    row["stored_filename"] = stored
-                    row["original_filename"] = src.name
-                    row["updated_at"] = self._now()
-                    os.replace(tmp_path, dest)
-                    self._write_rows(rows)
-                    if old and old != stored:
-                        try:
-                            resolve_stored_file(self._files_dir, old).unlink(missing_ok=True)
-                        except (OSError, TemplateLibraryError):
-                            pass
+                    if dest.is_file():
+                        backup = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.bak")
+                        shutil.copy2(dest, backup)
+                    shutil.copy2(src, tmp)
+                    os.replace(tmp, dest)
                 except BaseException:
-                    tmp_path.unlink(missing_ok=True)
+                    tmp.unlink(missing_ok=True)
+                    if backup is not None:
+                        backup.unlink(missing_ok=True)
                     raise
+                row["stored_filename"] = stored
+                row["original_filename"] = src.name
+                row["updated_at"] = self._now()
+                try:
+                    self._write_rows(rows)
+                except BaseException:
+                    if backup is not None and backup.is_file():
+                        os.replace(backup, dest)
+                    elif old_path != dest:
+                        dest.unlink(missing_ok=True)
+                    raise
+                if backup is not None:
+                    backup.unlink(missing_ok=True)
+                if old and old != stored:
+                    self._safe_unlink(old)
                 return
             raise KeyError(template_id)
+
+    def _existing_library_file(self, stored_filename: str) -> Path | None:
+        if not stored_filename:
+            return None
+        try:
+            return self._library_file(stored_filename)
+        except ValueError:
+            return None
 
     def delete_template(self, template_id: str) -> None:
         """删除模板条目及托管文件。"""
         with self._lock:
             rows = self._read_rows()
-            kept: list[dict[str, str]] = []
+            kept: list[dict[str, object]] = []
+            removed: str | None = None
             for row in rows:
                 if row.get("id") == template_id:
-                    stored = row.get("stored_filename", "")
-                    if stored:
-                        try:
-                            resolve_stored_file(self._files_dir, stored).unlink(missing_ok=True)
-                        except (OSError, TemplateLibraryError):
-                            pass
+                    removed = str(row.get("stored_filename", ""))
                     continue
                 kept.append(row)
             self._write_rows(kept)
+            if removed:
+                self._safe_unlink(removed)
 
     def write_snapshot(self, dest: Path) -> bool:
         """
         把当前模板库写成一份快照。
 
-        只复制清单里仍然存在的文件。库是空的时返回 ``False``，调用方不必写入备份。
+        只复制清单里仍然存在、且文件名合法的文件。库是空的时返回 ``False``，调用方不必写入备份。
         """
         with self._lock:
-            rows = []
-            for row in self._read_rows():
-                stored = str(row.get("stored_filename", ""))
-                try:
-                    path = resolve_stored_file(self._files_dir, stored)
-                except TemplateLibraryError:
-                    continue
-                if path.is_file():
-                    rows.append(row)
+            rows = [row for row in self._read_rows() if self._snapshot_source_exists(row)]
             if not rows:
                 return False
             files_dir = dest / "files"
             files_dir.mkdir(parents=True, exist_ok=True)
             for row in rows:
                 stored = str(row.get("stored_filename", ""))
-                shutil.copy2(resolve_stored_file(self._files_dir, stored), files_dir / stored)
-            (dest / "templates.json").write_text(
+                shutil.copy2(self._snapshot_file(row), resolve_under_files(files_dir, stored))
+            _atomic_write_text(
+                dest / "templates.json",
                 json.dumps(rows, ensure_ascii=False, indent=2),
-                encoding="utf-8",
             )
             return True
+
+    def _snapshot_source_exists(self, row: dict[str, object]) -> bool:
+        try:
+            return self._snapshot_file(row).is_file()
+        except ValueError:
+            return False
 
     def merge_snapshot(self, snapshot: Path) -> int:
         """
         把备份里的模板库合并进当前库。
 
         相同 id 用备份覆盖文件和名称；当前库里多出来的模板保留。返回实际合并的条数。
-        非法 ``stored_filename`` 使整次合并失败，已复制的文件会撤回。
+        非法 ``stored_filename`` 或损坏的快照清单会失败，且不得写出库目录。
+        合并中途失败时撤回已经复制进本库的文件。
         """
         manifest = snapshot / "templates.json"
         if not manifest.is_file():
             return 0
-        try:
-            incoming = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise TemplateLibraryError("备份中的模板库清单无法读取") from exc
-        if not isinstance(incoming, list):
-            raise TemplateLibraryError("备份中的模板库清单格式无效")
         with self._lock:
+            incoming = _load_manifest_rows(manifest)
             current = self._read_rows()
             by_id = {str(row.get("id", "")): row for row in current if row.get("id")}
             order = [str(row.get("id", "")) for row in current if row.get("id")]
+            prepared: list[tuple[dict[str, object], str, Path]] = []
+            for row in incoming:
+                if not row.get("id") or not row.get("stored_filename"):
+                    continue
+                stored = str(row["stored_filename"])
+                source = self._snapshot_source(snapshot, stored)
+                self._library_file(stored)
+                if not source.is_file():
+                    continue
+                prepared.append((row, stored, source))
+            installed: list[_MergeInstall] = []
             merged = 0
-            copied: list[Path] = []
-            self._files_dir.mkdir(parents=True, exist_ok=True)
-            snapshot_files = (snapshot / "files").resolve()
             try:
-                for row in incoming:
-                    if not isinstance(row, dict) or not row.get("id") or not row.get("stored_filename"):
-                        continue
-                    stored = str(row["stored_filename"])
-                    dest = resolve_stored_file(self._files_dir, stored)
-                    source = resolve_stored_file(snapshot_files, stored)
-                    if not source.is_file():
-                        continue
-                    existed = dest.is_file()
-                    shutil.copy2(source, dest)
-                    if not existed:
-                        copied.append(dest)
+                self._files_dir.mkdir(parents=True, exist_ok=True)
+                for row, stored, source in prepared:
+                    dest = self._library_file(stored)
+                    backup: Path | None = None
+                    if dest.is_file():
+                        backup = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.bak")
+                        shutil.copy2(dest, backup)
+                    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
+                    try:
+                        shutil.copy2(source, tmp)
+                        os.replace(tmp, dest)
+                    except BaseException:
+                        tmp.unlink(missing_ok=True)
+                        if backup is not None:
+                            backup.unlink(missing_ok=True)
+                        raise
+                    installed.append(_MergeInstall(dest=dest, backup=backup))
                     template_id = str(row["id"])
                     by_id[template_id] = {key: str(value) for key, value in row.items()}
                     if template_id not in order:
@@ -294,23 +377,38 @@ class TemplateLibraryService:
                 if merged:
                     self._write_rows([by_id[template_id] for template_id in order if template_id in by_id])
             except BaseException:
-                for path in copied:
-                    path.unlink(missing_ok=True)
+                self._rollback_merge(installed)
                 raise
+            self._discard_merge_backups(installed)
             return merged
 
-    def _snapshot_file(self, row: dict[str, str]) -> Path:
-        return resolve_stored_file(self._files_dir, str(row.get("stored_filename", "")))
+    def _rollback_merge(self, installed: list[_MergeInstall]) -> None:
+        for item in reversed(installed):
+            try:
+                if item.backup is not None and item.backup.is_file():
+                    os.replace(item.backup, item.dest)
+                else:
+                    item.dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _discard_merge_backups(self, installed: list[_MergeInstall]) -> None:
+        for item in installed:
+            if item.backup is not None:
+                item.backup.unlink(missing_ok=True)
+
+    def _snapshot_file(self, row: dict[str, object]) -> Path:
+        return self._library_file(str(row.get("stored_filename", "")))
 
     def read_template_bytes(self, template_id: str) -> bytes:
         """读取模板文件内容。"""
         with self._lock:
             for item in self.list_templates():
                 if item.id == template_id:
-                    return resolve_stored_file(self._files_dir, item.stored_filename).read_bytes()
+                    return self._library_file(item.stored_filename).read_bytes()
             raise KeyError(template_id)
 
-    def _row_to_item(self, row: dict[str, str]) -> TemplateLibraryItem:
+    def _row_to_item(self, row: dict[str, object]) -> TemplateLibraryItem:
         return TemplateLibraryItem(
             id=str(row.get("id", "")),
             name=str(row.get("name", "")),
@@ -323,8 +421,6 @@ class TemplateLibraryService:
 
 __all__ = [
     "TEMPLATE_LIBRARY_SNAPSHOT_DIR",
-    "TemplateLibraryError",
     "TemplateLibraryItem",
     "TemplateLibraryService",
-    "resolve_stored_file",
 ]

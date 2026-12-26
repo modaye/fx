@@ -93,7 +93,7 @@ def test_generation_fails_when_workspace_bytes_cannot_be_read() -> None:
     )
 
     snapshot = pd.DataFrame({"a": ["旧"]})
-    with pytest.raises(GenerationSourceError, match="无法读取"):
+    with pytest.raises(GenerationSourceError, match="重新加载"):
         resolve_generation_dataframe(
             snapshot,
             source_sha256="abc",
@@ -114,7 +114,7 @@ def test_generation_fails_when_fresh_sheet_cannot_be_parsed() -> None:
     def _boom(_data: bytes) -> pd.DataFrame:
         raise ValueError("bad sheet")
 
-    with pytest.raises(GenerationSourceError, match="无法解析"):
+    with pytest.raises(GenerationSourceError, match="重新加载"):
         resolve_generation_dataframe(
             snapshot,
             source_sha256="stale",

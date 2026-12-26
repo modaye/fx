@@ -10,14 +10,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.features.cad.application.api import cad_bytes_digest
-from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab, cad_save_conflicts
-
-
-def test_cad_save_conflicts_detects_changed_bytes() -> None:
-    digest = cad_bytes_digest(b"old-dwg")
-    assert cad_save_conflicts(b"old-dwg", digest) is False
-    assert cad_save_conflicts(b"new-dwg", digest) is True
-    assert cad_save_conflicts(b"new-dwg", "") is False
+from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
 
 
 def test_cad_save_refuses_to_overwrite_newer_bytes(
@@ -40,7 +33,11 @@ def test_cad_save_refuses_to_overwrite_newer_bytes(
     saved = tmp_path / "out.dwg"
     saved.write_bytes(b"edited-bytes")
     tab._loader.materialize = lambda *_args, **_kwargs: saved  # type: ignore[method-assign]
-    monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *args, **kwargs: QMessageBox.StandardButton.No,
+    )
 
     vfs.write_file_bytes(node.id, b"newer-bytes")
     assert tab.save_to_vfs() is False

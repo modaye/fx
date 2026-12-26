@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from fx.core.workspace.catalog import WorkspaceCatalog
 from fx.core.workspace.context import WorkspaceContext, WorkspaceState
 from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.core.workspace.session import WorkspaceSession, WorkspaceSessionError
-from fx.persistence.session import registry_engine
+from fx.persistence.session import init_catalog_db, registry_engine
 
 
 @pytest.fixture
@@ -340,72 +341,119 @@ def test_quiesce_and_task_admission_are_atomic(registry: WorkspaceRegistryServic
         session.close()
 
 
-def test_context_reads_consistent_identity_under_lock(registry: WorkspaceRegistryService) -> None:
-    """打开与关闭交错时，context 不能读到新 id 配旧 catalog。"""
-    import threading
+def test_session_properties_are_read_under_lifecycle_lock(
+    registry: WorkspaceRegistryService,
+) -> None:
+    """T-session-lock：会话属性读取必须拿到生命周期锁。"""
+    created = registry.create_workspace("加锁")
+    session = WorkspaceSession(registry)
+    session.open(created.id)
+    held = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
 
+    def _hold_lock() -> None:
+        with session._lock:
+            held.set()
+            release.wait(timeout=5)
+
+    holder = threading.Thread(target=_hold_lock)
+    holder.start()
+    try:
+        assert held.wait(timeout=2)
+
+        def _read_properties() -> None:
+            _ = (
+                session.workspace_id,
+                session.generation,
+                session.state,
+                session.context,
+                session.catalog,
+                session.workspace_root,
+            )
+            finished.set()
+
+        reader = threading.Thread(target=_read_properties)
+        reader.start()
+        assert not finished.wait(timeout=0.2)
+        release.set()
+        assert finished.wait(timeout=2)
+        reader.join(timeout=2)
+        assert not reader.is_alive()
+    finally:
+        release.set()
+        holder.join(timeout=2)
+        session.close()
+
+
+def test_context_stays_consistent_during_open_and_close(
+    registry: WorkspaceRegistryService,
+) -> None:
+    """T-session-lock：打开与关闭交错时，context 不能配上另一份 catalog。"""
     first = registry.create_workspace("甲")
     second = registry.create_workspace("乙")
     session = WorkspaceSession(registry)
-    session.open(first.id)
-    errors: list[str] = []
     stop = threading.Event()
+    mismatches: list[str] = []
 
-    def _reader() -> None:
+    roots = {
+        first.id: Path(first.root_path).resolve(),
+        second.id: Path(second.root_path).resolve(),
+    }
+
+    def _read_context() -> None:
         while not stop.is_set():
             context = session.context
-            catalog = session.catalog
-            if context is None or catalog is None:
+            if context is None:
                 continue
-            if Path(context.root_path).resolve() != catalog.workspace_root.resolve():
-                errors.append("context 与 catalog 根路径不一致")
-                return
-            if context.workspace_id not in {first.id, second.id}:
-                errors.append("读到未知工作区 id")
-                return
+            expected_root = roots.get(context.workspace_id)
+            if expected_root is None:
+                mismatches.append("context 读到未知工作区 id")
+                continue
+            if context.root_path.resolve() != expected_root:
+                mismatches.append("context 读到新 id 配旧 catalog")
+            if context.generation < 1:
+                mismatches.append("context.generation 无效")
 
-    reader = threading.Thread(target=_reader)
+    reader = threading.Thread(target=_read_context)
     reader.start()
     try:
-        for _ in range(8):
-            _close_for_reopen(session)
-            session.open(second.id)
-            _close_for_reopen(session)
-            session.open(first.id)
+        for index in range(20):
+            target = first.id if index % 2 == 0 else second.id
+            session.open(target)
+            session.begin_quiesce()
+            session.close()
+        stop.set()
+        reader.join(timeout=2)
+        assert not reader.is_alive()
+        assert mismatches == []
     finally:
         stop.set()
         reader.join(timeout=2)
         if session.state is not WorkspaceState.CLOSED:
-            if session.state is WorkspaceState.OPEN:
-                session.begin_quiesce()
             session.close()
-    assert errors == []
 
 
-def test_catalog_close_disposes_engine_when_session_close_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """session.close() 失败时仍须 dispose 引擎。"""
-    from fx.persistence.session import init_catalog_db
-
-    root = tmp_path / "close-ws"
+def test_catalog_close_disposes_engine_when_session_close_fails(tmp_path: Path) -> None:
+    """T-catalog-close：session.close() 失败时仍必须 engine.dispose()。"""
+    root = tmp_path / "workspace"
     root.mkdir()
     (root / "data").mkdir()
     init_catalog_db(root)
     catalog = WorkspaceCatalog(root)
-    disposed = {"n": 0}
-    original_dispose = catalog._engine.dispose
+    disposed = {"called": False}
+    real_dispose = catalog._engine.dispose
 
-    def _dispose() -> None:
-        disposed["n"] += 1
-        original_dispose()
+    def _spy_dispose(*args: object, **kwargs: object) -> None:
+        disposed["called"] = True
+        real_dispose(*args, **kwargs)
 
-    def _boom() -> None:
+    def _fail_close() -> None:
         raise RuntimeError("session close failed")
 
-    monkeypatch.setattr(catalog.session, "close", _boom)
-    monkeypatch.setattr(catalog._engine, "dispose", _dispose)
+    catalog._engine.dispose = _spy_dispose  # type: ignore[method-assign]
+    catalog.session.close = _fail_close  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="session close failed"):
         catalog.close()
-    assert disposed["n"] == 1
+    assert disposed["called"] is True
+    real_dispose()

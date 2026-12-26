@@ -22,7 +22,7 @@ from fx.presentation.adapters.qt_task_worker import TaskBoundMixin
 
 
 class GenerationSourceError(ValueError):
-    """更新后的数据表已经盖不住本次勾选的行。"""
+    """工作区数据表无法用于本次生成。"""
 
 
 class GenerationRowsEmptyError(ValueError):
@@ -41,18 +41,22 @@ def resolve_generation_dataframe(
     选择本次生成使用的数据表。
 
     工作区字节与预览加载时的摘要一致时，直接用已经在内存中的表。
-    字节变了才重新解析。读不到新表或解析失败时抛出 :class:`GenerationSourceError`，
-    不再静默使用点击生成时的快照。
-    新表盖不住已勾选的行时同样抛出该错误。
+    读不到工作区字节，或摘要已变但解析失败时，抛出
+    :class:`GenerationSourceError`，不再用点击生成时的快照继续生成。
+    新表盖不住已勾选的行时同样抛出。
     """
     if workspace_bytes is None:
-        raise GenerationSourceError("无法读取当前数据表，请重新加载表格后再生成。")
+        raise GenerationSourceError(
+            "无法读取工作区中的数据表，已停止生成。请重新加载表格后再生成。"
+        )
     if source_sha256 and hashlib.sha256(workspace_bytes).hexdigest() == source_sha256:
         return snapshot
     try:
         fresh = load_fresh(workspace_bytes)
     except Exception as exc:  # noqa: BLE001
-        raise GenerationSourceError("数据表已更新但无法解析，请重新加载表格后再生成。") from exc
+        raise GenerationSourceError(
+            "数据文件已更新，但无法解析新表，已停止生成。请重新加载表格后再生成。"
+        ) from exc
     if row_indices and max(row_indices) >= len(fresh):
         overflow = [index + 1 for index in row_indices if index >= len(fresh)]
         listed = "、".join(str(number) for number in overflow[:8])
@@ -125,14 +129,16 @@ class BatchDocxGenerationWorker(QThread, TaskBoundMixin):
         生成前核对工作区里的数据文件。
 
         字节与当前预览一致时不再解析表格。保存同步已经写入新内容时，重新解析后再生成。
-        读取或解析失败时停止生成，避免按旧表出文档。
+        读取或解析失败时抛出 :class:`GenerationSourceError`，不再使用点击生成时的快照。
         """
         if not self._file_name:
             return self._df
         try:
-            raw: bytes | None = vfs.read_file_bytes(self._data_node_id)
-        except Exception as exc:
-            raise GenerationSourceError("无法读取当前数据表，请重新加载表格后再生成。") from exc
+            raw = vfs.read_file_bytes(self._data_node_id)
+        except Exception as exc:  # noqa: BLE001
+            raise GenerationSourceError(
+                "无法读取工作区中的数据表，已停止生成。请重新加载表格后再生成。"
+            ) from exc
         return resolve_generation_dataframe(
             self._df,
             source_sha256=self._source_sha256,

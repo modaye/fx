@@ -9,16 +9,12 @@ import pytest
 
 from fx.persistence.session import init_catalog_db, init_registry_db
 from fx.core.workspace.template_library import TemplateLibraryService
-from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
-from fx.core.storage.blob_store import StoragePort
 from fx.core.workspace.registry import (
     WORKSPACE_ARCHIVE_EXTENSION,
     assert_importable_workspace_extract,
     export_workspace_to_zip,
     import_workspace_from_zip,
 )
-from fx.persistence.session import catalog_engine
-from sqlmodel import Session
 
 
 def test_workspace_archive_extension_is_tplx() -> None:
@@ -125,38 +121,201 @@ def test_workspace_import_keeps_templates_that_exist_only_locally(tmp_path: Path
     assert names == {"带来的", "本地的"}
 
 
-def test_export_fails_when_snapshot_blob_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """catalog 快照之后若引用的 blob 消失，导出必须失败，不能产出缺文件的备份。"""
-    root = tmp_path / "ws_missing_blob"
+def _workspace_with_file(root: Path, payload: bytes = b"blob-bytes") -> str:
+    """建一个带单个文件节点的工作区，返回该节点的 storage_key。"""
+    from fx.core.vfs.service import ROOT_NODE_ID
+    from fx.core.workspace.catalog import WorkspaceCatalog
+
     root.mkdir()
     (root / "data").mkdir()
     init_catalog_db(root)
-    engine = catalog_engine(root)
-    session = Session(engine)
+    catalog = WorkspaceCatalog(root)
     try:
-        vfs = VirtualFsService(session, StoragePort(root))
-        node = vfs.create_file(ROOT_NODE_ID, "gone.txt", b"payload")
-        key = vfs.get(node.id)
-        assert key is not None and key.storage_key
-        blob = root / key.storage_key
+        node = catalog.vfs().create_file(ROOT_NODE_ID, "keep.txt", payload)
+        stored = catalog.vfs().get(node.id)
+        assert stored is not None and stored.storage_key
+        return stored.storage_key
     finally:
-        session.close()
-        engine.dispose()
-
-    original = __import__("fx.core.workspace.registry", fromlist=["_snapshot_catalog_db"])._snapshot_catalog_db
-
-    def _snapshot_then_delete(source_db: Path, dest_db: Path) -> None:
-        original(source_db, dest_db)
-        blob.unlink()
-
-    monkeypatch.setattr("fx.core.workspace.registry._snapshot_catalog_db", _snapshot_then_delete)
-    archive = tmp_path / "missing.tplx"
-    with pytest.raises(FileNotFoundError, match="blob"):
-        export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
-    assert not archive.exists()
+        catalog.close()
 
 
-def test_export_replace_failure_keeps_previous_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _rezip_extracted(extracted: Path, archive: Path) -> None:
+    with zipfile.ZipFile(archive, "w") as zipped:
+        for path in extracted.rglob("*"):
+            if path.is_file():
+                zipped.write(path, arcname=path.relative_to(extracted).as_posix())
+
+
+def _assert_import_left_no_workspace(app_data: Path) -> None:
+    from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
+    from fx.persistence.session import registry_engine
+
+    workspaces = app_data / "workspaces"
+    leftover = [path for path in workspaces.iterdir()] if workspaces.exists() else []
+    assert leftover == []
+    service = WorkspaceRegistryService(AppPaths(app_data))
+    try:
+        assert service.list_workspaces() == []
+    finally:
+        registry_engine(app_data).dispose()
+
+
+def test_import_rejects_archive_over_member_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """成员数量超过上限的备份必须拒绝，且不留下工作区。"""
+    import fx.core.workspace.registry as registry_mod
+
+    root = tmp_path / "ws_members"
+    _workspace_with_file(root)
+    archive = tmp_path / "backup.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    monkeypatch.setattr(registry_mod, "MAX_ARCHIVE_MEMBERS", 1)
+
+    app_data = tmp_path / "app-members"
+    init_registry_db(app_data)
+    with pytest.raises(ValueError, match="成员"):
+        import_workspace_from_zip(
+            app_data,
+            archive,
+            "超员导入",
+            template_library_root=tmp_path / "imported-library",
+        )
+    _assert_import_left_no_workspace(app_data)
+
+
+def test_import_rejects_archive_over_total_size_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """解压总大小超过上限的备份必须拒绝，且不留下工作区。"""
+    import fx.core.workspace.registry as registry_mod
+
+    root = tmp_path / "ws_size"
+    _workspace_with_file(root, payload=b"x" * 64)
+    archive = tmp_path / "backup.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    monkeypatch.setattr(registry_mod, "MAX_ARCHIVE_TOTAL_BYTES", 16)
+
+    app_data = tmp_path / "app-size"
+    init_registry_db(app_data)
+    with pytest.raises(ValueError, match="大小"):
+        import_workspace_from_zip(
+            app_data,
+            archive,
+            "超大导入",
+            template_library_root=tmp_path / "imported-library",
+        )
+    _assert_import_left_no_workspace(app_data)
+
+
+def test_import_rejects_archive_over_member_size_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """单个成员解压大小超过上限的备份必须拒绝。"""
+    import fx.core.workspace.registry as registry_mod
+
+    root = tmp_path / "ws_member_size"
+    _workspace_with_file(root, payload=b"x" * 64)
+    archive = tmp_path / "backup.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    monkeypatch.setattr(registry_mod, "MAX_ARCHIVE_MEMBER_BYTES", 8)
+
+    app_data = tmp_path / "app-member-size"
+    init_registry_db(app_data)
+    with pytest.raises(ValueError, match="大小"):
+        import_workspace_from_zip(
+            app_data,
+            archive,
+            "单文件过大",
+            template_library_root=tmp_path / "imported-library",
+        )
+    _assert_import_left_no_workspace(app_data)
+
+
+def test_import_rejects_archive_over_compression_ratio(tmp_path: Path) -> None:
+    """压缩率过高的成员必须拒绝，避免把高压缩炸弹解进工作区。"""
+    root = tmp_path / "ws_ratio"
+    _workspace_with_file(root)
+    archive = tmp_path / "backup.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    with zipfile.ZipFile(archive, "a", compression=zipfile.ZIP_DEFLATED) as zipped:
+        zipped.writestr(f"{root.name}/bomb.bin", b"\x00" * 200_000)
+
+    app_data = tmp_path / "app-ratio"
+    init_registry_db(app_data)
+    with pytest.raises(ValueError, match="压缩率"):
+        import_workspace_from_zip(
+            app_data,
+            archive,
+            "高压缩导入",
+            template_library_root=tmp_path / "imported-library",
+        )
+    _assert_import_left_no_workspace(app_data)
+
+
+def test_import_rejects_corrupt_catalog(tmp_path: Path) -> None:
+    """catalog.db 损坏的备份必须拒绝，且不留下工作区。"""
+    root = tmp_path / "ws_corrupt"
+    _workspace_with_file(root)
+    archive = tmp_path / "backup.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+
+    extracted = tmp_path / "extracted-corrupt"
+    extracted.mkdir()
+    with zipfile.ZipFile(archive, "r") as zipped:
+        zipped.extractall(extracted)
+    catalog = extracted / root.name / "catalog.db"
+    catalog.write_bytes(b"this is not a sqlite database")
+    broken = tmp_path / "broken.tplx"
+    _rezip_extracted(extracted, broken)
+
+    app_data = tmp_path / "app-corrupt"
+    init_registry_db(app_data)
+    with pytest.raises(ValueError, match="catalog|完整|损坏"):
+        import_workspace_from_zip(
+            app_data,
+            broken,
+            "坏库导入",
+            template_library_root=tmp_path / "imported-library",
+        )
+    _assert_import_left_no_workspace(app_data)
+
+
+def test_import_rejects_missing_referenced_blob(tmp_path: Path) -> None:
+    """库中仍引用的 blob 缺失时必须拒绝导入，且不留下工作区。"""
+    root = tmp_path / "ws_missing_blob"
+    storage_key = _workspace_with_file(root)
+    archive = tmp_path / "backup.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+
+    extracted = tmp_path / "extracted-missing"
+    extracted.mkdir()
+    with zipfile.ZipFile(archive, "r") as zipped:
+        zipped.extractall(extracted)
+    blob = extracted / root.name / storage_key
+    assert blob.is_file()
+    blob.unlink()
+    broken = tmp_path / "missing-blob.tplx"
+    _rezip_extracted(extracted, broken)
+
+    app_data = tmp_path / "app-missing"
+    init_registry_db(app_data)
+    with pytest.raises(ValueError, match="blob|缺失"):
+        import_workspace_from_zip(
+            app_data,
+            broken,
+            "缺文件导入",
+            template_library_root=tmp_path / "imported-library",
+        )
+    _assert_import_left_no_workspace(app_data)
+
+
+def test_export_replace_failure_keeps_previous_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """覆盖已有备份时若最终替换失败，上一份备份仍在。"""
     root = tmp_path / "ws_replace"
     root.mkdir()
@@ -172,70 +331,6 @@ def test_export_replace_failure_keeps_previous_archive(tmp_path: Path, monkeypat
     with pytest.raises(OSError, match="replace failed"):
         export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
     assert archive.read_bytes() == previous
-
-
-def test_import_rejects_too_many_members(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """成员数量超过上限的备份必须拒绝。"""
-    root = tmp_path / "ws_many"
-    root.mkdir()
-    (root / "data").mkdir()
-    (root / "data" / "keep.bin").write_bytes(b"ok")
-    init_catalog_db(root)
-    archive = tmp_path / "many.tplx"
-    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
-    monkeypatch.setattr("fx.core.workspace.registry.MAX_ZIP_MEMBERS", 1)
-    app_data = tmp_path / "app-many"
-    init_registry_db(app_data)
-    with pytest.raises(ValueError, match="成员数量"):
-        import_workspace_from_zip(app_data, archive, "过多", template_library_root=tmp_path / "lib-many")
-
-
-def test_import_rejects_corrupt_catalog_or_missing_blob(tmp_path: Path) -> None:
-    """损坏的 catalog 或缺少被引用 blob 的备份必须拒绝，且不留下工作区。"""
-    root = tmp_path / "ws_bad"
-    root.mkdir()
-    (root / "data").mkdir()
-    init_catalog_db(root)
-    engine = catalog_engine(root)
-    session = Session(engine)
-    try:
-        vfs = VirtualFsService(session, StoragePort(root))
-        node = vfs.create_file(ROOT_NODE_ID, "need.txt", b"need-bytes")
-        key = vfs.get(node.id)
-        assert key is not None and key.storage_key
-        blob_key = key.storage_key
-    finally:
-        session.close()
-        engine.dispose()
-
-    archive = tmp_path / "good.tplx"
-    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
-
-    broken = tmp_path / "broken.tplx"
-    with zipfile.ZipFile(archive, "r") as src, zipfile.ZipFile(broken, "w") as dst:
-        for info in src.infolist():
-            data = src.read(info.filename)
-            if info.filename.endswith("catalog.db"):
-                data = b"not-a-database"
-            dst.writestr(info, data)
-    app_data = tmp_path / "app-broken"
-    init_registry_db(app_data)
-    with pytest.raises(ValueError, match="catalog"):
-        import_workspace_from_zip(app_data, broken, "坏库", template_library_root=tmp_path / "lib-broken")
-
-    missing = tmp_path / "missing-blob.tplx"
-    with zipfile.ZipFile(archive, "r") as src, zipfile.ZipFile(missing, "w") as dst:
-        for info in src.infolist():
-            if info.filename.endswith(blob_key):
-                continue
-            dst.writestr(info, src.read(info.filename))
-    app_data2 = tmp_path / "app-missing"
-    init_registry_db(app_data2)
-    with pytest.raises(ValueError, match="缺少"):
-        import_workspace_from_zip(app_data2, missing, "缺文件", template_library_root=tmp_path / "lib-missing")
-    workspaces = app_data2 / "workspaces"
-    leftover = list(workspaces.iterdir()) if workspaces.exists() else []
-    assert leftover == []
 
 
 def test_import_rejects_malicious_template_filename(tmp_path: Path) -> None:

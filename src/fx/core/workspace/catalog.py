@@ -38,8 +38,6 @@ class WorkspaceCatalog:
         self._engine: Engine = catalog_engine(self.workspace_root)
         ensure_catalog_schema(self._engine)
         self.session = Session(self._engine)
-        self._task_session = Session(self._engine)
-        TaskRecordRepository(self._task_session).ensure_schema()
         self.storage = StoragePort(self.workspace_root)
         self.versions = versions if versions is not None else ContentVersions()
         self.events = events
@@ -48,6 +46,7 @@ class WorkspaceCatalog:
         self.workspace_id: str | None = None
         self.generation: int = 0
         self.write_guard: Callable[[], None] | None = None
+        self._task_repository: TaskRecordRepository | None = None
 
     def read_snapshot(self, node_id: str) -> bytes:
         """
@@ -97,28 +96,24 @@ class WorkspaceCatalog:
         self.session.expire_all()
 
     def task_record_repository(self) -> TaskRecordRepository:
-        """当前工作区的任务历史仓储。使用独立会话，避免提交或回滚碰到 VFS 单元工作。"""
-        return TaskRecordRepository(self._task_session)
+        """当前工作区的任务历史仓储。使用独立会话，关闭时由本对象释放。"""
+        if self._task_repository is None:
+            self._task_repository = TaskRecordRepository(self.session)
+        return self._task_repository
 
     def close(self) -> None:
-        """关闭目录库会话并释放引擎。会话关闭失败时仍释放引擎。"""
+        """关闭目录库会话并释放引擎。``session.close()`` 失败时仍 ``dispose()``。"""
         self.snapshots.clear()
-        close_error: BaseException | None = None
         try:
-            self.session.close()
-        except BaseException as exc:
-            close_error = exc
-        try:
-            self._task_session.close()
-        except BaseException as exc:
-            if close_error is None:
-                close_error = exc
-            else:
-                close_error.add_note(f"关闭任务记录会话失败: {exc}")
+            try:
+                repository = self._task_repository
+                if repository is not None:
+                    repository.close()
+            finally:
+                self.session.close()
         finally:
+            self._task_repository = None
             self._engine.dispose()
-        if close_error is not None:
-            raise close_error
 
 
 @contextmanager

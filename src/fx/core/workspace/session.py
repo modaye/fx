@@ -64,7 +64,7 @@ class WorkspaceSession:
 
     @property
     def context(self) -> WorkspaceContext | None:
-        """当前打开的工作区身份。未打开时为 ``None``。"""
+        """当前打开的工作区身份。未打开时为 ``None``。三个字段在同一把锁下一次读齐。"""
         with self._lock:
             return self._current_context_unlocked()
 
@@ -141,40 +141,31 @@ class WorkspaceSession:
     @property
     def workspace_root(self) -> Path | None:
         with self._lock:
-            return self._catalog.workspace_root if self._catalog is not None else None
+            catalog = self._catalog
+            return catalog.workspace_root if catalog is not None else None
 
     def vfs(self) -> VirtualFsService | None:
-        with self._lock:
-            catalog = self._catalog
-        return catalog.vfs() if catalog is not None else None
+        return self._catalog.vfs() if self._catalog is not None else None
 
     @property
     def events(self) -> EventPublisherPort | None:
         """当前工作区的变更总线；未打开时为 ``None``。"""
-        with self._lock:
-            catalog = self._catalog
-        return catalog.events if catalog is not None else None
+        return self._catalog.events if self._catalog is not None else None
 
     @property
     def versions(self) -> ContentVersions | None:
         """当前工作区的内容代次；未打开时为 ``None``。"""
-        with self._lock:
-            catalog = self._catalog
-        return catalog.versions if catalog is not None else None
+        return self._catalog.versions if self._catalog is not None else None
 
     def summary(self) -> WorkspaceSummaryDTO | None:
-        with self._lock:
-            workspace_id = self._workspace_id
-        if workspace_id is None:
+        if self._workspace_id is None:
             return None
-        return self._registry.get(workspace_id)
+        return self._registry.get(self._workspace_id)
 
     def require_catalog(self) -> WorkspaceCatalog:
-        with self._lock:
-            catalog = self._catalog
-        if catalog is None:
+        if self._catalog is None:
             raise WorkspaceSessionError("工作空间尚未打开")
-        return catalog
+        return self._catalog
 
     def require_vfs(self) -> VirtualFsService:
         return self.require_catalog().vfs()

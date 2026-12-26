@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 from sqlmodel import Session
 
+from fx.core.vfs.service import ROOT_NODE_ID
+from fx.core.workspace.catalog import WorkspaceCatalog
 from fx.domain.generation_tasks import BatchGenerationTaskRecord
 from fx.persistence.session import catalog_engine, init_catalog_db
 from fx.persistence.task_records import TaskRecordRepository
@@ -44,9 +46,11 @@ def repository(tmp_path: Path) -> Iterator[TaskRecordRepository]:
     init_catalog_db(root)
     engine = catalog_engine(root)
     session = Session(engine)
+    repository = TaskRecordRepository(session)
     try:
-        yield TaskRecordRepository(session)
+        yield repository
     finally:
+        repository.close()
         session.close()
         engine.dispose()
 
@@ -186,36 +190,76 @@ def test_malformed_json_fields_do_not_break_loading(repository: TaskRecordReposi
     assert records[0].row_details is None
 
 
-def test_task_record_commit_does_not_finish_vfs_unit_of_work(tmp_path: Path) -> None:
-    """任务记录提交不得把主会话上尚未结束的 VFS 单元工作一并提交。"""
-    from fx.core.workspace.catalog import WorkspaceCatalog
-    from fx.core.vfs.service import ROOT_NODE_ID
+def _task_record(task_id: str) -> BatchGenerationTaskRecord:
+    """构造一条可落盘的已完成任务记录。"""
+    return BatchGenerationTaskRecord(
+        task_id=task_id,
+        title="独立会话",
+        data_source_name="d.xlsx",
+        state="completed",
+        started_at=datetime.now(),
+        summary="ok",
+    )
 
-    root = tmp_path / "shared-session"
+
+def test_task_save_does_not_commit_open_vfs_unit_of_work(tmp_path: Path) -> None:
+    """T-task-session：任务记录提交不得带走主 session 上未结束的 VFS 单元工作。"""
+    root = tmp_path / "ws"
     root.mkdir()
     (root / "data").mkdir()
     init_catalog_db(root)
     catalog = WorkspaceCatalog(root)
+    vfs = catalog.vfs()
+    repository = catalog.task_record_repository()
     try:
-        vfs = catalog.vfs()
-        repo = catalog.task_record_repository()
-        assert repo._session is not catalog.session
-        with pytest.raises(RuntimeError, match="abort uow"):
+        assert repository._session is not catalog.session
+        with pytest.raises(RuntimeError, match="rollback-uow"):
             with vfs.unit_of_work():
-                repo.save(
-                    BatchGenerationTaskRecord(
-                        task_id="task-1",
-                        title="记录",
-                        data_source_name="表",
-                        state="completed",
-                        started_at=datetime.now().astimezone(),
-                    )
-                )
                 vfs.create_file(ROOT_NODE_ID, "pending.txt", b"pending")
-                raise RuntimeError("abort uow")
-        catalog.session.expire_all()
-        assert vfs.find_child_file_by_name(ROOT_NODE_ID, "pending.txt") is None
-        loaded = repo.load_all(10)
-        assert [item.task_id for item in loaded] == ["task-1"]
+                repository.save(_task_record("task-session"))
+                raise RuntimeError("rollback-uow")
+        names = [child.name for child in vfs.list_children(ROOT_NODE_ID)]
+        assert "pending.txt" not in names
+        repository.save(_task_record("task-session"))
+        assert any(item.task_id == "task-session" for item in repository.load_all(10))
+    finally:
+        catalog.close()
+
+    reopened = WorkspaceCatalog(root)
+    try:
+        restored = reopened.task_record_repository().load_all(10)
+        assert any(item.task_id == "task-session" for item in restored)
+        names = [child.name for child in reopened.vfs().list_children(ROOT_NODE_ID)]
+        assert "pending.txt" not in names
+    finally:
+        reopened.close()
+
+
+def test_task_rollback_does_not_drop_uncommitted_vfs_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-task-session：任务记录 rollback 不得丢掉主 session 上尚未提交的 VFS 写入。"""
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "data").mkdir()
+    init_catalog_db(root)
+    catalog = WorkspaceCatalog(root)
+    vfs = catalog.vfs()
+    repository = catalog.task_record_repository()
+
+    def _fail_commit() -> None:
+        raise RuntimeError("task commit failed")
+
+    try:
+        with vfs.unit_of_work():
+            vfs.create_file(ROOT_NODE_ID, "kept.txt", b"kept")
+            monkeypatch.setattr(repository._session, "commit", _fail_commit)
+            repository.save(_task_record("task-rollback"))
+        names = [child.name for child in vfs.list_children(ROOT_NODE_ID)]
+        assert "kept.txt" in names
+        kept = vfs.find_child_file_by_name(ROOT_NODE_ID, "kept.txt")
+        assert kept is not None
+        assert vfs.read_file_bytes(kept.id) == b"kept"
     finally:
         catalog.close()

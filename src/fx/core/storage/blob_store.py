@@ -19,38 +19,48 @@ import hashlib
 import os
 import tempfile
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import fsspec
 
 from fx.domain.storage_spec import BLOB_PREFIX, blob_rel_key_for, digest_from_blob_key
 
-__all__ = ["BlobIntegrityError", "StoragePort", "blob_lifecycle_lock"]
+__all__ = ["BlobIntegrityError", "StoragePort", "hold_workspace_blob_lock", "workspace_blob_lock"]
 
 #: 小于这个大小的文件不缓冲整份内容，直接流式拷贝。
 _HASH_CHUNK = 1 << 20
 
-_LOCKS_GUARD = threading.Lock()
-_WORKSPACE_LOCKS: dict[str, threading.RLock] = {}
+#: 按工作区根登记的进程内锁。主会话与工作线程会话共用同一份 blob 文件。
+_WORKSPACE_BLOB_LOCKS: dict[str, threading.RLock] = {}
+_WORKSPACE_BLOB_LOCKS_GUARD = threading.Lock()
 
 
-def blob_lifecycle_lock(workspace_root: Path) -> threading.RLock:
+def workspace_blob_lock(workspace_root: Path) -> threading.RLock:
     """
-    同一工作区的 blob 写入、提交与回收共用一把可重入锁。
+    返回该工作区的 blob 生命周期锁。
 
-    主会话与工作线程会话是不同的 ``StoragePort`` 实例，必须按工作区根路径共享，
-    否则引用计数与物理删除仍会交错。
+    锁粒度是工作区根，不是进程全局。可重入，便于 ``write_blob`` 与外层提交共用一把锁。
     """
-    key = str(workspace_root.resolve())
-    with _LOCKS_GUARD:
-        lock = _WORKSPACE_LOCKS.get(key)
+    key = workspace_root.resolve().as_posix()
+    with _WORKSPACE_BLOB_LOCKS_GUARD:
+        lock = _WORKSPACE_BLOB_LOCKS.get(key)
         if lock is None:
             lock = threading.RLock()
-            _WORKSPACE_LOCKS[key] = lock
+            _WORKSPACE_BLOB_LOCKS[key] = lock
         return lock
 
-#: 小于这个大小的文件不缓冲整份内容，直接流式拷贝。
-_HASH_CHUNK = 1 << 20
+
+@contextmanager
+def hold_workspace_blob_lock(workspace_root: Path) -> Iterator[None]:
+    """在工作区 blob 锁内执行写入、提交或回收。"""
+    lock = workspace_blob_lock(workspace_root)
+    lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class BlobIntegrityError(ValueError):
@@ -93,24 +103,26 @@ class StoragePort:
 
     def write_bytes(self, rel_key: str, data: bytes) -> None:
         """原子写入：先落临时文件，再换名。崩溃不会留下半个文件。"""
-        path = Path(self._abs_posix(rel_key))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".fx-tmp-", suffix=".part")
-        tmp = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        with hold_workspace_blob_lock(self._root):
+            path = Path(self._abs_posix(rel_key))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".fx-tmp-", suffix=".part")
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
 
     def remove_file(self, rel_key: str) -> None:
-        path = Path(self._abs_posix(rel_key))
-        if path.is_file():
-            path.unlink()
+        with hold_workspace_blob_lock(self._root):
+            path = Path(self._abs_posix(rel_key))
+            if path.is_file():
+                path.unlink()
 
     # ------------------------------------------------------------ 内容寻址
 
@@ -133,42 +145,44 @@ class StoragePort:
         已经存在时核对内容摘要后再复用，不能只凭文件大小判断。
         批量生成同一份输出只占一份空间。
         """
-        rel_key = self.blob_key_for_bytes(data)
-        path = Path(self._abs_posix(rel_key))
-        if path.is_file():
-            self._verify_existing_blob(rel_key, path)
+        with hold_workspace_blob_lock(self._root):
+            rel_key = self.blob_key_for_bytes(data)
+            path = Path(self._abs_posix(rel_key))
+            if path.is_file():
+                self._verify_existing_blob(rel_key, path)
+                return rel_key
+            self.write_bytes(rel_key, data)
             return rel_key
-        self.write_bytes(rel_key, data)
-        return rel_key
 
     def copy_file_into_blob(self, source: Path) -> str:
         """把本地文件按内容寻址复制进来，返回 ``storage_key``。哈希与复制同一趟完成。"""
-        staging_dir = self._root / BLOB_PREFIX
-        staging_dir.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=staging_dir, prefix=".fx-tmp-", suffix=".part")
-        tmp = Path(tmp_name)
-        digest = hashlib.sha256()
-        try:
-            with source.open("rb") as src, os.fdopen(fd, "wb") as dst:
-                while chunk := src.read(_HASH_CHUNK):
-                    digest.update(chunk)
-                    dst.write(chunk)
-                dst.flush()
-                os.fsync(dst.fileno())
-            rel_key = blob_rel_key_for(digest.hexdigest())
-            path = Path(self._abs_posix(rel_key))
-            if path.is_file():
+        with hold_workspace_blob_lock(self._root):
+            staging_dir = self._root / BLOB_PREFIX
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(dir=staging_dir, prefix=".fx-tmp-", suffix=".part")
+            tmp = Path(tmp_name)
+            digest = hashlib.sha256()
+            try:
+                with source.open("rb") as src, os.fdopen(fd, "wb") as dst:
+                    while chunk := src.read(_HASH_CHUNK):
+                        digest.update(chunk)
+                        dst.write(chunk)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+                rel_key = blob_rel_key_for(digest.hexdigest())
+                path = Path(self._abs_posix(rel_key))
+                if path.is_file():
+                    tmp.unlink(missing_ok=True)
+                    self._verify_existing_blob(rel_key, path)
+                    return rel_key
+                path.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(tmp, path)
+            except BaseException:
                 tmp.unlink(missing_ok=True)
-                self._verify_existing_blob(rel_key, path)
-                return rel_key
-            path.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(tmp, path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-        stored = path.read_bytes()
-        self._verify_content_address(rel_key, path, stored)
-        return rel_key
+                raise
+            stored = path.read_bytes()
+            self._verify_content_address(rel_key, path, stored)
+            return rel_key
 
     def _verify_existing_blob(self, rel_key: str, path: Path) -> None:
         """复用已有 blob 前核对其字节与键一致。"""
