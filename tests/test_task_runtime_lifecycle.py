@@ -75,7 +75,8 @@ def test_quiescing_still_refuses_new_workspace_tasks() -> None:
         def accepts_new_tasks(self) -> bool:
             return self.open
 
-        def acquire_task_lease(self) -> bool:
+        def acquire_task_lease(self, context: WorkspaceContext) -> bool:
+            del context
             return self.open
 
         def release_task_lease(self) -> None:

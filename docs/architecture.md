@@ -216,7 +216,7 @@ oar-ocr-json         stdin/stdout JSON 行协议
 - 主菜单与工具栏由 `MainWindowChrome` 直接接线，不走右键动作注册表
 - 窗口几何和分割比例经 Qt Settings Adapter 写入本机配置
 
-`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。任务准入与 `begin_quiesce()` 共用同一把生命周期锁：`acquire_task_lease()` 在确认 `OPEN` 后登记租约。`TaskRuntime` 把租约记在申请它的会话上，任务结束时还给同一个会话，不因后来 `bind_workspace_session()` 换绑而释放到新会话。仍有租约时 `close()` 拒绝进入排空。`OPENING` 期间的 `close()` 会取消这次打开并等到收口，不会在关闭返回后让 `open()` 再发布 `OPEN`。重叠的第二次 `close()` 等待同一次排空，不会把同一 Catalog 关两次。`open()` 在 catalog 恢复和注册表写入都成功、且这次打开仍有效时才发布 `OPEN`；失败或清理失败时会话回到 `CLOSED`，活动工作区标记恢复为打开前的值，原始错误不会被清理失败掩盖。
+`WorkspaceSession` 是生命周期权威。状态为 `CLOSED`、`OPENING`、`OPEN`、`QUIESCING`、`DRAINING`。只有 `CLOSED` 才能 `open()`。`OPEN` 允许新任务和写入；`QUIESCING` 拒绝新的 workspace-scoped 任务，但同代次在跑任务仍可写完；`DRAINING`、`CLOSED`、`OPENING` 拒绝写入。`write_guard_for()` 同时检查身份、代次和状态。任务准入与 `begin_quiesce()` 共用同一把生命周期锁：`acquire_task_lease(context)` 在同一把锁内确认 `OPEN`、工作区 id 和代次后登记租约。`TaskRuntime` 把租约记在申请它的会话上，任务结束时还给同一个会话，不因后来 `bind_workspace_session()` 换绑而释放到新会话。仍有租约时 `close()` 拒绝进入排空。`OPENING` 期间的 `close()` 会取消这次打开并等到收口，不会在关闭返回后让 `open()` 再发布 `OPEN`。重叠的第二次 `close()` 等待同一次排空，不会把同一 Catalog 关两次。`open()` 在 catalog 恢复和注册表写入都成功、且这次打开仍有效时才发布 `OPEN`；失败或清理失败时会话回到 `CLOSED`，活动工作区标记恢复为打开前的值，原始错误不会被清理失败掩盖。
 
 打开工作空间的顺序：
 
@@ -280,7 +280,7 @@ catalog 连接打开 WAL、`synchronous=NORMAL`、`foreign_keys=ON`，并允许�
 
 blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_journal.jsonl`：完整一行并 `flush`。顺序是 blob 落盘 → `prepared` → SQLite commit → `committed`。提交成功后才把日志标为 committed。回滚或提交失败时，引用计数为 0 的新键会被回收；已被其他节点共用的 Blob 保留。
 
-打开工作区时先恢复未完成日志，再扫描磁盘上没有任何 `storage_key` 引用的孤儿文件。日志按字节逐行解码：尾行截断、非法 UTF-8 和中间损坏行都记警告后跳过，不阻断打开。若仍是 `prepared` 但节点已引用该 blob，只补记恢复，不删文件。SQLite 已提交后若 journal 的 committed 标记失败，只记恢复告警，业务写入仍算成功并继续发布事件。恢复可重复执行；完成后压缩日志，只保留仍 pending 的键。
+打开工作区时先恢复未完成日志，再扫描磁盘上没有任何 `storage_key` 引用的孤儿文件。日志按字节逐行解码：尾行截断、非法 UTF-8 和中间损坏行都记警告后跳过，不阻断打开。回放只接受 blob 键（内容寻址的 `data/blobs/{两位}/{sha256}` 或历史 UUID 键）；`catalog.db` 这类路径会被忽略，恢复时不得按孤儿删除。若仍是 `prepared` 但节点已引用该 blob，只补记恢复，不删文件。SQLite 已提交后若 journal 的 committed 标记失败，只记恢复告警，业务写入仍算成功并继续发布事件。恢复可重复执行；完成后压缩日志，只保留仍 pending 的键。
 
 地图标注旁路的新建和更新放在同一次 `unit_of_work` 里：旁路文件、Owner 元数据和主节点关联 ID 一起提交或一起回滚。
 
@@ -313,7 +313,7 @@ blob 先落盘、数据库后提交。每次新写入先记入 `blob_commit_jour
 
 `VirtualFsService` 是目录树的用例入口：查询、新建、重命名、移动、排序、读写字节、导入、回收站、冲突命名。地图标注旁路通过 `SidecarHooks` 登记，Core 不导入地图基础设施。钩子只给出计划：`plan_delete` / `plan_rename` / `plan_move` / `plan_clone`，不再自己调用会提交的 VFS API。`VirtualFsService` 在同一次单元工作里改主节点和旁路，一次提交后再发事件。提交失败时主节点和旁路一起回滚。处理旁路节点时不再二次规划旁路。
 
-`WorkspaceCatalog.vfs()` 每次新建一个服务实例；会话、内容代次和事件总线挂在 catalog 上，这样不同页签看到同一代次。Catalog 打开时把 `PRAGMA user_version` 标成当前 schema 版本。
+`WorkspaceCatalog.vfs()` 每次新建一个服务实例；会话、内容代次和事件总线挂在 catalog 上，这样不同页签看到同一代次。同一 session 上的单元工作深度、待发事件、blob 与 journal 键也挂在该 session 上，另一份 VFS 不能提交别人尚未结束的单元工作。Catalog 打开时把 `PRAGMA user_version` 标成当前 schema 版本。
 
 默认每次写入后提交。批量生成把多次写入包在 `unit_of_work` 里一次提交。事件只在提交成功后发布。
 

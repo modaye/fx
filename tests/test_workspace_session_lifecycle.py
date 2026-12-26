@@ -10,7 +10,7 @@ import pytest
 from fx.core.tasks.runtime import TaskRuntime, TaskState
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsError, VirtualFsService
 from fx.core.workspace.catalog import WorkspaceCatalog
-from fx.core.workspace.context import WorkspaceState
+from fx.core.workspace.context import WorkspaceContext, WorkspaceState
 from fx.core.workspace.registry import AppPaths, WorkspaceRegistryService
 from fx.core.workspace.session import WorkspaceSession, WorkspaceSessionError
 from fx.persistence.session import registry_engine
@@ -85,7 +85,7 @@ def test_open_publishes_open_only_after_registry_succeeds(
 
     def _fail_mark(workspace_id: str) -> None:
         seen.append(session.state)
-        assert not session.acquire_task_lease()
+        assert not session.acquire_task_lease(WorkspaceContext(workspace_id, 1, Path(".")))
         raise RuntimeError("注册表打开标记失败")
 
     monkeypatch.setattr(registry, "mark_opened", _fail_mark)
@@ -94,7 +94,7 @@ def test_open_publishes_open_only_after_registry_succeeds(
     assert seen == [WorkspaceState.OPENING]
     assert session.state is WorkspaceState.CLOSED
     assert session.catalog is None
-    assert not session.acquire_task_lease()
+    assert not session.acquire_task_lease(WorkspaceContext(second.id, 1, Path(".")))
     assert registry.load_active_workspace_id() == previous_active
 
 

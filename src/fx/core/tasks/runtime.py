@@ -18,8 +18,8 @@ class WorkspaceTaskGate(Protocol):
     def accepts_new_tasks(self) -> bool:
         """当前是否允许启动新的 workspace-scoped 任务。"""
 
-    def acquire_task_lease(self) -> bool:
-        """在同一生命周期锁下检查打开态并登记任务租约。"""
+    def acquire_task_lease(self, context: WorkspaceContext) -> bool:
+        """在同一生命周期锁下检查打开态、工作区身份和代次，再登记任务租约。"""
 
     def release_task_lease(self) -> None:
         """任务结束后释放租约。"""
@@ -226,14 +226,17 @@ class TaskRuntime:
         record: _TaskRecord | None = None
         try:
             if scoped and session is not None:
-                self._reject_mismatched_workspace(session, workspace)
+                if workspace is None:
+                    raise RuntimeError("工作区任务缺少工作区身份")
                 acquire = getattr(session, "acquire_task_lease", None)
                 if callable(acquire):
-                    if not acquire():
+                    if not acquire(workspace):
                         raise RuntimeError("工作区未处于打开状态，拒绝新任务")
                     lease_gate = session
-                elif not session.accepts_new_tasks():
-                    raise RuntimeError("工作区未处于打开状态，拒绝新任务")
+                else:
+                    self._reject_mismatched_workspace(session, workspace)
+                    if not session.accepts_new_tasks():
+                        raise RuntimeError("工作区未处于打开状态，拒绝新任务")
             record = _TaskRecord(
                 snapshot_name=name,
                 state=TaskState.RUNNING,

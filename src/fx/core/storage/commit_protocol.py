@@ -17,6 +17,8 @@ from typing import Any
 
 from loguru import logger
 
+from fx.domain.storage_spec import is_managed_blob_key
+
 #: 这些状态表示该键已经离开未完成集合，不再参与启动恢复。
 _SETTLED_STATES = frozenset({"committed", "recovered"})
 
@@ -59,7 +61,7 @@ class BlobCommitJournal:
         for item in self._iter_records():
             key = str(item.get("blob_key", "") or "")
             state = str(item.get("state", "") or "")
-            if not key:
+            if not key or not is_managed_blob_key(key):
                 continue
             if state == "prepared":
                 pending[key] = state

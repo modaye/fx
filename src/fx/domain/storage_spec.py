@@ -18,6 +18,7 @@ P0 规范：
 
 from __future__ import annotations
 
+import re
 import uuid
 from pathlib import PurePosixPath
 
@@ -46,6 +47,10 @@ def blob_rel_key_for(digest: str) -> str:
     return str(PurePosixPath("data", "blobs", text[:2], text))
 
 
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+_BUCKET_HEX = re.compile(r"^[0-9a-f]{2}$")
+
+
 def digest_from_blob_key(rel_key: str) -> str | None:
     """从内容寻址的键里取回摘要。旧的 uuid 键返回 ``None``。"""
     parts = PurePosixPath(rel_key).parts
@@ -57,9 +62,33 @@ def digest_from_blob_key(rel_key: str) -> str | None:
     return None
 
 
+def is_managed_blob_key(rel_key: str) -> bool:
+    """
+    判断是否为本存储端口管理的 blob 键。
+
+    接受内容寻址键 ``data/blobs/{两位十六进制}/{64 位 sha256}``，
+    以及历史上 ``new_blob_rel_key()`` 写出的 ``data/blobs/{uuid}``。
+    ``catalog.db`` 这类工作区文件不是 blob 键。
+    """
+    parts = PurePosixPath(rel_key).parts
+    if not parts or parts[:2] != ("data", "blobs"):
+        return False
+    if len(parts) == 3:
+        try:
+            parsed = uuid.UUID(parts[2])
+        except ValueError:
+            return False
+        return str(parsed) == parts[2]
+    if len(parts) != 4:
+        return False
+    bucket, name = parts[2], parts[3]
+    return bool(_BUCKET_HEX.fullmatch(bucket) and _SHA256_HEX.fullmatch(name) and name.startswith(bucket))
+
+
 __all__ = [
     "BLOB_PREFIX",
     "blob_rel_key_for",
     "digest_from_blob_key",
+    "is_managed_blob_key",
     "new_blob_rel_key",
 ]

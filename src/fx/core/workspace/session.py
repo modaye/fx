@@ -81,16 +81,21 @@ class WorkspaceSession:
         with self._lock:
             return self._state is WorkspaceState.OPEN
 
-    def acquire_task_lease(self) -> bool:
+    def acquire_task_lease(self, context: WorkspaceContext) -> bool:
         """
-        在生命周期锁内检查 ``OPEN`` 并登记任务租约。
+        在生命周期锁内检查 ``OPEN``、工作区 id 和代次，再登记任务租约。
 
-        与 :meth:`begin_quiesce` 共用同一把锁，避免检查通过后状态已变成静默。
+        与 :meth:`begin_quiesce` 共用同一把锁，避免检查通过后状态已变成静默，
+        或切库后把旧身份的租约记到新一次打开上。
+        身份与当前打开不一致时抛出 ``RuntimeError``。
         调用方必须在任务结束时配对调用 :meth:`release_task_lease`。
         """
         with self._lock:
             if self._state is not WorkspaceState.OPEN:
                 return False
+            current = self._current_context_unlocked()
+            if current is None or not current.matches(context.workspace_id, context.generation):
+                raise RuntimeError("任务工作区身份与当前会话不一致")
             self._task_leases += 1
             return True
 

@@ -133,6 +133,9 @@ class WorkspaceActions:
                 "工作空间备份任务正在进行，请完成后重试。",
             )
             return
+        blocked = getattr(self._parent, "_workspace_switch_blocked", None)
+        if callable(blocked) and blocked():
+            return
         backup_name = sanitize_windows_filename(
             f"{summary.name}备份{WORKSPACE_ARCHIVE_EXTENSION}",
             fallback=f"工作空间备份{WORKSPACE_ARCHIVE_EXTENSION}",

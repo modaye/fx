@@ -50,7 +50,32 @@ from fx.core.events.workspace_types import (
 from fx.core.workspace.versions import ContentVersions
 from fx.core.storage.commit_protocol import BlobCommitJournal
 from fx.core.storage.blob_store import StoragePort
+from fx.domain.storage_spec import is_managed_blob_key
 from fx.core.vfs.sidecar_hooks import SidecarClonePlan, SidecarFollow, get_sidecar_hooks
+
+_UOW_INFO_KEY = "fx_virtual_fs_uow"
+
+
+class _SharedUnitOfWork:
+    """同一 SQLAlchemy session 上各 VFS 实例共用的单元工作状态。"""
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.events: list[object] = []
+        self.blobs: list[str] = []
+        self.journal_keys: list[str] = []
+        self.blob_releases: list[str] = []
+        self.forget_ids: list[str] = []
+
+
+def _unit_of_work_for(session: Session) -> _SharedUnitOfWork:
+    """取出或创建挂在该 session 上的单元工作状态。"""
+    state = session.info.get(_UOW_INFO_KEY)
+    if isinstance(state, _SharedUnitOfWork):
+        return state
+    state = _SharedUnitOfWork()
+    session.info[_UOW_INFO_KEY] = state
+    return state
 
 
 class VirtualFsService:
@@ -81,24 +106,71 @@ class VirtualFsService:
         self._workspace_generation = workspace_generation
         self._write_guard = write_guard
         self._journal = BlobCommitJournal(storage.workspace_root)
-        self._uow_journal_keys: list[str] = []
-        """单元工作里已经 prepared、尚未随外层提交标记 committed 的 blob 键。"""
         self._repo = NodeRepository(session)
         self._bin = RecycleBinService(self)
         self._conflicts = ConflictResolver(self)
         self._importer = LocalImporter(self)
-        self._uow_depth = 0
-        """单元工作嵌套层数。大于 0 时写入只 flush，由最外层统一提交。"""
-        self._uow_events: list[object] = []
-        """单元工作内攒下的待发事件。提交成功后才投递。"""
-        self._uow_blobs: list[str] = []
-        """单元工作内新写入的 blob 键。回滚后按引用计数回收。"""
-        self._uow_blob_releases: list[str] = []
-        """单元工作内删掉的节点所引用的 blob。提交成功后才按引用计数回收。"""
-        self._uow_forget_ids: list[str] = []
-        """单元工作内删除的节点 id。提交成功后才丢掉内容代次。"""
         self._applying_sidecar = False
         """正在落实旁路计划。此时不再二次规划，避免钩子重入。"""
+        _unit_of_work_for(session)
+
+    @property
+    def _uow(self) -> _SharedUnitOfWork:
+        return _unit_of_work_for(self._session)
+
+    @property
+    def _uow_depth(self) -> int:
+        """单元工作嵌套层数。大于 0 时写入只 flush，由最外层统一提交。"""
+        return self._uow.depth
+
+    @_uow_depth.setter
+    def _uow_depth(self, value: int) -> None:
+        self._uow.depth = value
+
+    @property
+    def _uow_events(self) -> list[object]:
+        """单元工作内攒下的待发事件。提交成功后才投递。"""
+        return self._uow.events
+
+    @_uow_events.setter
+    def _uow_events(self, value: list[object]) -> None:
+        self._uow.events = value
+
+    @property
+    def _uow_blobs(self) -> list[str]:
+        """单元工作内新写入的 blob 键。回滚后按引用计数回收。"""
+        return self._uow.blobs
+
+    @_uow_blobs.setter
+    def _uow_blobs(self, value: list[str]) -> None:
+        self._uow.blobs = value
+
+    @property
+    def _uow_journal_keys(self) -> list[str]:
+        """单元工作里已经 prepared、尚未随外层提交标记 committed 的 blob 键。"""
+        return self._uow.journal_keys
+
+    @_uow_journal_keys.setter
+    def _uow_journal_keys(self, value: list[str]) -> None:
+        self._uow.journal_keys = value
+
+    @property
+    def _uow_blob_releases(self) -> list[str]:
+        """单元工作内删掉的节点所引用的 blob。提交成功后才按引用计数回收。"""
+        return self._uow.blob_releases
+
+    @_uow_blob_releases.setter
+    def _uow_blob_releases(self, value: list[str]) -> None:
+        self._uow.blob_releases = value
+
+    @property
+    def _uow_forget_ids(self) -> list[str]:
+        """单元工作内删除的节点 id。提交成功后才丢掉内容代次。"""
+        return self._uow.forget_ids
+
+    @_uow_forget_ids.setter
+    def _uow_forget_ids(self, value: list[str]) -> None:
+        self._uow.forget_ids = value
 
     # -- 变更发布 --
     #
@@ -855,6 +927,8 @@ class VirtualFsService:
         """
         removed = 0
         for key in sorted(self._journal.pending_keys()):
+            if not is_managed_blob_key(key):
+                continue
             users = self._repo.count_storage_key_users(key)
             if users == 0 and self._storage.exists(key):
                 self._release_blob_if_unused(key)
