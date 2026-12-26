@@ -37,7 +37,7 @@ class ChromeDeps:
 
 
 class MainWindowChrome:
-    """构建「文件/工作空间/设置/帮助」菜单与主工具栏。"""
+    """构建「文件/工作空间/视图/设置/帮助」菜单与主工具栏。"""
 
     def __init__(self, deps: ChromeDeps) -> None:
         self._window = deps.window

@@ -49,7 +49,7 @@ def test_main_window_assembles_tree_area_left_of_document_area(window: MainWindo
     splitter = window.centralWidget()
     assert isinstance(splitter, QSplitter)
     assert splitter.widget(0) is window.tree_area.view
-    assert splitter.widget(1) is window.document_area.tabs
+    assert splitter.widget(1) is window.document_area.content_widget
     assert splitter.count() == 2
 
 

@@ -65,6 +65,18 @@ class _Rig:
     def open_task_center_tab(self, focus_task_id: str | None = None) -> None:
         self.task_center_focus.append(focus_task_id)
 
+    def split_horizontal(self) -> None:
+        self.events.append("split_horizontal")
+
+    def split_vertical(self) -> None:
+        self.events.append("split_vertical")
+
+    def current_tab(self) -> None:
+        return None
+
+    def move_tab_to_other_pane(self, widget: object) -> None:
+        self.events.append("move_tab_to_other_pane")
+
     def dispose(self) -> None:
         self.window.deleteLater()
         QApplication.processEvents()
@@ -145,6 +157,18 @@ class TestMenus:
             "export_backup",
             "import_backup",
         ]
+
+    def test_view_menu_split_actions(self, rig: _Rig) -> None:
+        menu = rig.menu("视图")
+        assert [a.text() for a in menu.actions()] == [
+            "左右分栏",
+            "上下分栏",
+            "在另一侧打开当前页",
+        ]
+        _action(menu, "左右分栏").trigger()
+        _action(menu, "上下分栏").trigger()
+        _action(menu, "在另一侧打开当前页").trigger()
+        assert rig.events == ["split_horizontal", "split_vertical"]
 
 
 class TestToolbar:
