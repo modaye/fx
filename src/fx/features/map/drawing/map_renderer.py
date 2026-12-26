@@ -128,11 +128,13 @@ __all__ = [
     "render_map_image",
     "clip_polyline_to_bounds",
     "clip_polyline_to_quad",
+    "paint_railway_pattern",
     "layout_sheet_labels",
     "viewport_aabb",
     "viewport_pixel_rect",
     "fit_note_beside_legend",
     "fit_note_inside_sheet",
+    "fit_legend_inside_sheet",
 ]
 
 #: 说明与图边、图例与图边、说明与图例之间留出的间隙。用户反馈 12 像素贴边太近。
@@ -1839,11 +1841,12 @@ def _paint_sheet_vectors(painter: QPainter, facts: SheetFacts, options: ExportOp
         if line.dashed:
             pen.setStyle(Qt.PenStyle.DashLine)
             pen.setDashPattern([4.0, 3.0])
+        if line.key == "railway":
+            paint_railway_pattern(painter, line.points, width)
+            continue
         painter.setPen(pen)
         polyline = QPolygonF([QPointF(x, y) for x, y in line.points])
         painter.drawPolyline(polyline)
-        if line.key == "railway":
-            _paint_railway_sleepers(painter, line.points, color, width)
     painter.restore()
 
     names = _name_visibility(options)
@@ -1937,37 +1940,42 @@ def _paint_custom_icon(painter: QPainter, kind: str, rect: QRectF, icons: dict[s
     return True
 
 
-def _paint_railway_sleepers(
+def paint_railway_pattern(
     painter: QPainter,
-    points: tuple[tuple[float, float], ...],
-    color: str,
+    points: tuple[tuple[float, float], ...] | list[tuple[float, float]],
     width: float,
 ) -> None:
-    """沿铁路画枕木短横，形成常见的铁路符号线。"""
+    """
+    画黑白相间的铁路符号。
+
+    先铺一条黑底线，再在中线叠白色短段。白段比黑线窄，上下留出黑边，
+    看起来就是参考图里那种黑框夹白块的铁路线。
+    """
     if len(points) < 2:
         return
-    spacing = 9.0
-    tick = max(3.0, width * 2.2)
-    painter.setPen(QPen(QColor(color), max(0.8, width * 0.7)))
-    carried = 0.0
-    for start, end in zip(points, points[1:]):
-        dx = end[0] - start[0]
-        dy = end[1] - start[1]
-        length = math.hypot(dx, dy)
-        if length < 1e-6:
-            continue
-        ux, uy = dx / length, dy / length
-        px, py = -uy, ux
-        distance = spacing - carried
-        while distance <= length:
-            x = start[0] + ux * distance
-            y = start[1] + uy * distance
-            painter.drawLine(
-                QPointF(x - px * tick, y - py * tick),
-                QPointF(x + px * tick, y + py * tick),
-            )
-            distance += spacing
-        carried = length - (distance - spacing)
+    rail_width = max(float(width), 3.2)
+    inner_width = max(1.6, rail_width * 0.58)
+    segment = max(8.0, rail_width * 2.6)
+    polyline = QPolygonF([QPointF(x, y) for x, y in points])
+    painter.save()
+    # 关掉抗锯齿，黑白块才保持参考图那样的硬边，不会糊成灰线。
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    black = QPen(QColor("#000000"), rail_width)
+    black.setCapStyle(Qt.PenCapStyle.FlatCap)
+    black.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(black)
+    painter.drawPolyline(polyline)
+    white = QPen(QColor("#FFFFFF"), inner_width)
+    white.setCapStyle(Qt.PenCapStyle.FlatCap)
+    white.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    dash = segment / inner_width
+    white.setDashPattern([dash, dash])
+    # 线头先留黑段，再出现白块，两端才和参考图一样收在黑线上。
+    white.setDashOffset(dash)
+    painter.setPen(white)
+    painter.drawPolyline(polyline)
+    painter.restore()
 
 
 def _paint_place_mark(
@@ -2404,8 +2412,16 @@ def _paint_sheet_legend(painter: QPainter, image: QImage, options: ExportOptions
     cells = _sheet_legend_cells(options)
     geom = _legend_geom(image.width(), cells, inset=options.sheet_inset)
     if options.legend_pos is not None:
-        left = options.legend_pos[0] * image.width()
-        top = options.legend_pos[1] * image.height()
+        left, top = fit_legend_inside_sheet(
+            legend_x=options.legend_pos[0] * image.width(),
+            legend_y=options.legend_pos[1] * image.height(),
+            legend_width=geom.box_width,
+            legend_height=geom.box_height,
+            sheet_width=image.width(),
+            sheet_height=image.height(),
+            gap=options.sheet_inset,
+            snap=True,
+        )
     else:
         left = max(options.sheet_inset, image.width() - geom.box_width - geom.margin)
         top = max(options.sheet_inset, image.height() - geom.box_height - geom.margin)
@@ -2476,12 +2492,14 @@ def _paint_legend_symbol(
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         y = rect.center().y()
-        painter.drawLine(QPointF(rect.left() + 2, y), QPointF(rect.right() - 2, y))
         if kind == "railway":
-            tick = max(2.0, rect.height() * 0.22)
-            for ratio in (0.28, 0.50, 0.72):
-                x = rect.left() + rect.width() * ratio
-                painter.drawLine(QPointF(x, y - tick), QPointF(x, y + tick))
+            paint_railway_pattern(
+                painter,
+                ((rect.left() + 2, y), (rect.right() - 2, y)),
+                max(width, rect.height() * 0.28),
+            )
+        else:
+            painter.drawLine(QPointF(rect.left() + 2, y), QPointF(rect.right() - 2, y))
     painter.restore()
 
 
@@ -2726,6 +2744,40 @@ def fit_note_inside_sheet(
     if y < gap:
         y = gap
     return x, y, width
+
+
+def fit_legend_inside_sheet(
+    *,
+    legend_x: float,
+    legend_y: float,
+    legend_width: float,
+    legend_height: float,
+    sheet_width: int,
+    sheet_height: int,
+    gap: float = NOTE_SIDE_GAP,
+    snap: bool = False,
+) -> tuple[float, float]:
+    """
+    把图例收进图框内侧。
+
+    超出图边时拉回内边距。``snap`` 为真时，靠近任一边框就吸到同一条缝上，
+    和说明框靠近下边框时的做法一致。
+    """
+    inset = max(0.0, float(gap))
+    max_x = max(inset, float(sheet_width) - inset - float(legend_width))
+    max_y = max(inset, float(sheet_height) - inset - float(legend_height))
+    x = min(max(float(legend_x), inset), max_x)
+    y = min(max(float(legend_y), inset), max_y)
+    if snap:
+        if abs(x - inset) <= inset:
+            x = inset
+        if abs(y - inset) <= inset:
+            y = inset
+        if abs(x - max_x) <= inset:
+            x = max_x
+        if abs(y - max_y) <= inset:
+            y = max_y
+    return x, y
 
 
 def _note_layout(

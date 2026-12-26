@@ -71,10 +71,12 @@ from fx.features.map.drawing.map_renderer import (
     clip_polyline_to_bounds,
     default_note_origin,
     default_title_origin,
+    fit_legend_inside_sheet,
     fit_note_beside_legend,
     fit_note_inside_sheet,
     paint_legend_block,
     paint_note_block,
+    paint_railway_pattern,
     paint_title_block,
 )
 from fx.features.map.drawing.symbols import (
@@ -130,6 +132,7 @@ __all__ = [
     "drawn_line_key",
     "encode_legend_cells",
     "feature_style_key",
+    "fit_legend_inside_sheet",
     "fit_note_beside_legend",
     "fit_note_inside_sheet",
     "folder_key",
@@ -148,6 +151,7 @@ __all__ = [
     "normalize_visible_place_keys",
     "paint_legend_block",
     "paint_note_block",
+    "paint_railway_pattern",
     "paint_title_block",
     "pin_key",
     "place_name_key",

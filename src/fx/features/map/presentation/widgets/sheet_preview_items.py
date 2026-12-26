@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -31,6 +30,7 @@ from fx.features.map.presentation.drawing import (
     PLACE_SIZE,
     TextStyle,
     marker_icon_name,
+    paint_railway_pattern,
 )
 from fx.features.map.drawing.annotation_painter import _paint_length_label, icon_geometry, length_label_rect
 
@@ -80,7 +80,6 @@ class FactLineItem(QGraphicsPathItem):
         self.style_key = key
         self.feature_id = feature_id
         self._railway = railway
-        self._rail_color = QColor(color)
         self._rail_width = max(width, 0.6)
         pen = QPen(QColor(color), max(width, 0.6))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -117,30 +116,25 @@ class FactLineItem(QGraphicsPathItem):
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:  # noqa: N802
         """按线本身绘制。选中时沿笔画加亮，不画外接矩形。"""
         del option, widget
-        painter.setPen(self.pen())
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(self.path())
         if self._railway:
-            path = self.path()
-            painter.save()
-            painter.setPen(QPen(self._rail_color, max(0.8, self._rail_width * 0.7)))
-            spacing = 9.0
-            tick = max(3.0, self._rail_width * 2.2)
-            length = path.length()
-            distance = spacing
-            while distance < length:
-                point = path.pointAtPercent(path.percentAtLength(distance))
-                angle = path.angleAtPercent(path.percentAtLength(distance))
-                radians = math.radians(angle)
-                dx = math.sin(radians) * tick
-                dy = math.cos(radians) * tick
-                painter.drawLine(QPointF(point.x() - dx, point.y() - dy), QPointF(point.x() + dx, point.y() + dy))
-                distance += spacing
-            painter.restore()
+            paint_railway_pattern(painter, _path_points(self.path()), self._rail_width)
+        else:
+            painter.setPen(self.pen())
+            painter.drawPath(self.path())
         if self.isSelected():
             painter.setPen(QPen(QColor("#1565C0"), max(1.2, self.pen().widthF() + 1.6), Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(self.path())
+
+
+def _path_points(path: QPainterPath) -> tuple[tuple[float, float], ...]:
+    """把预览折线拆成点列，交给铁路图样按同一套笔触绘制。"""
+    points: list[tuple[float, float]] = []
+    for index in range(path.elementCount()):
+        element = path.elementAt(index)
+        points.append((element.x, element.y))
+    return tuple(points)
 
 
 _LINE_LABEL_GAP = 6.0
