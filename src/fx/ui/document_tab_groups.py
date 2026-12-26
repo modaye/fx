@@ -43,6 +43,7 @@ class DocumentTabGroups(QWidget):
         tabs.tabBar().setMovable(True)
         tabs.tabCloseRequested.connect(lambda idx, group=tabs: self.close_requested.emit(group, idx))
         tabs.currentChanged.connect(lambda _idx, group=tabs: self._on_current_changed(group))
+        tabs.installEventFilter(self)
         tabs.tabBar().installEventFilter(self)
         tabs.setAcceptDrops(True)
         tabs.tabBar().setAcceptDrops(True)
@@ -52,9 +53,23 @@ class DocumentTabGroups(QWidget):
 
     def eventFilter(self, watched: object, event: object) -> bool:  # noqa: N802
         from PySide6.QtCore import QEvent
-        from PySide6.QtGui import QDrag, QMouseEvent
+        from PySide6.QtGui import QDrag, QDropEvent, QMouseEvent
         from PySide6.QtCore import QMimeData
 
+        if event.type() in {
+            QEvent.Type.DragEnter,
+            QEvent.Type.DragMove,
+            QEvent.Type.Drop,
+        }:
+            mime = event.mimeData() if hasattr(event, "mimeData") else None
+            if mime is not None and mime.hasFormat(_TAB_MIME):
+                event.acceptProposedAction()
+                if event.type() == QEvent.Type.Drop and isinstance(event, QDropEvent):
+                    key = bytes(mime.data(_TAB_MIME)).decode("utf-8")
+                    group = self._group_for_watched(watched)
+                    target = group or self._focused
+                    self.tab_move_requested.emit(key, target)
+                return True
         if isinstance(event, QMouseEvent) and event.type() == QEvent.Type.MouseButtonPress:
             group = self._group_for_bar(watched)
             if group is not None:
@@ -94,6 +109,13 @@ class DocumentTabGroups(QWidget):
     def _group_for_bar(self, watched: object) -> QTabWidget | None:
         for group in self.groups():
             if watched is group.tabBar():
+                return group
+        return None
+
+    def _group_for_watched(self, watched: object) -> QTabWidget | None:
+        """拖放落在标签组或它的标签栏上时，返回对应的那一栏。"""
+        for group in self.groups():
+            if watched is group or watched is group.tabBar():
                 return group
         return None
 

@@ -209,6 +209,9 @@ class TreeHost(Protocol):
     def open_tree_node(self, node_id: str) -> None:
         """在内容区打开节点（等价于双击树行）。"""
 
+    def open_node_in_other_pane(self, node_id: str) -> None:
+        """在内容区另一栏打开节点。同一节点已打开时移到另一栏，不复制视图。"""
+
     def reveal_tree_node(self, node_id: str, *, open_node: bool = True) -> None:
         """在树中定位节点，可选同时打开。"""
 

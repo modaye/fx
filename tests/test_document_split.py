@@ -57,3 +57,30 @@ def test_restore_split_state_keeps_orientation(qapp: QApplication) -> None:  # n
     state = groups.save_state()
     assert state["split"] is True
     assert isinstance(groups.primary, QTabWidget)
+
+
+def test_drop_on_secondary_tab_widget_requests_move(qapp: QApplication) -> None:  # noqa: ARG001
+    """拖到另一栏的标签组上时，要把移动请求交给内容区。"""
+    from PySide6.QtCore import QByteArray, QMimeData, QPointF
+    from PySide6.QtGui import QDropEvent
+
+    groups = DocumentTabGroups()
+    sheet = QLabel("表")
+    sheet.setProperty(TAB_KEY_PROPERTY, "preview:sheet")
+    groups.primary.addTab(sheet, "表")
+    other = groups.split(Qt.Orientation.Horizontal)
+    moved: list[tuple[str, object]] = []
+    groups.tab_move_requested.connect(lambda key, target: moved.append((key, target)))
+
+    mime = QMimeData()
+    mime.setData("application/x-fx-tab-key", QByteArray(b"preview:sheet"))
+    event = QDropEvent(
+        QPointF(other.rect().center()),
+        Qt.DropAction.MoveAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    handled = groups.eventFilter(other, event)
+    assert handled is True
+    assert moved == [("preview:sheet", other)]

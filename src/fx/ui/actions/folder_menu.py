@@ -113,6 +113,10 @@ class FolderBasicContextMenuProvider(ActionProvider):
             act_imp_d.triggered.connect(_import_folder)  # type: ignore[arg-type]
             menu.addAction(act_imp_d)
 
+        act_other = QAction("在另一侧打开", w)
+        act_other.triggered.connect(lambda: w.open_node_in_other_pane(parent.id))
+        menu.addAction(act_other)
+
         act_collapse = QAction("折叠全部", w)
         act_collapse.triggered.connect(lambda: w.collapse_tree_node_recursively(parent.id))
         menu.addAction(act_collapse)

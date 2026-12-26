@@ -7,9 +7,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QTabWidget
 
 from fx.core.vfs.reference_live_table import live_tables
@@ -17,11 +17,22 @@ from fx.presentation.ports.host import HostShell
 from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
 
+TabGroupsSource = QTabWidget | Sequence[QTabWidget] | Callable[[], Sequence[QTabWidget]]
+
+
+def _current_tab_groups(tabs: TabGroupsSource) -> list[QTabWidget]:
+    """刷新当下再取标签组，避免分栏或挪页之后还拿着打开时的旧列表。"""
+    if callable(tabs):
+        return list(tabs())
+    if isinstance(tabs, (list, tuple)):
+        return list(tabs)
+    return [tabs]
+
 
 def watch_spreadsheet_tab(
     tab: SpreadsheetTab,
     host: HostShell,
-    tabs: QTabWidget | Sequence[QTabWidget],
+    tabs: TabGroupsSource,
 ) -> None:
     """把一张已经建好的表格页接到引用目录刷新上。重复调用无效果。"""
     if tab.property("fx_reference_watch"):
@@ -47,8 +58,7 @@ def watch_spreadsheet_tab(
         tree = host.vfs_tree_model()
         if tree is not None:
             tree.refresh_references_for_table(tab.node_id)
-        groups = list(tabs) if isinstance(tabs, (list, tuple)) else [tabs]
-        for group in groups:
+        for group in _current_tab_groups(tabs):
             for index in range(group.count()):
                 widget = group.widget(index)
                 if isinstance(widget, FolderBrowseTab):
