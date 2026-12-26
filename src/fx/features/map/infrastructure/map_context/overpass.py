@@ -1263,9 +1263,61 @@ def fetch_context(
     offline_data: Path | None = None,
     allow_network: bool = True,
     on_progress: Callable[[str], None] | None = None,
+    road_source: str = "osm",
 ) -> ContextBundle:
     """
     获取一块区域的上下文要素。
+
+    ``road_source`` 为 ``tianditu`` 时，高速、国道、省道改用天地图公路；
+    河流、村庄和其它道路仍走下面的 OSM 路径。
+    """
+    bundle = _fetch_osm_context(
+        bounds,
+        endpoints=endpoints,
+        use_cache=use_cache,
+        should_stop=should_stop,
+        offline_data=offline_data,
+        allow_network=allow_network,
+        on_progress=on_progress,
+    )
+    if str(road_source).strip().lower() != "tianditu":
+        return bundle
+    from fx.features.map.infrastructure.map_context.tianditu import (
+        TIANDITU_ROAD_ATTRIBUTION,
+        fetch_tianditu_major_roads,
+        replace_major_roads,
+    )
+
+    roads = fetch_tianditu_major_roads(
+        bounds,
+        should_stop=should_stop,
+        on_progress=on_progress,
+        use_cache=use_cache,
+        allow_network=allow_network,
+    )
+    if roads is None:
+        note = bundle.attribution.strip()
+        extra = "天地图道路这次没有取到，高速、国道、省道仍用原来的周边数据。"
+        if extra not in note:
+            note = f"{note}；{extra}" if note else extra
+        return ContextBundle(features=bundle.features, bounds=bundle.bounds, attribution=note)
+    if on_progress is not None:
+        on_progress(f"天地图道路已取到 {len(roads)} 条。")
+    return replace_major_roads(bundle, roads, attribution_note=TIANDITU_ROAD_ATTRIBUTION)
+
+
+def _fetch_osm_context(
+    bounds: tuple[float, float, float, float],
+    *,
+    endpoints: Iterable[str] = DEFAULT_ENDPOINTS,
+    use_cache: bool = True,
+    should_stop=None,
+    offline_data: Path | None = None,
+    allow_network: bool = True,
+    on_progress: Callable[[str], None] | None = None,
+) -> ContextBundle:
+    """
+    获取一块区域的 OSM 上下文要素。
 
     ## 取数顺序
 

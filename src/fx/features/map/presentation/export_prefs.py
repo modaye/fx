@@ -49,6 +49,12 @@ class MapExportPreviewPrefs:
     note_body: str = ""
     note_heading_px: int = 18
     note_body_px: int = 13
+    sheet_inset: float = 28.0
+    """说明框和图例共用的图边内边距。"""
+
+    road_source: str = "osm"
+    """高速、国道、省道来源。"""
+
     offline_data: str = ""
     allow_network: bool = True
     visible_line_keys: tuple[str, ...] = ()
@@ -168,6 +174,8 @@ def _from_payload(payload: dict[str, object]) -> MapExportPreviewPrefs:
         note_body=str(payload.get("note_body", "")),
         note_heading_px=_int(payload.get("note_heading_px"), 18),
         note_body_px=_int(payload.get("note_body_px"), 13),
+        sheet_inset=float(payload.get("sheet_inset", 28) or 28),
+        road_source=str(payload.get("road_source", "osm") or "osm"),
         offline_data=str(payload.get("offline_data", "")),
         allow_network=bool(payload.get("allow_network", True)),
         visible_line_keys=_string_list(payload.get("visible_line_keys")),
@@ -208,6 +216,8 @@ def _to_payload(prefs: MapExportPreviewPrefs) -> dict[str, object]:
         "note_body": prefs.note_body,
         "note_heading_px": prefs.note_heading_px,
         "note_body_px": prefs.note_body_px,
+        "sheet_inset": prefs.sheet_inset,
+        "road_source": prefs.road_source,
         "offline_data": prefs.offline_data,
         "allow_network": prefs.allow_network,
         "visible_line_keys": list(prefs.visible_line_keys),

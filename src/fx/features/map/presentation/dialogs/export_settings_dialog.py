@@ -173,6 +173,12 @@ class MapExportSettings:
     allow_network: bool = True
     """是否允许联网查 Overpass。工地现场应关掉。"""
 
+    sheet_inset: float = 28.0
+    """说明框和图例离图边的内边距。两个框共用。"""
+
+    road_source: str = "osm"
+    """高速、国道、省道来源：``osm`` 或 ``tianditu``。"""
+
     @property
     def fetch_surroundings(self) -> bool:
         """是否需要取周边要素。图层表勾了周边线或地名时就要取，不受旧开关影响。"""
@@ -230,6 +236,8 @@ class MapExportSettings:
             hidden_feature_ids=self.hidden_feature_ids,
             jpeg_quality=self.jpeg_quality,
             allow_network=self.allow_network,
+            sheet_inset=self.sheet_inset,
+            road_source=self.road_source,
         )
 
 
@@ -325,6 +333,22 @@ class MapExportSettingsPanel(QWidget):
         self._note_body_px.setSuffix(" px")
         form.addRow("说明正文字号", self._note_body_px)
 
+        self._sheet_inset = QSpinBox(self)
+        self._sheet_inset.setRange(8, 80)
+        self._sheet_inset.setValue(28)
+        self._sheet_inset.setSuffix(" px")
+        self._sheet_inset.setToolTip("说明框和图例离图边的距离。改这一项，两个框一起动。")
+        form.addRow("图边内边距", self._sheet_inset)
+
+        self._road_source = QComboBox(self)
+        self._road_source.addItem("OpenStreetMap", "osm")
+        self._road_source.addItem("天地图", "tianditu")
+        self._road_source.setToolTip(
+            "高速、国道、省道用哪一套数据。天地图是 1:100 万公路，比 OSM 稀，但和天地图底图一致。"
+            "河流、村庄仍用原来的周边数据。"
+        )
+        form.addRow("道路数据", self._road_source)
+
         layout.addLayout(form)
 
         self._context = QCheckBox("叠加周边河流、道路、村庄", self)
@@ -407,6 +431,8 @@ class MapExportSettingsPanel(QWidget):
         self._note_body.textChanged.connect(self._emit_changed)
         self._note_heading_px.valueChanged.connect(self._emit_changed)
         self._note_body_px.valueChanged.connect(self._emit_changed)
+        self._sheet_inset.valueChanged.connect(self._emit_changed)
+        self._road_source.currentIndexChanged.connect(self._emit_changed)
         self._context.toggled.connect(self._emit_changed)
         self._offline_edit.textChanged.connect(self._emit_changed)
         self._no_network.toggled.connect(self._emit_changed)
@@ -554,7 +580,20 @@ class MapExportSettingsPanel(QWidget):
             note_body_px=int(self._note_body_px.value()),
             offline_data=Path(offline_text) if offline_text else None,
             allow_network=not self._no_network.isChecked(),
+            sheet_inset=float(self._sheet_inset.value()),
+            road_source=str(self._road_source.currentData() or "osm"),
         )
+
+    def set_sheet_inset(self, inset: int) -> None:
+        """测试和恢复配置时写入统一内边距。"""
+        self._sheet_inset.setValue(int(inset))
+
+    def set_road_source(self, source: str) -> None:
+        """测试和恢复配置时切换道路来源。"""
+        key = "tianditu" if str(source).strip().lower() == "tianditu" else "osm"
+        index = self._road_source.findData(key)
+        if index >= 0:
+            self._road_source.setCurrentIndex(index)
 
     def bind_session(self, session) -> None:  # noqa: ANN001
         """出图页把共用会话交给设置栏。显隐和名称都以会话为准，这里不再另存一份。"""
@@ -615,6 +654,8 @@ class MapExportSettingsPanel(QWidget):
             self._note_body,
             self._note_heading_px,
             self._note_body_px,
+            self._sheet_inset,
+            self._road_source,
             self._context,
             self._offline_edit,
             self._no_network,
@@ -642,6 +683,8 @@ class MapExportSettingsPanel(QWidget):
         self._note_body.setPlainText(prefs.note_body)
         self._note_heading_px.setValue(prefs.note_heading_px or 18)
         self._note_body_px.setValue(prefs.note_body_px or 13)
+        self._sheet_inset.setValue(int(round(prefs.sheet_inset or 28)))
+        self.set_road_source(prefs.road_source)
         self._context.setChecked(prefs.include_context)
         self._offline_edit.setText(prefs.offline_data)
         self._no_network.setChecked(not prefs.allow_network)

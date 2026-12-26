@@ -237,6 +237,7 @@ class _NoteLayer(_SheetLayer):
         self._heading_px = 0
         self._body_px = 0
         self._sheet_height = 0
+        self._inset = 28.0
         self._wrap_width = 0.0
         self._resize_edge = ""
         self._resize_origin = QPointF()
@@ -263,6 +264,7 @@ class _NoteLayer(_SheetLayer):
             heading_px=self._heading_px,
             body_px=self._body_px,
             sheet_height=self._sheet_height,
+            inset=self._inset,
         )
 
     def set_content(
@@ -275,6 +277,7 @@ class _NoteLayer(_SheetLayer):
         heading_px: int = 0,
         body_px: int = 0,
         sheet_height: int = 0,
+        inset: float | None = None,
     ) -> None:
         self._heading = heading.strip()
         self._body = body.strip()
@@ -283,6 +286,7 @@ class _NoteLayer(_SheetLayer):
         self._heading_px = heading_px
         self._body_px = body_px
         self._sheet_height = sheet_height
+        self._inset = 28.0 if inset is None else max(0.0, float(inset))
         self.prepareGeometryChange()
         _heading_font, _body_font, _lines, _heading_height, box_width, box_height = _note_layout(
             self._heading,
@@ -293,6 +297,7 @@ class _NoteLayer(_SheetLayer):
             body_px=body_px,
             sheet_height=sheet_height,
             box_width=self._wrap_width,
+            inset=self._inset,
         )
         self._size = QSizeF(box_width, max(box_height, 1.0))
         self.update()
@@ -407,6 +412,7 @@ class _LegendLayer(_SheetLayer):
         super().__init__()
         self._font = _FONT
         self._sheet_width = 960
+        self._inset = 28.0
         self._cells: list[LegendCell] = clone_legend_cells()
         self._styles: dict[str, tuple[str, float]] = {}
         self._icons: dict[str, str] = {}
@@ -417,10 +423,14 @@ class _LegendLayer(_SheetLayer):
             "右键可添加、删除或编辑图例项。"
         )
 
+    def set_inset(self, inset: float) -> None:
+        """图例离图边的内边距。和外框说明共用同一数值。"""
+        self._inset = max(0.0, float(inset))
+
     def set_content(self, font_family: str, sheet_width: int) -> None:
         self._font = font_family
         self._sheet_width = sheet_width
-        geom = _legend_geom(sheet_width, self._cells)
+        geom = _legend_geom(sheet_width, self._cells, inset=self._inset)
         self.prepareGeometryChange()
         self._size = QSizeF(geom.box_width, geom.box_height)
         self.update()
@@ -428,7 +438,7 @@ class _LegendLayer(_SheetLayer):
     def set_cells(self, cells: list[LegendCell] | tuple[LegendCell, ...]) -> None:
         """换上当前图例表，并按新行数改包围盒。"""
         self._cells = list(cells)
-        geom = _legend_geom(self._sheet_width, self._cells)
+        geom = _legend_geom(self._sheet_width, self._cells, inset=self._inset)
         self.prepareGeometryChange()
         self._size = QSizeF(geom.box_width, geom.box_height)
         self.update()
@@ -454,7 +464,7 @@ class _LegendLayer(_SheetLayer):
 
         返回 ``(格子, 是否点在符号列)``。点在标题或表格外时返回 ``None``。
         """
-        geom = _legend_geom(self._sheet_width, self._cells)
+        geom = _legend_geom(self._sheet_width, self._cells, inset=self._inset)
         if local.x() < 0 or local.y() < 0 or local.x() > geom.box_width or local.y() > geom.box_height:
             return None
         if local.y() < geom.title_height or geom.row_height <= 0 or geom.pair <= 0:
@@ -471,7 +481,7 @@ class _LegendLayer(_SheetLayer):
         paint_legend_block(
             painter,
             self._font,
-            _legend_geom(self._sheet_width, self._cells),
+            _legend_geom(self._sheet_width, self._cells, inset=self._inset),
             self._styles,
             self._icons,
             self._labels,
@@ -603,6 +613,7 @@ class ExportPreviewCanvas(QGraphicsView):
         self._note_body = ""
         self._note_heading_px = 0
         self._note_body_px = 0
+        self._sheet_inset = 28.0
         self._show_legend = True
         self._font = _FONT
         self._facts: SheetFacts | None = None
@@ -727,6 +738,7 @@ class ExportPreviewCanvas(QGraphicsView):
         font_family: str = _FONT,
         note_heading_px: int = 0,
         note_body_px: int = 0,
+        sheet_inset: float = 28.0,
     ) -> None:
         """改图名、说明或图例开关。只动对应的层，不重画底图。"""
         self._title_text = title
@@ -734,6 +746,8 @@ class ExportPreviewCanvas(QGraphicsView):
         self._note_body = note_body
         self._note_heading_px = note_heading_px
         self._note_body_px = note_body_px
+        self._sheet_inset = max(0.0, float(sheet_inset))
+        self._legend.set_inset(self._sheet_inset)
         self._show_legend = show_legend
         self._font = font_family
         if self.has_image():
@@ -1089,6 +1103,7 @@ class ExportPreviewCanvas(QGraphicsView):
             heading_px=self._note_heading_px,
             body_px=self._note_body_px,
             sheet_height=height,
+            inset=self._sheet_inset,
         )
         self._place(
             self._note_item,
@@ -1101,20 +1116,22 @@ class ExportPreviewCanvas(QGraphicsView):
                 self._font,
                 heading_px=self._note_heading_px,
                 body_px=self._note_body_px,
+                inset=self._sheet_inset,
             ),
         )
         self._note_item.setVisible(bool(self._note_heading or self._note_body))
 
         shown = self._shown_legend_cells()
+        self._legend.set_inset(self._sheet_inset)
         self._legend.set_cells(shown)
         self._legend.set_content(self._font, width)
-        geom = _legend_geom(width, shown)
+        geom = _legend_geom(width, shown, inset=self._sheet_inset)
         self._place(
             self._legend,
             anchors.get("legend"),
             QPointF(
-                max(8.0, width - geom.box_width - geom.margin),
-                max(8.0, height - geom.box_height - geom.margin),
+                max(self._sheet_inset, width - geom.box_width - geom.margin),
+                max(self._sheet_inset, height - geom.box_height - geom.margin),
             ),
         )
         self._legend.set_styles(self._style_pairs())
@@ -1456,6 +1473,7 @@ class ExportPreviewCanvas(QGraphicsView):
             legend_left=legend_left,
             sheet_width=width,
             sheet_height=height,
+            gap=self._sheet_inset,
             snap_bottom=snap_bottom or not self._note_item.user_moved,
         )
         current_width = self._note_item.content_width()
@@ -1470,6 +1488,7 @@ class ExportPreviewCanvas(QGraphicsView):
                 legend_left=legend_left,
                 sheet_width=width,
                 sheet_height=height,
+                gap=self._sheet_inset,
                 snap_bottom=True,
             )
         if (

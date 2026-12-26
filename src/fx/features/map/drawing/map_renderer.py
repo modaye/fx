@@ -135,6 +135,9 @@ __all__ = [
     "fit_note_inside_sheet",
 ]
 
+#: 说明与图边、图例与图边、说明与图例之间留出的间隙。用户反馈 12 像素贴边太近。
+NOTE_SIDE_GAP = 28.0
+
 _SHEET_SIDE_RATIO = 0.06
 """左右留白占图宽的比例，线路不贴边。"""
 
@@ -2249,6 +2252,8 @@ class _LegendGeom:
 def _legend_geom(
     sheet_width: int,
     cells: tuple[LegendCell, ...] | list[LegendCell] | None = None,
+    *,
+    inset: float | None = None,
 ) -> _LegendGeom:
     """按图宽算出图例格子。太宽时缩小，避免小图把表格画出纸外。"""
     active = legend_cells_or_default(cells)
@@ -2257,7 +2262,7 @@ def _legend_geom(
     label_col = 128.0 * scale
     title_height = 34.0 * scale
     row_height = 40.0 * scale
-    margin = 22.0
+    margin = NOTE_SIDE_GAP if inset is None else max(0.0, float(inset))
     pair = symbol_col + label_col
     box_width = pair * _SHEET_LEGEND_COLUMNS
     available = sheet_width - margin * 2
@@ -2397,13 +2402,13 @@ def _sheet_legend_cells(options: ExportOptions) -> tuple[LegendCell, ...]:
 def _paint_sheet_legend(painter: QPainter, image: QImage, options: ExportOptions) -> None:
     """右下角施工图例。用户拖过的位置按比例套到当前图幅上。"""
     cells = _sheet_legend_cells(options)
-    geom = _legend_geom(image.width(), cells)
+    geom = _legend_geom(image.width(), cells, inset=options.sheet_inset)
     if options.legend_pos is not None:
         left = options.legend_pos[0] * image.width()
         top = options.legend_pos[1] * image.height()
     else:
-        left = max(8.0, image.width() - geom.box_width - geom.margin)
-        top = max(8.0, image.height() - geom.box_height - geom.margin)
+        left = max(options.sheet_inset, image.width() - geom.box_width - geom.margin)
+        top = max(options.sheet_inset, image.height() - geom.box_height - geom.margin)
     painter.save()
     painter.translate(left, top)
     paint_legend_block(
@@ -2645,14 +2650,16 @@ def _note_pixel_size(requested: int, fallback: int, sheet_width: int) -> int:
     return max(8, round(base * max(sheet_width, 1) / 960.0))
 
 
-#: 说明与图边、说明与图例之间留出的间隙。用户反馈 12 像素贴边太近。
-NOTE_SIDE_GAP = 28.0
-
-
-def _legend_left(sheet_width: int, cells: tuple[LegendCell, ...] | list[LegendCell] | None = None) -> float:
+def _legend_left(
+    sheet_width: int,
+    cells: tuple[LegendCell, ...] | list[LegendCell] | None = None,
+    *,
+    inset: float | None = None,
+) -> float:
     """默认图例左缘。说明排版要给它留出间隙。"""
-    geom = _legend_geom(sheet_width, cells)
-    return max(8.0, float(sheet_width) - geom.box_width - geom.margin)
+    gap = NOTE_SIDE_GAP if inset is None else max(0.0, float(inset))
+    geom = _legend_geom(sheet_width, cells, inset=gap)
+    return max(gap, float(sheet_width) - geom.box_width - geom.margin)
 
 
 def fit_note_beside_legend(
@@ -2731,11 +2738,13 @@ def _note_layout(
     body_px: int = 0,
     sheet_height: int = 0,
     box_width: float = 0.0,
+    inset: float | None = None,
 ) -> tuple[QFont, QFont, list[str], float, float, float]:
     """说明块的字体、折行和宽高。宽高用来做图层的可点范围。"""
+    gap = NOTE_SIDE_GAP if inset is None else max(0.0, float(inset))
     scale = _type_scale(sheet_width)
     max_width = box_width if box_width > 0 else min(sheet_width * 0.46, 620 * scale)
-    beside_legend = _legend_left(sheet_width) - NOTE_SIDE_GAP - NOTE_SIDE_GAP
+    beside_legend = _legend_left(sheet_width, inset=gap) - gap - gap
     max_width = max(48.0, min(max_width, float(max(sheet_width - 16, 48)), beside_legend))
     heading_font = QFont(font_family)
     heading_height = 0.0
@@ -2839,8 +2848,10 @@ def default_note_origin(
     *,
     heading_px: int = 0,
     body_px: int = 0,
+    inset: float | None = None,
 ) -> QPointF:
     """说明默认贴在左下角，不压到线路框里。"""
+    gap = NOTE_SIDE_GAP if inset is None else max(0.0, float(inset))
     _heading_font, _body_font, _lines, _heading_height, _box_width, box_height = _note_layout(
         heading.strip(),
         body.strip(),
@@ -2849,16 +2860,17 @@ def default_note_origin(
         heading_px=heading_px,
         body_px=body_px,
         sheet_height=sheet_height,
+        inset=gap,
     )
-    padding = NOTE_SIDE_GAP
-    origin_y = sheet_height - padding - box_height
-    if origin_y < padding:
-        origin_y = padding
+    origin_y = sheet_height - gap - box_height
+    if origin_y < gap:
+        origin_y = gap
     fitted_x, _fitted_width = fit_note_beside_legend(
-        note_x=padding,
+        note_x=gap,
         note_width=_box_width,
-        legend_left=_legend_left(sheet_width),
+        legend_left=_legend_left(sheet_width, inset=gap),
         sheet_width=sheet_width,
+        gap=gap,
     )
     return QPointF(fitted_x, origin_y)
 
@@ -2880,6 +2892,7 @@ def _paint_note(painter: QPainter, image: QImage, options: ExportOptions, _frame
             options.font_family,
             heading_px=options.note_heading_px,
             body_px=options.note_body_px,
+            inset=options.sheet_inset,
         )
     box_width = options.note_width * image.width() if options.note_width > 0 else 0.0
     _heading_font, _body_font, _lines, _heading_height, used_width, _box_height = _note_layout(
@@ -2891,15 +2904,16 @@ def _paint_note(painter: QPainter, image: QImage, options: ExportOptions, _frame
         body_px=options.note_body_px,
         sheet_height=image.height(),
         box_width=box_width,
+        inset=options.sheet_inset,
     )
     legend_left = float(image.width())
     if options.show_legend:
         cells = _sheet_legend_cells(options)
-        geom = _legend_geom(image.width(), cells)
+        geom = _legend_geom(image.width(), cells, inset=options.sheet_inset)
         if options.legend_pos is not None:
             legend_left = options.legend_pos[0] * image.width()
         else:
-            legend_left = max(8.0, image.width() - geom.box_width - geom.margin)
+            legend_left = max(options.sheet_inset, image.width() - geom.box_width - geom.margin)
     fitted_x, fitted_y, fitted_width = fit_note_inside_sheet(
         note_x=origin.x(),
         note_y=origin.y(),
@@ -2908,6 +2922,7 @@ def _paint_note(painter: QPainter, image: QImage, options: ExportOptions, _frame
         legend_left=legend_left,
         sheet_width=image.width(),
         sheet_height=image.height(),
+        gap=options.sheet_inset,
         snap_bottom=options.note_pos is None,
     )
     painter.save()

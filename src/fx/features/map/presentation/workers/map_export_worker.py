@@ -222,6 +222,7 @@ class MapExportWorker(QThread, TaskBoundMixin):
             offline_data=self._offline_data,
             allow_network=allow_network,
             on_progress=self.progress.emit,
+            road_source=getattr(options, "road_source", "osm"),
         )
         if context.is_empty:
             note = context.attribution.strip()

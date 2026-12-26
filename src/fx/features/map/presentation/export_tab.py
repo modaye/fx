@@ -420,6 +420,7 @@ class OvitalMapExportTab(QWidget):
             settings.fetch_surroundings,
             settings.allow_network,
             offline,
+            settings.road_source,
         )
 
     def _remember_context(

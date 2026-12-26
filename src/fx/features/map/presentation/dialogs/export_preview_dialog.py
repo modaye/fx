@@ -570,6 +570,8 @@ class MapExportPreviewPane(QWidget):
                 note_body=panel.note_body,
                 note_heading_px=panel.note_heading_px,
                 note_body_px=panel.note_body_px,
+                sheet_inset=panel.sheet_inset,
+                road_source=panel.road_source,
                 offline_data=str(panel.offline_data) if panel.offline_data else "",
                 allow_network=panel.allow_network,
                 visible_line_keys=visible_lines,
@@ -604,6 +606,7 @@ class MapExportPreviewPane(QWidget):
             show_legend=settings.show_legend,
             note_heading_px=settings.note_heading_px,
             note_body_px=settings.note_body_px,
+            sheet_inset=settings.sheet_inset,
         )
         self._canvas.set_visible_line_keys(settings.visible_line_keys)
         self._canvas.set_visible_place_keys(settings.visible_place_keys)
@@ -634,6 +637,7 @@ class MapExportPreviewPane(QWidget):
             settings.allow_network,
             offline,
             settings.fetch_surroundings,
+            settings.road_source,
         )
 
     def _schedule_preview(self) -> None:
