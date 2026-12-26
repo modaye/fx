@@ -669,16 +669,23 @@ class SheetView:
     rotation: float = 0.0
     """与导出 ``map_rotation`` 相同的逆时针角。走廊放平后拖设施才能对上坐标。"""
 
-    def pixel_to_lonlat(self, x: float, y: float) -> tuple[float, float]:
-        """图像素 → WGS84 经纬度。比例为 0 时返回 ``(0, 0)``。"""
+    def pixel_to_mercator(self, x: float, y: float) -> tuple[float, float]:
+        """图像素 → WGS84 墨卡托米。比例为 0 时返回图幅中心。"""
         if self.scale == 0:
-            return 0.0, 0.0
+            return self.center_x, self.center_y
         rx = (x - self.origin_x) / self.scale
         ry = -(y - self.origin_y) / self.scale
         cos_r = math.cos(self.rotation)
         sin_r = math.sin(self.rotation)
         mercator_x = self.center_x + cos_r * rx + sin_r * ry
         mercator_y = self.center_y - sin_r * rx + cos_r * ry
+        return mercator_x, mercator_y
+
+    def pixel_to_lonlat(self, x: float, y: float) -> tuple[float, float]:
+        """图像素 → WGS84 经纬度。比例为 0 时返回 ``(0, 0)``。"""
+        if self.scale == 0:
+            return 0.0, 0.0
+        mercator_x, mercator_y = self.pixel_to_mercator(x, y)
         lons, lats = mercator_to_lonlat(mercator_x, mercator_y)
         return float(lons[0]), float(lats[0])
 

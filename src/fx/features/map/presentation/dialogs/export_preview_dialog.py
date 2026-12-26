@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.features.map.drawing.tile_sources import TileSource
 from fx.features.map.presentation.drawing import SheetFacts
 from fx.features.map.presentation.dialogs.export_settings_dialog import MapExportSettings, MapExportSettingsPanel
 from fx.features.map.presentation.export_prefs import (
@@ -337,8 +338,15 @@ class MapExportPreviewPane(QWidget):
         facts: SheetFacts | None = None,
         *,
         map_rotation: float = 0.0,
+        basemap: TileSource | None = None,
+        overlay: TileSource | None = None,
+        baked_zoom: int = 0,
+        allow_network: bool = True,
     ) -> None:
-        """显示后台画好的底图，并把线路、地名做成可编辑对象。"""
+        """显示后台画好的底图，并把线路、地名做成可编辑对象。
+
+        放大超过这张图烘进去的瓦片级别后，画布会另取更高一级的底图。
+        """
         image = QImage()
         if not image.loadFromData(payload):
             self.show_preview_error("预览图片无法显示。")
@@ -349,6 +357,12 @@ class MapExportPreviewPane(QWidget):
             self._canvas.set_visible_place_keys(self._session.visible_place_keys)
             self._canvas.set_name_visibility(self._session.name_visibility())
         self._canvas.set_sheet(image, note, facts)
+        self._canvas.set_basemap(
+            basemap,
+            overlay,
+            baked_zoom=baked_zoom,
+            allow_network=allow_network,
+        )
         if self._session is not None:
             self._canvas.set_visible_line_keys(self._session.visible_line_keys)
             self._canvas.set_visible_place_keys(self._session.visible_place_keys)

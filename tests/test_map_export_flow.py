@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Signal
+from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, Qt, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QMenu
 
@@ -212,6 +212,84 @@ def test_worker_reports_failure_for_broken_file(qapp, vfs: VirtualFsService) -> 
     qapp.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
     assert failures, "坏文件没有报错"
     assert failures[0].strip()
+
+
+def test_progressive_preview_with_preloaded_bytes_still_renders(qapp, vfs: VirtualFsService) -> None:
+    """出图页会把文件字节直接交给 worker。这时渐进预览仍要画出第一张图。"""
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    worker = MapExportWorker(
+        vfs,
+        node.id,
+        node.name,
+        ExportOptions(width=500, height=400, basemap=None),
+        data=_KML,
+        fetch_surroundings=False,
+        progressive=True,
+    )
+    result, payload = _run_worker(qapp, worker)
+    image = QImage.fromData(payload)
+    assert not image.isNull()
+    assert (image.width(), image.height()) == (500, 400)
+    assert result.feature_count == 3
+
+
+def test_progressive_preview_shows_local_sheet_before_surroundings(qapp, vfs: VirtualFsService, monkeypatch) -> None:
+    """框选预览要先交出能看的图，不能等周边要素全部取完才第一次显示。"""
+    import time
+
+    from fx.features.map.domain.context import ContextBundle
+
+    started = {"fetch": 0.0}
+
+    def slow_fetch(*_args, **kwargs):
+        if kwargs.get("allow_network", True):
+            started["fetch"] = time.monotonic()
+            time.sleep(1.2)
+        return ContextBundle.empty("test")
+
+    monkeypatch.setattr(
+        "fx.features.map.presentation.workers.map_export_worker.fetch_context",
+        slow_fetch,
+    )
+    folder = vfs.create_folder(ROOT_NODE_ID, "地图")
+    node = vfs.create_file(folder.id, "工程.ovkml", _KML)
+    worker = MapExportWorker(
+        vfs,
+        node.id,
+        node.name,
+        ExportOptions(width=500, height=400, basemap=None),
+        fetch_surroundings=True,
+        allow_network=True,
+        progressive=True,
+    )
+    partials: list[float] = []
+    finished: list[float] = []
+    failures: list[str] = []
+    # 直接连接记的是发出时刻。排队到主线程时，慢查询可能已经开始了。
+    worker.partial_ok.connect(
+        lambda *_args: partials.append(time.monotonic()),
+        Qt.ConnectionType.DirectConnection,
+    )
+    worker.finished_ok.connect(
+        lambda *_args: finished.append(time.monotonic()),
+        Qt.ConnectionType.DirectConnection,
+    )
+    worker.failed.connect(failures.append)
+    worker.start()
+    timer = QElapsedTimer()
+    timer.start()
+    while timer.elapsed() < 20_000 and worker.isRunning():
+        qapp.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 30)
+    worker.wait(5000)
+    qapp.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+    if failures:
+        pytest.fail(failures[0])
+    assert partials, "预览没有先给出可显示的图"
+    assert finished, "预览没有完成"
+    assert started["fetch"] > 0
+    assert partials[0] < started["fetch"]
+    assert partials[0] < finished[0]
 
 
 def test_export_writes_back_to_vfs(qapp, vfs: VirtualFsService) -> None:

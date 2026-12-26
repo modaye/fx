@@ -100,6 +100,112 @@ def test_shared_g_and_s_ref_stays_national() -> None:
     )
 
 
+def _named_way(way_id: int, tags: dict[str, str], lon: float) -> dict[str, object]:
+    """一条很短的路，用来核对国道、省道写出来的名字。"""
+    return {
+        "type": "way",
+        "id": way_id,
+        "tags": tags,
+        "geometry": [
+            {"lon": lon, "lat": 31.560},
+            {"lon": lon + 0.002, "lat": 31.560},
+        ],
+    }
+
+
+def test_national_and_provincial_labels_use_route_numbers() -> None:
+    """国道、省道只写 G/S 编号。江南大道、滨江路是城区路名，不能当成这两层的名字。"""
+    payload = {
+        "elements": [
+            _named_way(1, {"highway": "trunk", "ref": "G347", "name": "江南大道"}, 105.956),
+            _named_way(2, {"highway": "trunk", "ref": "G212", "name": "滨江路"}, 105.980),
+            _named_way(3, {"highway": "primary", "ref": "S304", "name": "江南大道"}, 105.966),
+            _named_way(4, {"highway": "trunk", "ref": "G212;S206", "name": "七里大道"}, 105.990),
+            _named_way(5, {"highway": "secondary", "name": "滨江南路"}, 105.970),
+        ]
+    }
+    bundle = parse_overpass_payload(payload)
+    names = {(feature.category, feature.name) for feature in bundle.features}
+    assert (ContextCategory.NATIONAL, "G347") in names
+    assert (ContextCategory.NATIONAL, "G212") in names
+    assert (ContextCategory.PROVINCIAL, "S304") in names
+    shown = {feature.name for feature in bundle.features if feature.category in {ContextCategory.NATIONAL, ContextCategory.PROVINCIAL}}
+    assert "江南大道" not in shown
+    assert "滨江路" not in shown
+    assert "七里大道" not in shown
+    city = [feature for feature in bundle.features if feature.name == "滨江南路"]
+    assert city and all(feature.category is ContextCategory.COUNTY for feature in city)
+
+
+def test_route_relation_marks_untagged_member_as_national() -> None:
+    """线路关系里的国道成员，即使路上没写 G 编号，也要画成国道。"""
+    payload = {
+        "elements": [
+            {
+                "type": "way",
+                "id": 544199857,
+                "tags": {"highway": "trunk"},
+                "geometry": [
+                    {"lon": 105.972, "lat": 31.569},
+                    {"lon": 105.968, "lat": 31.568},
+                ],
+            },
+            {
+                "type": "relation",
+                "id": 20295509,
+                "tags": {"type": "route", "route": "road", "ref": "G347", "name": "347国道"},
+                "members": [{"type": "way", "ref": 544199857, "role": ""}],
+            },
+        ]
+    }
+    bundle = parse_overpass_payload(payload)
+    national = [feature for feature in bundle.features if feature.category is ContextCategory.NATIONAL]
+    assert len(national) == 1
+    assert national[0].name == "G347"
+    assert national[0].id == "way/544199857"
+
+
+def test_online_fetch_skips_cache_without_route_relations(tmp_path, monkeypatch) -> None:
+    """旧缓存没有线路关系时，联网要重新查，不能继续用断开的国道。"""
+    import json
+
+    from fx.features.map.infrastructure.map_context import overpass
+
+    cache_file = tmp_path / "old.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "elements": [
+                    {
+                        "type": "way",
+                        "id": 1,
+                        "tags": {"highway": "trunk", "ref": "G347"},
+                        "geometry": [
+                            {"lon": 105.95, "lat": 31.56},
+                            {"lon": 105.96, "lat": 31.56},
+                        ],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(overpass, "_cache_path", lambda _bounds: cache_file)
+    monkeypatch.setattr(overpass, "_read_covering_cache", lambda *_args, **_kwargs: None)
+    asked: list[str] = []
+
+    def _fail(query: str, **_kwargs):
+        asked.append(query)
+        return None
+
+    monkeypatch.setattr(overpass, "_request_overpass", _fail)
+    bundle = overpass.fetch_context((105.94, 31.55, 105.97, 31.57), allow_network=True)
+    assert asked
+    assert any(feature.name == "G347" for feature in bundle.features)
+    offline = overpass.fetch_context((105.94, 31.55, 105.97, 31.57), allow_network=False)
+    assert any(feature.name == "G347" for feature in offline.features)
+
+
 def test_named_rivers_keep_only_the_main_stem() -> None:
     """多条有名长河并存时，河流层只留最长的主干，其余进溪流。"""
     payload = {

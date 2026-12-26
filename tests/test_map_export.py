@@ -116,7 +116,9 @@ def test_query_asks_for_each_context_category() -> None:
     assert 'waterway"="river' in query
     assert 'highway"~"^(motorway' in query
     assert 'place"~"^(village' in query
+    assert 'relation["type"="route"]' in query
     assert "out geom;" in query
+    assert "out body;" in query
 
 
 def test_query_expands_degenerate_bounds() -> None:

@@ -358,6 +358,7 @@ def test_cache_takes_precedence_over_offline(tmp_path: Path, monkeypatch) -> Non
     cache_file.write_text(
         json.dumps(
             {
+                "fx_route_relations": True,
                 "elements": [
                     {
                         "type": "way",

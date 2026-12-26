@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSizeF, Qt, Signal
@@ -22,6 +23,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QTransform,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -45,6 +47,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.features.map.application.api import covering_tiles, zoom_for_scale
+from fx.features.map.drawing.tile_sources import TileSource
+from fx.features.map.presentation.widgets.tile_layer import XyzTileLayer
 from fx.features.map.presentation.drawing import (
     _legend_geom,
     _note_layout,
@@ -118,6 +123,8 @@ _ZOOM_STEP = 1.15
 _MIN_ZOOM_FACTOR = 0.5
 _MAX_ZOOM_FACTOR = 8.0
 _FONT = "Microsoft YaHei"
+_PAN_SCENE_MARGIN = 4.0
+"""场景比图幅四周各扩这么多倍。图幅高度还没超出窗口时，上下拖也不会被 Qt 居中拽回去。"""
 
 
 def _context_menu_global_pos(event) -> QPoint:  # noqa: ANN001
@@ -480,7 +487,7 @@ class _FrameLayer(QGraphicsItem):
         super().__init__()
         self._size = QSizeF(1, 1)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-        self.setZValue(1)
+        self.setZValue(0.5)
 
     def set_sheet(self, width: int, height: int) -> None:
         self.prepareGeometryChange()
@@ -490,8 +497,70 @@ class _FrameLayer(QGraphicsItem):
     def boundingRect(self) -> QRectF:  # noqa: N802
         return QRectF(0, 0, self._size.width(), self._size.height())
 
+    def shape(self) -> QPainterPath:  # noqa: N802
+        """只占边框本身，图幅内部留给线路和空白处拖动。"""
+        width = self._size.width()
+        height = self._size.height()
+        path = QPainterPath()
+        if width < 40 or height < 40:
+            path.addRect(self.boundingRect())
+            return path
+        outer = QPainterPath()
+        outer.addRect(QRectF(8, 8, width - 16, height - 16))
+        inner = QPainterPath()
+        inner.addRect(QRectF(18, 18, width - 36, height - 36))
+        return outer.subtracted(inner)
+
     def paint(self, painter: QPainter, _option, _widget=None) -> None:  # noqa: ANN001, N802
         _paint_sheet_border(painter, int(self._size.width()), int(self._size.height()))
+
+
+class _LiveBasemapItem(QGraphicsItem):
+    """放大后盖在旧底图上的高清瓦片。
+
+    画在线路区里，不接收鼠标。瓦片按屏幕需要的级别重取，
+    再顺着当前视图变换贴上去，所以不会跟着旧图一起被拉糊。
+    """
+
+    def __init__(self, canvas: ExportPreviewCanvas) -> None:
+        super().__init__()
+        self._canvas = canvas
+        self._rect = QRectF()
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setZValue(0.2)
+
+    def set_sheet(self, width: float, height: float) -> None:
+        """图幅换了尺寸时，高清层跟着铺满线路所在的那一块。"""
+        self.prepareGeometryChange()
+        facts = self._canvas.sheet_facts()
+        if facts is None:
+            self._rect = QRectF(0.0, 0.0, max(width, 1.0), max(height, 1.0))
+            return
+        left, top, content_width, content_height = facts.content
+        self._rect = QRectF(left, top, content_width, content_height)
+
+    def boundingRect(self) -> QRectF:  # noqa: N802
+        return self._rect
+
+    def paint(self, painter: QPainter, _option, _widget=None) -> None:  # noqa: ANN001, N802
+        canvas = self._canvas
+        if not canvas.live_basemap_active():
+            return
+        keys = canvas.visible_live_tiles()
+        layer = canvas.tile_layer()
+        if layer is None or not keys or self._rect.isEmpty():
+            return
+        painter.save()
+        painter.setClipRect(self._rect, Qt.ClipOperation.IntersectClip)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        scene = canvas.mercator_to_scene()
+        layer.prefetch(keys)
+        layer.paint(painter, scene, keys, combine=True)
+        overlay = canvas.overlay_layer()
+        if overlay is not None:
+            overlay.prefetch(keys)
+            overlay.paint(painter, scene, keys, combine=True)
+        painter.restore()
 
 
 class ExportPreviewCanvas(QGraphicsView):
@@ -579,6 +648,14 @@ class ExportPreviewCanvas(QGraphicsView):
         self._map = QGraphicsPixmapItem()
         self._map.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self._map.setZValue(0)
+        self._basemap_source: TileSource | None = None
+        self._overlay_source: TileSource | None = None
+        self._baked_zoom = 0
+        self._basemap_network = True
+        self._tile_layer: XyzTileLayer | None = None
+        self._overlay_layer: XyzTileLayer | None = None
+        self._live_tiles = _LiveBasemapItem(self)
+        self._live_tiles.setZValue(0.2)
         self._frame = _FrameLayer()
         self._title = _TitleLayer()
         self._note_item = _NoteLayer()
@@ -586,7 +663,7 @@ class ExportPreviewCanvas(QGraphicsView):
         self._north = _NorthArrowLayer()
         self._north.set_size(56.0)
         self._legend.set_cells(self._shown_legend_cells())
-        for item in (self._map, self._frame, self._title, self._note_item, self._legend, self._north):
+        for item in (self._map, self._live_tiles, self._frame, self._title, self._note_item, self._legend, self._north):
             self._scene.addItem(item)
         self._title.hide()
         self._note_item.hide()
@@ -616,16 +693,19 @@ class ExportPreviewCanvas(QGraphicsView):
         self._note = note
         self._user_adjusted = False
         self._map.setPixmap(QPixmap.fromImage(image))
-        self._scene.setSceneRect(0, 0, image.width(), image.height())
+        pad = max(image.width(), image.height(), 1) * _PAN_SCENE_MARGIN
+        self._scene.setSceneRect(QRectF(-pad, -pad, image.width() + pad * 2, image.height() + pad * 2))
         self._frame.set_sheet(image.width(), image.height())
         self._frame.show()
         self._sync_layers(anchors)
         if not self._north.user_moved and self._remembered_north is not None:
             self.restore_north_center(self._remembered_north)
+        self._live_tiles.set_sheet(image.width(), image.height())
         self._fit()
         if self._remembered_view is not None:
             # 记住过视图就按上次的位置和缩放显示，免得每次重画都跳回整图。
             self.apply_view_state(self._remembered_view)
+        self._refresh_live_tiles()
         self.viewport().update()
 
     def set_note(self, note: str) -> None:
@@ -978,6 +1058,8 @@ class ExportPreviewCanvas(QGraphicsView):
         super().resizeEvent(event)
         if self.has_image() and not self._user_adjusted:
             self._fit()
+        else:
+            self._refresh_live_tiles()
 
     def _moved_anchors(self) -> dict[str, tuple[float, float] | None]:
         if self._image.isNull():
@@ -1080,7 +1162,9 @@ class ExportPreviewCanvas(QGraphicsView):
             )
         self._style_reference_width = new_width
         self._facts = facts
+        self._live_tiles.set_sheet(self._image.width(), self._image.height())
         self._rebuild_facts()
+        self._refresh_live_tiles()
         if not self._annotation_bound:
             self._restore_markers(markers)
         self._restore_texts(texts)
@@ -1426,11 +1510,26 @@ class ExportPreviewCanvas(QGraphicsView):
         if self.viewport().mouseGrabber() is self.viewport():
             self.viewport().releaseMouse()
 
-    def _movable_at(self, pos: QPointF, *, allow_line_label: bool = False) -> QGraphicsItem | None:
-        """光标下可拖的对象。线路名称默认不算，避免挡住平移。"""
-        for item in self.items(QPoint(int(pos.x()), int(pos.y()))):
+    def _items_at(self, view_pos: QPointF) -> list[QGraphicsItem]:
+        """
+        光标下真正命中外形的对象。
+
+        ``QGraphicsView.items`` 会把线路外接矩形里的空白也算进去。
+        这里再按 ``shape()`` 收一次，空白处才能继续拖动画布。
+        """
+        point = QPoint(int(view_pos.x()), int(view_pos.y()))
+        scene = self.mapToScene(point)
+        hits: list[QGraphicsItem] = []
+        for item in self.items(point):
             if not item.isVisible():
                 continue
+            if item.shape().contains(item.mapFromScene(scene)):
+                hits.append(item)
+        return hits
+
+    def _movable_at(self, pos: QPointF, *, allow_line_label: bool = False) -> QGraphicsItem | None:
+        """光标下可拖的对象。线路名称默认不算，避免挡住平移。"""
+        for item in self._items_at(pos):
             if not (item.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable):
                 continue
             if isinstance(item, FactLabelItem) and not allow_line_label:
@@ -1459,6 +1558,169 @@ class ExportPreviewCanvas(QGraphicsView):
         self.resetTransform()
         self.translate(self._origin.x(), self._origin.y())
         self.scale(self._scale, self._scale)
+        # 场景比图幅大，滚动条会自己偏一截。位置只认上面的变换，滚动条固定在 0。
+        self.horizontalScrollBar().setValue(0)
+        self.verticalScrollBar().setValue(0)
+        self._apply_mark_scale()
+        self._refresh_live_tiles()
+
+    def set_basemap(
+        self,
+        basemap: TileSource | None,
+        overlay: TileSource | None,
+        *,
+        baked_zoom: int = 0,
+        allow_network: bool = True,
+    ) -> None:
+        """记下当前底图。放大后按屏幕比例另取更高一级的瓦片。"""
+        self._baked_zoom = max(0, int(baked_zoom))
+        self._basemap_network = bool(allow_network)
+        same_source = (
+            basemap == self._basemap_source
+            and overlay == self._overlay_source
+            and self._tile_layer is not None
+            and self._tile_layer.allow_network == self._basemap_network
+        )
+        if same_source or (basemap is None and self._tile_layer is None and overlay is None):
+            self._basemap_source = basemap
+            self._overlay_source = overlay
+            self._refresh_live_tiles()
+            return
+        self._shutdown_tile_layers()
+        self._basemap_source = basemap
+        self._overlay_source = overlay
+        if basemap is not None:
+            self._tile_layer = XyzTileLayer(self, source=basemap, allow_network=self._basemap_network)
+            self._tile_layer.tiles_ready.connect(self._on_live_tiles_ready)
+        if overlay is not None:
+            self._overlay_layer = XyzTileLayer(self, source=overlay, allow_network=self._basemap_network)
+            self._overlay_layer.tiles_ready.connect(self._on_live_tiles_ready)
+        self._live_tiles.set_sheet(self._image.width(), self._image.height())
+        self._refresh_live_tiles()
+
+    def live_basemap_zoom(self) -> int:
+        """当前屏幕比例需要的瓦片级别。没有底图或事实时返回 0。"""
+        if self._basemap_source is None or self._facts is None or self._facts.view.scale <= 0:
+            return 0
+        screen_scale = self._facts.view.scale * max(self._scale, 1e-9)
+        return self._basemap_source.clamp_zoom(zoom_for_scale(screen_scale))
+
+    def live_basemap_active(self) -> bool:
+        """屏幕上的图已经比出图时的瓦片更细，这时才盖上高清层。"""
+        return self._needs_live_tiles()
+
+    def tile_layer(self) -> XyzTileLayer | None:
+        """当前高清底图层。没有底图时为空。"""
+        return self._tile_layer
+
+    def overlay_layer(self) -> XyzTileLayer | None:
+        """当前高清注记层。"""
+        return self._overlay_layer
+
+    def visible_live_tiles(self) -> list[tuple[int, int, int]]:
+        """视口里线路区当前需要的瓦片。"""
+        return self._visible_live_tiles()
+
+    def _needs_live_tiles(self) -> bool:
+        """屏幕上的图已经比出图时的瓦片更细，继续用旧图会发糊。"""
+        if self._tile_layer is None or self._facts is None:
+            return False
+        needed = self.live_basemap_zoom()
+        if self._baked_zoom <= 0:
+            return needed > 0
+        return needed > self._baked_zoom
+
+    def _refresh_live_tiles(self) -> None:
+        """按当前视口预取瓦片，并让高清层决定要不要盖住旧底图。"""
+        self._live_tiles.prepareGeometryChange()
+        self._live_tiles.update()
+        if not self._needs_live_tiles():
+            return
+        keys = self._visible_live_tiles()
+        if self._tile_layer is not None:
+            self._tile_layer.prefetch(keys)
+        if self._overlay_layer is not None:
+            self._overlay_layer.prefetch(keys)
+
+    def _on_live_tiles_ready(self) -> None:
+        self._live_tiles.update()
+        self.viewport().update()
+
+    def _visible_live_tiles(self) -> list[tuple[int, int, int]]:
+        """视口里线路区覆盖到的瓦片。"""
+        bounds = self._visible_content_mercator()
+        if bounds is None or self._basemap_source is None:
+            return []
+        return covering_tiles(
+            bounds,
+            self.live_basemap_zoom(),
+            limit=160,
+            gcj_grid=self._basemap_source.grid.needs_correction,
+        )
+
+    def _visible_content_mercator(self) -> tuple[float, float, float, float] | None:
+        """当前看得见的线路区，换成墨卡托外包。"""
+        if self._facts is None or self._scale <= 0:
+            return None
+        left, top, width, height = self._facts.content
+        view_left = (0.0 - self._origin.x()) / self._scale
+        view_top = (0.0 - self._origin.y()) / self._scale
+        view_right = (self.width() - self._origin.x()) / self._scale
+        view_bottom = (self.height() - self._origin.y()) / self._scale
+        x0 = max(left, min(view_left, view_right))
+        y0 = max(top, min(view_top, view_bottom))
+        x1 = min(left + width, max(view_left, view_right))
+        y1 = min(top + height, max(view_top, view_bottom))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        # 边缘多留一点，避免视口边上缺一块瓦片。
+        pad = 8.0
+        corners = (
+            (x0 - pad, y0 - pad),
+            (x1 + pad, y0 - pad),
+            (x0 - pad, y1 + pad),
+            (x1 + pad, y1 + pad),
+        )
+        xs: list[float] = []
+        ys: list[float] = []
+        for image_x, image_y in corners:
+            merc_x, merc_y = self._facts.view.pixel_to_mercator(image_x, image_y)
+            xs.append(merc_x)
+            ys.append(merc_y)
+        if not xs:
+            return None
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def mercator_to_scene(self) -> QTransform:
+        """墨卡托米 → 预览图像素。高清瓦片先落到图面上，再由视图放大。"""
+        view = self._facts.view if self._facts is not None else None
+        if view is None or view.scale == 0:
+            return QTransform()
+        # 与 SheetView.lonlat_to_pixel 同一套：先减中心、再按出图旋转，最后落到图像素。
+        # x' = origin_x + scale * (cos*(x-cx) - sin*(y-cy))
+        # y' = origin_y - scale * (sin*(x-cx) + cos*(y-cy))
+        cos_r = math.cos(view.rotation)
+        sin_r = math.sin(view.rotation)
+        a = view.scale * cos_r
+        b = -view.scale * sin_r
+        c = view.origin_x - view.scale * (cos_r * view.center_x - sin_r * view.center_y)
+        d = -view.scale * sin_r
+        e = -view.scale * cos_r
+        f = view.origin_y + view.scale * (sin_r * view.center_x + cos_r * view.center_y)
+        return QTransform(a, d, b, e, c, f)
+
+    def mercator_to_viewport(self) -> QTransform:
+        """墨卡托米 → 视口像素。用来核对高清瓦片有没有跟线路落在同一处。"""
+        canvas = QTransform(self._scale, 0.0, 0.0, self._scale, self._origin.x(), self._origin.y())
+        return self.mercator_to_scene() * canvas
+
+    def _shutdown_tile_layers(self) -> None:
+        for layer in (self._tile_layer, self._overlay_layer):
+            if layer is not None:
+                layer.shutdown()
+                layer.deleteLater()
+        self._tile_layer = None
+        self._overlay_layer = None
 
     def _style_pairs(self) -> dict[str, tuple[str, float]]:
         return {key: (style.color, style.width) for key, style in self._styles.items()}
@@ -1489,6 +1751,7 @@ class ExportPreviewCanvas(QGraphicsView):
             return
         left, top, content_width, content_height = facts.content
         root = FactClipItem(QRectF(left, top, content_width, content_height))
+        root.setZValue(1.1)
         self._scene.addItem(root)
         self._fact_root = root
         fallback = resolved_line_styles((), self._legend_cells)
@@ -1555,6 +1818,7 @@ class ExportPreviewCanvas(QGraphicsView):
             mark.setVisible(not place.level or place.level in self._visible_place_keys)
         self._apply_line_visibility()
         self._place_annotation_lines()
+        self._apply_mark_scale()
 
     def _clear_annotation_line_items(self) -> None:
         """从图面上拿掉手绘折线图层，源数据留着，换图后再叠。"""
@@ -1593,9 +1857,8 @@ class ExportPreviewCanvas(QGraphicsView):
 
     def _annotation_line_at(self, view_pos: QPointF) -> AnnotationLineItem | None:
         """光标下的手绘折线。点在长度文字上也算。"""
-        point = QPoint(int(view_pos.x()), int(view_pos.y()))
-        for item in self.items(point):
-            if isinstance(item, AnnotationLineItem) and item.isVisible():
+        for item in self._items_at(view_pos):
+            if isinstance(item, AnnotationLineItem):
                 return item
         return None
 
@@ -1677,10 +1940,22 @@ class ExportPreviewCanvas(QGraphicsView):
                 pen = item.pen()
                 pen.setColor(QColor(style.color))
                 pen.setWidthF(max(style.width, 0.6))
+                item.prepareGeometryChange()
                 item.setPen(pen)
         self._legend.set_styles(self._style_pairs())
         self._refresh_custom_icons()
         self._apply_line_visibility()
+
+    def _apply_mark_scale(self) -> None:
+        """路名、地名和地名符号按屏幕大小画，不随预览放大一起变大。"""
+        view_scale = self._scale if self._scale > 1e-6 else 1.0
+        for label in self._line_labels:
+            label.set_view_scale(view_scale)
+        if self._fact_root is None:
+            return
+        for child in self._fact_root.childItems():
+            if isinstance(child, PlaceMarkItem):
+                child.set_view_scale(view_scale)
 
     def _apply_line_visibility(self) -> None:
         """按图例勾选隐藏线路；名称是否写出另看名称树。"""
@@ -1835,9 +2110,7 @@ class ExportPreviewCanvas(QGraphicsView):
 
     def _selectable_content_at(self, view_pos: QPointF) -> QGraphicsItem | None:
         """光标下可选中、但未必可拖的线路或地名。"""
-        for item in self.items(QPoint(int(view_pos.x()), int(view_pos.y()))):
-            if not item.isVisible():
-                continue
+        for item in self._items_at(view_pos):
             if isinstance(item, (FactLineItem, PlaceMarkItem)) and (
                 item.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
             ):
@@ -2278,8 +2551,8 @@ class ExportPreviewCanvas(QGraphicsView):
             self.edits_changed.emit()
 
     def _text_at(self, view_pos: QPointF) -> FreeTextItem | None:
-        for item in self.items(QPoint(int(view_pos.x()), int(view_pos.y()))):
-            if isinstance(item, FreeTextItem) and item.isVisible():
+        for item in self._items_at(view_pos):
+            if isinstance(item, FreeTextItem):
                 return item
         return None
 

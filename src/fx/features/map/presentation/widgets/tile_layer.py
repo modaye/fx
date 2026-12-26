@@ -45,6 +45,7 @@ from fx.features.map.drawing.tile_sources import (
     ESRI_WORLD_IMAGERY,
     TileGrid,
     TileSource,
+    format_tile_url,
 )
 
 __all__ = ["XyzTileLayer", "tile_draw_transform", "tile_world_quad"]
@@ -136,6 +137,7 @@ class XyzTileLayer(QObject):
         source: TileSource | None = None,
         url_template: str | None = None,
         cache_dir: Path | None = None,
+        allow_network: bool = True,
     ) -> None:
         super().__init__(parent)
         self._source = source if source is not None else (
@@ -170,6 +172,7 @@ class XyzTileLayer(QObject):
         self._queue: deque[tuple[int, int, int]] = deque()
         self._queued: set[tuple[int, int, int]] = set()
         self._alive = True
+        self._allow_network = bool(allow_network)
         self._network = QNetworkAccessManager(self)
         if parent is not None:
             parent.destroyed.connect(self.shutdown)
@@ -178,6 +181,11 @@ class XyzTileLayer(QObject):
     def source(self) -> TileSource:
         """当前数据源。"""
         return self._source
+
+    @property
+    def allow_network(self) -> bool:
+        """关掉后只读磁盘缓存，不再发起下载。"""
+        return self._allow_network
 
     @property
     def attribution(self) -> str:
@@ -218,9 +226,19 @@ class XyzTileLayer(QObject):
             self._queued.add(key)
         self._pump()
 
-    def paint(self, painter: QPainter, view: QTransform, keys: list[tuple[int, int, int]]) -> int:
+    def paint(
+        self,
+        painter: QPainter,
+        view: QTransform,
+        keys: list[tuple[int, int, int]],
+        *,
+        combine: bool = False,
+    ) -> int:
         """
         贴上已在内存中的瓦片。缺的格子若上一级已经有，就用上一级顶着，避免缩放时闪白。
+
+        ``combine`` 为真时，瓦片变换叠在画笔现有变换上。出图预览的场景项已经带着视图缩放，
+        必须这样贴，高清瓦片才会跟着线路一起放大，而不是被画到视口的错误位置。
 
         返回实际画上的张数。
         """
@@ -243,10 +261,10 @@ class XyzTileLayer(QObject):
         previous_opacity = painter.opacity()
         painter.setOpacity(previous_opacity * self._source.opacity)
         for key in dict.fromkeys(parents):
-            self._draw(painter, view, key)
+            self._draw(painter, view, key, combine=combine)
             drawn += 1
         for key in children:
-            self._draw(painter, view, key)
+            self._draw(painter, view, key, combine=combine)
             drawn += 1
         painter.setOpacity(previous_opacity)
         painter.restore()
@@ -264,13 +282,23 @@ class XyzTileLayer(QObject):
                 return False
         return all(key in self._failed for key in keys)
 
-    def _draw(self, painter: QPainter, view: QTransform, key: tuple[int, int, int]) -> None:
+    def _draw(
+        self,
+        painter: QPainter,
+        view: QTransform,
+        key: tuple[int, int, int],
+        *,
+        combine: bool = False,
+    ) -> None:
         pixmap = self._memory.get(key)
         if pixmap is None or pixmap.isNull():
             return
         self._memory.move_to_end(key)
         zoom, tx, ty = key
         west, _south, east, north = tile_mercator_bounds(tx, ty, zoom)
+        # 每张瓦片单独换变换。叠在场景变换上时，上一张的变换不能带到下一张，
+        # 否则后面的瓦片会越画越偏，只剩边角一块露在图外。
+        painter.save()
         painter.setTransform(
             tile_draw_transform(
                 view,
@@ -281,9 +309,11 @@ class XyzTileLayer(QObject):
                 tx=tx,
                 ty=ty,
                 zoom=zoom,
-            )
+            ),
+            combine,
         )
         painter.drawPixmap(0, 0, pixmap)
+        painter.restore()
 
     def _cancel_outside(self, wanted: set[tuple[int, int, int]]) -> None:
         kept: deque[tuple[int, int, int]] = deque()
@@ -300,7 +330,7 @@ class XyzTileLayer(QObject):
                 reply.deleteLater()
 
     def _pump(self) -> None:
-        if not self._alive:
+        if not self._alive or not self._allow_network:
             return
         while self._queue and len(self._inflight) < _MAX_INFLIGHT:
             key = self._queue.popleft()
@@ -311,7 +341,7 @@ class XyzTileLayer(QObject):
 
     def _start(self, key: tuple[int, int, int]) -> None:
         zoom, tx, ty = key
-        url = self._url_template.format(z=zoom, x=tx, y=ty)
+        url = format_tile_url(self._source, zoom, tx, ty)
         request = QNetworkRequest(QUrl(url))
         request.setRawHeader(b"User-Agent", _USER_AGENT.encode("ascii"))
         request.setTransferTimeout(8000)

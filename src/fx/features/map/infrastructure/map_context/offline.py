@@ -44,6 +44,9 @@ from fx.features.map.infrastructure.map_context.overpass import (
     _category_of,
     _element_geometry,
     _tag_is_tunnel,
+    context_display_name,
+    route_refs_by_way,
+    tags_with_route_ref,
 )
 from fx.features.map.infrastructure.ovital.model import GeometryKind, MapPart
 
@@ -98,15 +101,6 @@ def _category_from_properties(properties: dict[str, Any], *, geometry_type: str 
     # 复用在线模式的判定：把 properties 当成 tags 传给同一个函数。
     # 这样两边的分类规则只有一处定义，不会出现"同一份数据两种来源不同结果"。
     return _category_of({"type": osm_type, "tags": properties})
-
-
-def _feature_name(properties: dict[str, Any]) -> str:
-    """取要素名称：优先中文名，其次通用名，最后道路编号。"""
-    for key in ("name:zh", "name", "ref"):
-        value = properties.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
 
 
 # ---------------------------------------------------------------- 坐标解析
@@ -282,7 +276,7 @@ def _read_geojson(payload: dict[str, Any]) -> list[ContextFeature]:
                 id=str(item.get("id") or f"local/{index}"),
                 category=category,
                 parts=parts,
-                name=_feature_name(properties),
+                name=context_display_name(category, properties),
                 place=place if isinstance(place, str) else "",
                 tunnel=_tag_is_tunnel(properties),
             )
@@ -298,10 +292,13 @@ def _read_osm_json(payload: dict[str, Any]) -> list[ContextFeature]:
     保证同一份数据两种来源解析结果一致。
     """
     features: dict[str, ContextFeature] = {}
-    for element in payload.get("elements") or ():
-        if not isinstance(element, dict):
-            continue
-        category = _category_of(element)
+    elements = [element for element in (payload.get("elements") or ()) if isinstance(element, dict)]
+    route_refs = route_refs_by_way(elements)
+    for element in elements:
+        tags = tags_with_route_ref(element, route_refs)
+        classified = dict(element)
+        classified["tags"] = tags
+        category = _category_of(classified)
         if category is None:
             continue
         geometry = _element_geometry(element)
@@ -309,8 +306,7 @@ def _read_osm_json(payload: dict[str, Any]) -> list[ContextFeature]:
             continue
         element_type = element.get("type", "way")
         feature_id = f"local/{element_type}/{element.get('id')}"
-        tags = element.get("tags") or {}
-        name = tags.get("name:zh") or tags.get("name") or tags.get("ref") or ""
+        name = context_display_name(category, tags)
         place = str(tags.get("place") or "")
         tunnel = _tag_is_tunnel(tags)
         existing = features.get(feature_id)
