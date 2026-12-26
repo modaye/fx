@@ -88,9 +88,44 @@ class MainWindowChrome:
         ws_menu.addAction("导入工作空间备份…", self._workspace_actions.import_backup)
 
         view_menu = bar.addMenu("视图")
-        view_menu.addAction("左右分栏", self._docs.split_horizontal)
-        view_menu.addAction("上下分栏", self._docs.split_vertical)
-        view_menu.addAction("在另一侧打开当前页", self._open_current_in_other_pane)
+        act_split_right = QAction("左右分栏", self._window)
+        act_split_right.setShortcut(QKeySequence("Ctrl+\\"))
+        act_split_right.setStatusTip("左右拆成两栏；尚未分栏时把当前页移到右侧")
+        act_split_right.triggered.connect(self._docs.split_horizontal)
+        view_menu.addAction(act_split_right)
+
+        act_split_down = QAction("上下分栏", self._window)
+        act_split_down.setShortcut(QKeySequence("Ctrl+Alt+\\"))
+        act_split_down.setStatusTip("上下拆成两栏；尚未分栏时把当前页移到下侧")
+        act_split_down.triggered.connect(self._docs.split_vertical)
+        view_menu.addAction(act_split_down)
+
+        act_move = QAction("将当前页移到另一侧", self._window)
+        act_move.setShortcut(QKeySequence("Ctrl+Alt+Right"))
+        act_move.setStatusTip("把当前页移到另一栏；同一节点仍只保留一份视图")
+        act_move.triggered.connect(self._open_current_in_other_pane)
+        view_menu.addAction(act_move)
+
+        act_toggle = QAction("切换分栏方向", self._window)
+        act_toggle.setStatusTip("在左右分栏与上下分栏之间切换")
+        act_toggle.triggered.connect(self._docs.toggle_split_orientation)
+        view_menu.addAction(act_toggle)
+
+        act_close_split = QAction("关闭分栏", self._window)
+        act_close_split.setStatusTip("把另一栏的页移回主栏，回到单栏")
+        act_close_split.triggered.connect(self._docs.close_split)
+        view_menu.addAction(act_close_split)
+
+        view_menu.addSeparator()
+        act_focus_primary = QAction("聚焦主栏", self._window)
+        act_focus_primary.setShortcut(QKeySequence("Ctrl+1"))
+        act_focus_primary.triggered.connect(self._docs.focus_primary_group)
+        view_menu.addAction(act_focus_primary)
+
+        act_focus_secondary = QAction("聚焦另一栏", self._window)
+        act_focus_secondary.setShortcut(QKeySequence("Ctrl+2"))
+        act_focus_secondary.triggered.connect(self._docs.focus_secondary_group)
+        view_menu.addAction(act_focus_secondary)
 
         settings_menu = bar.addMenu("设置")
         self._settings.add_menu_items(settings_menu)
@@ -146,6 +181,17 @@ class MainWindowChrome:
         a_nav.setToolTip("切换到导航面板页（快捷入口）")
         a_nav.triggered.connect(self._open_navigation_tab)
         tb.addAction(a_nav)
+
+        tb.addSeparator()
+        a_split_right = QAction(Icons.split_right(), "左右分栏", self._window)
+        a_split_right.setToolTip("左右拆成两栏（Ctrl+\\）")
+        a_split_right.triggered.connect(self._docs.split_horizontal)
+        tb.addAction(a_split_right)
+
+        a_split_down = QAction(Icons.split_down(), "上下分栏", self._window)
+        a_split_down.setToolTip("上下拆成两栏（Ctrl+Alt+\\）")
+        a_split_down.triggered.connect(self._docs.split_vertical)
+        tb.addAction(a_split_down)
 
         tb.addSeparator()
         tb.addWidget(WorkspaceFilterBox(self._window, self._window))

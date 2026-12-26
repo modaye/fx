@@ -131,6 +131,28 @@ class Icons:
         )
 
     @staticmethod
+    def split_right() -> QIcon:
+        """左右分栏。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_C}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <line x1="12" y1="4" x2="12" y2="20"/>
+        </svg>'''
+        )
+
+    @staticmethod
+    def split_down() -> QIcon:
+        """上下分栏。"""
+        return icon_from_svg_string(
+            f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+            stroke="{_C}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+        </svg>'''
+        )
+
+    @staticmethod
     def navigation_panel() -> QIcon:
         """导航面板（九宫格快捷入口）。"""
         return icon_from_svg_string(

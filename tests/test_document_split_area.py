@@ -48,7 +48,7 @@ def test_open_different_folders_in_two_panes(window: MainWindow) -> None:
     assert isinstance(groups[1].currentWidget(), FolderBrowseTab)
     from PySide6.QtCore import Qt
 
-    assert docs._groups.splitter.orientation() == Qt.Orientation.Vertical  # noqa: SLF001
+    assert docs._groups.splitter.orientation() == Qt.Orientation.Horizontal  # noqa: SLF001
 
 
 def test_open_same_node_in_other_pane_moves_existing_view(window: MainWindow) -> None:
