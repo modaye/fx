@@ -147,7 +147,6 @@ class MapExportPreviewPane(QWidget):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(6)
         self._name_tree = MapNameTree(right, locate=False)
-        self._name_tree.setMinimumHeight(180)
         right_layout.addWidget(self._name_tree, 1)
 
         scroll = QScrollArea(right)

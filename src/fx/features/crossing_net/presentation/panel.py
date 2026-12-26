@@ -6,14 +6,16 @@ import contextlib
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -115,7 +117,20 @@ class CrossingNetPanel(QWidget):
         #: 后台线程完成前又点的点，按拾取顺序全部留下，落盘后接着写。
         self._pending_saves: list[tuple[CrossingPointField, XY]] = []
 
-        root = QVBoxLayout(self)
+        shell = QVBoxLayout(self)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        # 按钮列高于可视区域时滚动，避免整页最小高度被右侧按钮总高钉死。
+        self._scroll = QScrollArea(self)
+        self._scroll.setObjectName("crossingNetPanelScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        shell.addWidget(self._scroll)
+
+        body = QWidget()
+        root = QVBoxLayout(body)
         root.setContentsMargins(6, 6, 6, 6)
         title = QLabel(f"跨越封网 · {context.match.span_name}")
         title.setWordWrap(True)
@@ -139,6 +154,7 @@ class CrossingNetPanel(QWidget):
         self._build_point_groups(root)
         self._build_actions(root)
         root.addStretch(1)
+        self._scroll.setWidget(body)
         self._ensure_sheet_schema()
         self.reload_points()
 
@@ -311,6 +327,7 @@ class CrossingNetPanel(QWidget):
             for index, field_def in enumerate(items):
                 btn = QPushButton(field_def.label)
                 btn.setProperty("base_label", field_def.label)
+                # 拾取后要显示「名称 + 坐标」两行，46px 留给按钮本身；整列高度由滚动区消化。
                 btn.setMinimumHeight(46)
                 btn.setStyleSheet("QPushButton { padding: 3px 4px; font-size: 12px; }")
                 btn.clicked.connect(

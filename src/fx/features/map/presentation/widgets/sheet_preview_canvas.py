@@ -682,7 +682,8 @@ class ExportPreviewCanvas(QGraphicsView):
         self._north.hide()
         self._frame.hide()
 
-        self.setMinimumSize(480, 320)
+        # 宽度仍给图面留底；高度不再写死 320，避免上下分栏时把整页最小高度抬高。
+        self.setMinimumWidth(480)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFrameShape(QGraphicsView.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
