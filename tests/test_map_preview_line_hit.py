@@ -159,7 +159,8 @@ def test_fit_keeps_sheet_centered_after_scene_padding(qapp) -> None:
 def test_vertical_drag_moves_the_sheet_before_height_overflows(qapp) -> None:
     """图幅高度还没超出窗口时，上下拖也要带动画面，不能只剩左右拖。"""
     canvas = ExportPreviewCanvas()
-    canvas.resize(640, 820)
+    # 无边框窗口在部分环境下会比请求尺寸矮一截。留足高度，放大后图幅仍矮于视口。
+    canvas.resize(640, 1000)
     image = QImage(1600, 1000, QImage.Format.Format_RGB32)
     image.fill(QColor("#ddeedd"))
     canvas.set_image(image, "")
@@ -168,7 +169,7 @@ def test_vertical_drag_moves_the_sheet_before_height_overflows(qapp) -> None:
     qapp.processEvents()
     canvas.zoom_by(2.0)
     qapp.processEvents()
-    assert canvas._image.height() * canvas._scale < canvas.height()
+    assert canvas._image.height() * canvas._scale < canvas.viewport().height()
     start = QPoint(canvas.viewport().width() // 2, canvas.viewport().height() // 2)
     before = canvas.mapToScene(start)
     QTest.mousePress(canvas.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
