@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -51,6 +52,30 @@ def test_ensure_active_workspace_reuses_active_then_falls_back(registry: Workspa
     root = registry.delete_workspace(second)
     assert root is not None
     assert registry.ensure_active_workspace("默认空间") == first
+
+
+def test_save_active_workspace_id_writes_complete_json(registry: WorkspaceRegistryService) -> None:
+    """写入活动标记后，文件必须是可解析的完整 JSON。"""
+    created = registry.create_workspace("标记空间")
+    registry.save_active_workspace_id(created.id)
+    marker = registry._app_paths.active_marker
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload["workspace_id"] == created.id
+    assert registry.load_active_workspace_id() == created.id
+
+
+def test_corrupt_active_marker_falls_back_to_existing_workspace(
+    registry: WorkspaceRegistryService,
+) -> None:
+    """活动标记写到一半损坏时，启动仍应选出仍存在的工作区并重写标记。"""
+    first = registry.ensure_active_workspace("默认空间")
+    marker = registry._app_paths.active_marker
+    marker.write_text('{"workspace_id":', encoding="utf-8")
+    chosen = registry.ensure_active_workspace("默认空间")
+    assert chosen == first
+    restored = json.loads(marker.read_text(encoding="utf-8"))
+    assert restored["workspace_id"] == first
+    assert registry.load_active_workspace_id() == first
 
 
 def test_open_records_last_activity(registry: WorkspaceRegistryService) -> None:

@@ -253,6 +253,66 @@ def test_import_failure_removes_dest_and_leaves_template_library(
     assert after == before == {"本地的"}
 
 
+def test_export_fails_when_snapshot_referenced_blob_disappears(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """快照 catalog 之后若仍被引用的 blob 消失，导出必须失败，且不得留下缺文件的备份。"""
+    from fx.core.workspace import registry as registry_mod
+
+    root = tmp_path / "live-ws"
+    root.mkdir()
+    (root / "data").mkdir()
+    init_catalog_db(root)
+    catalog = WorkspaceCatalog(root)
+    try:
+        node = catalog.vfs().create_file(ROOT_NODE_ID, "keep.txt", b"referenced-bytes")
+        stored = catalog.vfs().get(node.id)
+        assert stored is not None and stored.storage_key
+        blob_path = root / stored.storage_key
+        assert blob_path.is_file()
+    finally:
+        catalog.close()
+
+    real_snapshot = registry_mod._snapshot_catalog_db
+
+    def _snapshot_then_drop_blob(source_db: Path, dest_db: Path) -> None:
+        real_snapshot(source_db, dest_db)
+        blob_path.unlink()
+
+    monkeypatch.setattr(registry_mod, "_snapshot_catalog_db", _snapshot_then_drop_blob)
+    archive = tmp_path / "backup.tplx"
+    with pytest.raises((FileNotFoundError, ValueError, OSError)):
+        export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    assert not archive.exists()
+
+
+def test_export_overwrite_keeps_previous_backup_when_replace_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """覆盖已有备份时若最终替换失败，上一份备份必须仍在。"""
+    import os
+
+    root = tmp_path / "live-ws"
+    root.mkdir()
+    (root / "data").mkdir()
+    init_catalog_db(root)
+    archive = tmp_path / "backup.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    original = archive.read_bytes()
+    assert original
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", _boom)
+    with pytest.raises(OSError, match="replace failed"):
+        export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    assert archive.is_file()
+    assert archive.read_bytes() == original
+
+
 def test_journal_key_outside_blob_layout_does_not_delete_catalog(tmp_path: Path) -> None:
     """日志里的非 blob 键必须忽略，恢复时不得删除 catalog.db。"""
     root = tmp_path / "workspace"
