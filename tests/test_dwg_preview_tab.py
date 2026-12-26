@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QMessageBox, QWidget
 
+from fx.features.cad.application.api import cad_bytes_digest
 from fx.features.cad.infrastructure import CAD_MIME_TYPES, CAD_SUFFIX_SET
 from fx.core.vfs.service import ROOT_NODE_ID, VirtualFsService
 from fx.ui.tabs import DwgPreviewTabProvider, build_default_special_tab_registry
@@ -151,6 +152,58 @@ def test_tab_marks_dirty_on_document_modified(
         _close_tab(qapp, tab)
 
 
+def test_cad_save_refuses_overwrite_when_node_bytes_changed(
+    qapp,
+    vfs: VirtualFsService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-cad-save：打开后节点被改写时拒绝覆盖；内容未变时保存成功并更新摘要。"""
+    original = b"cad-open-bytes"
+    updated = b"cad-updated-elsewhere"
+    edited = b"cad-local-edits"
+    folder = vfs.create_folder(ROOT_NODE_ID, "cad_optimistic")
+    node = vfs.create_file(folder.id, "图.dwg", original)
+    host = _FakeHost()
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        staticmethod(lambda *_a, **_k: QMessageBox.StandardButton.Ok),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *_a, **_k: QMessageBox.StandardButton.No),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "critical",
+        staticmethod(lambda *_a, **_k: QMessageBox.StandardButton.Ok),
+    )
+
+    from fx.features.cad.presentation.dwg_preview_tab import DwgPreviewTab
+
+    tab = DwgPreviewTab(node.id, vfs, host)  # type: ignore[arg-type]
+    try:
+        qapp.processEvents()
+        _attach_open_document(tab, edited, original)
+
+        vfs.write_file_bytes(node.id, updated)
+        assert tab.save_to_vfs() is False
+        assert vfs.read_file_bytes(node.id) == updated
+        assert tab.is_dirty is True
+
+        vfs.write_file_bytes(node.id, original)
+        tab._source_digest = cad_bytes_digest(original)  # noqa: SLF001
+        assert tab.save_to_vfs() is True
+        assert tab.is_dirty is False
+        assert vfs.read_file_bytes(node.id) == edited
+        assert tab._source_digest == cad_bytes_digest(edited)  # noqa: SLF001
+        assert host.decoration_refreshes == [node.id]
+    finally:
+        _close_tab(qapp, tab)
+
+
 def test_tab_save_writes_back_to_vfs(
     qapp,
     vfs: VirtualFsService,
@@ -244,6 +297,29 @@ def test_provider_creates_tab_type(qapp, vfs: VirtualFsService, workspace_root: 
 
 
 # ------------------------------------------------------------------ 辅助
+
+
+class _SavingDocument:
+    """把给定字节写到 ``save`` 目标路径，模拟画布文档落盘。"""
+
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+
+    def save(self, path: str) -> None:
+        Path(path).write_bytes(self._payload)
+
+
+def _attach_open_document(tab, payload: bytes, source_bytes: bytes) -> None:  # noqa: ANN001
+    """
+    在页签上挂一份已打开文档，并记下打开时的内容摘要。
+
+    冲突检查只依赖节点字节与 ``_source_digest``，不依赖 ``cadcore`` 是否可用。
+    """
+    canvas = QWidget()
+    canvas.document = _SavingDocument(payload)  # type: ignore[attr-defined]
+    tab._canvas = canvas  # noqa: SLF001
+    tab._source_digest = cad_bytes_digest(source_bytes)  # noqa: SLF001
+    tab._dirty = True  # noqa: SLF001
 
 
 def _build_tab_and_wait(

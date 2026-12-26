@@ -343,6 +343,11 @@ class DwgPreviewTab(QWidget):
         del local_path  # 临时文件由 loader 统一管理，这里只需要文档句柄
         self._source_digest = digest
 
+        previous = self._canvas
+        self._canvas = None
+        if previous is not None:
+            release_cad_canvas(previous)
+
         canvas = self._create_canvas()
         if canvas is None:
             self._show_error("缺少 cad_editor 画布组件，无法显示图纸。")
@@ -413,6 +418,7 @@ class DwgPreviewTab(QWidget):
 
         返回是否写回成功；未加载完成或文档为空时返回 ``False``。
         若当前是跨越封网「初始图工作副本」，拒绝覆盖初始文件，引导保存到结果。
+        保存前重读节点字节，SHA256 与打开时摘要不同则拒绝覆盖。
         """
         panel = self._crossing_panel
         if panel is not None and getattr(panel, "working_from_clone", False):
@@ -428,6 +434,9 @@ class DwgPreviewTab(QWidget):
         canvas = self._canvas
         document = getattr(canvas, "document", None) if canvas is not None else None
         if document is None:
+            return False
+
+        if not self._source_matches_workspace():
             return False
 
         path: Path | None = None
@@ -454,6 +463,53 @@ class DwgPreviewTab(QWidget):
         with contextlib.suppress(Exception):
             self._host.notify_file_decoration_refresh(self._node_id)
         return True
+
+    def _source_matches_workspace(self) -> bool:
+        """
+        保存前核对工作区节点是否仍是打开时的那份字节。
+
+        重读失败或摘要已变时提示并返回 ``False``，调用方不得继续写入。
+        用户确认重新加载后，按当前节点内容重新打开图纸。
+        """
+        try:
+            current = self._vfs.read_file_bytes(self._node_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("CAD 保存前重读图纸失败: node_id={}", self._node_id)
+            QMessageBox.critical(
+                self,
+                "保存失败",
+                f"无法重新读取图纸以确认是否被更新：{type(exc).__name__}: {exc}",
+            )
+            return False
+
+        if cad_bytes_digest(current) == self._source_digest:
+            return True
+
+        choice = QMessageBox.question(
+            self,
+            "图纸已被更新",
+            f"图纸「{self._display_name}」在打开后已被更新。\n"
+            "为避免覆盖新内容，本次保存已取消。\n"
+            "是否放弃当前编辑并重新加载？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if choice == QMessageBox.StandardButton.Yes:
+            self._reload_from_vfs()
+        return False
+
+    def _reload_from_vfs(self) -> None:
+        """丢掉当前画布与脏标记，按工作区最新字节重新加载。"""
+        canvas = self._canvas
+        self._canvas = None
+        if canvas is not None:
+            release_cad_canvas(canvas)
+        # 加载器会复用已落盘的临时副本；不先释放就会按打开时的旧字节重载。
+        self._loader.release(self._node_id)
+        self._dirty = False
+        self._source_digest = ""
+        self._stack.setCurrentWidget(self._busy)
+        self._begin_load()
 
     # ---------------------------------------------------------------- 生命周期
 
