@@ -53,6 +53,22 @@ def test_ensure_active_workspace_reuses_active_then_falls_back(registry: Workspa
     assert registry.ensure_active_workspace("默认空间") == first
 
 
+def test_active_marker_is_complete_json_and_corrupt_file_falls_back(
+    registry: WorkspaceRegistryService,
+) -> None:
+    """活动标记必须是完整 JSON；损坏时回退到仍存在的工作区。"""
+    first = registry.create_workspace("甲")
+    registry.save_active_workspace_id(first.id)
+    marker = registry._app_paths.active_marker
+    payload = marker.read_text(encoding="utf-8")
+    assert '"workspace_id"' in payload
+    marker.write_text("{broken", encoding="utf-8")
+    assert registry.load_active_workspace_id() is None
+    assert registry.ensure_active_workspace("默认空间") == first.id
+    restored = marker.read_text(encoding="utf-8")
+    assert first.id in restored
+
+
 def test_open_records_last_activity(registry: WorkspaceRegistryService) -> None:
     session = WorkspaceSession(registry)
     created = registry.create_workspace("刚创建")

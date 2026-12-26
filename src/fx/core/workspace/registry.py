@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -23,7 +24,9 @@ from fx.core.settings.portable_app_settings import (
     detach_snapshot_from_workspace,
     snapshot_members,
 )
+from fx.core.storage.blob_store import blob_lifecycle_lock
 from fx.core.workspace.template_library import TEMPLATE_LIBRARY_SNAPSHOT_DIR, TemplateLibraryService
+from fx.domain.storage_spec import BLOB_PREFIX
 from fx.persistence.session import (
     catalog_db_path,
     init_catalog_db,
@@ -36,6 +39,16 @@ from fx.persistence.tables import WorkspaceRow
 # 工作空间备份专用扩展名（内容仍为标准 ZIP，便于与任意 .zip 区分并强制校验元数据）。
 WORKSPACE_ARCHIVE_EXTENSION = ".tplx"
 WORKSPACE_ARCHIVE_FILE_FILTER = "FX 工作空间备份 (*.tplx);;ZIP 档案 (*.zip)"
+
+MAX_ZIP_MEMBERS = 100_000
+"""导入备份允许的最大成员数。"""
+MAX_ZIP_MEMBER_BYTES = 2 * 1024 * 1024 * 1024
+"""单个解压成员的最大字节数。"""
+MAX_ZIP_TOTAL_BYTES = 16 * 1024 * 1024 * 1024
+"""整份备份解压后的最大总字节数。"""
+MAX_ZIP_COMPRESSION_RATIO = 100
+"""压缩率上限；超过且解压后大于 1MiB 的成员视为炸弹。"""
+_ZIP_RATIO_MIN_BYTES = 1 * 1024 * 1024
 
 
 def _utc_now() -> datetime:
@@ -158,14 +171,23 @@ class WorkspaceRegistryService:
     def save_active_workspace_id(self, workspace_id: str | None) -> None:
         self._app_paths.app_data_dir.mkdir(parents=True, exist_ok=True)
         payload = {"workspace_id": workspace_id, "updated_at": _utc_now().isoformat()}
-        self._app_paths.active_marker.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_text(
+            self._app_paths.active_marker,
+            json.dumps(payload, ensure_ascii=False, indent=2),
+        )
 
     def load_active_workspace_id(self) -> str | None:
         path = self._app_paths.active_marker
         if not path.is_file():
             return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data.get("workspace_id")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        value = data.get("workspace_id")
+        return str(value) if value else None
 
 
 def assert_importable_workspace_extract(extracted_root: Path) -> None:
@@ -173,13 +195,16 @@ def assert_importable_workspace_extract(extracted_root: Path) -> None:
     校验解压后的工作空间根目录是否含 FX catalog 元数据。
 
     缺少 ``catalog.db`` 的归档视为不兼容（拒绝导入）。
+    库必须通过完整性检查，且节点引用的 blob 都在解压目录里。
     """
-    if not catalog_db_path(extracted_root).is_file():
+    db_path = catalog_db_path(extracted_root)
+    if not db_path.is_file():
         msg = (
             "不是有效的 FX 工作空间备份：解压后缺少 catalog.db。\n"
             f"请使用「{WORKSPACE_ARCHIVE_EXTENSION}」或本应用导出的 ZIP 格式备份。"
         )
         raise ValueError(msg)
+    _assert_catalog_integrity_and_blobs(extracted_root, db_path)
 
 
 def _zip_arcname_for_workspace_member(workspace_name: str, relative: Path) -> str:
@@ -206,6 +231,63 @@ _LIVE_CATALOG_NAMES = frozenset({"catalog.db", "catalog.db-wal", "catalog.db-shm
 """活库文件不能按普通文件分别拷贝；导出时改用 SQLite backup 快照。"""
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """先写同目录临时文件并 fsync，再替换目标，避免留下半份内容。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _catalog_storage_keys(db_path: Path) -> list[str]:
+    """读取 catalog 里文件节点引用的 storage_key。"""
+    connection = sqlite3.connect(db_path)
+    try:
+        rows = connection.execute(
+            "SELECT storage_key FROM vfs_node WHERE storage_key IS NOT NULL AND storage_key != ''"
+        ).fetchall()
+    finally:
+        connection.close()
+    return [str(row[0]) for row in rows if row[0]]
+
+
+def _assert_catalog_integrity_and_blobs(extracted_root: Path, db_path: Path) -> None:
+    """导入前确认 catalog 完整，且引用的 blob 都在解压根下。"""
+    connection = sqlite3.connect(db_path)
+    try:
+        result = connection.execute("PRAGMA integrity_check").fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise ValueError("备份中的 catalog.db 无法打开或已损坏") from exc
+    finally:
+        connection.close()
+    if result is None or str(result[0]).lower() != "ok":
+        raise ValueError("备份中的 catalog.db 完整性检查失败")
+    missing: list[str] = []
+    for key in _catalog_storage_keys(db_path):
+        relative = Path(key)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"备份 catalog 含有非法 storage_key: {key}")
+        if not (extracted_root / relative).is_file():
+            missing.append(key)
+    if missing:
+        preview = "、".join(missing[:5])
+        raise ValueError(f"备份缺少 catalog 引用的文件内容: {preview}")
+
+
+def _is_under_blob_store(relative: Path) -> bool:
+    """相对路径是否落在工作区 blob 目录下。"""
+    posix = relative.as_posix()
+    return posix == BLOB_PREFIX or posix.startswith(f"{BLOB_PREFIX}/")
+
+
 def _snapshot_catalog_db(source_db: Path, dest_db: Path) -> None:
     """用 SQLite backup API 写出一份可独立打开的 catalog 快照。"""
     dest_db.parent.mkdir(parents=True, exist_ok=True)
@@ -230,23 +312,33 @@ def _stage_workspace_for_export(root: Path, staging_root: Path) -> None:
     """
     staging_root.mkdir(parents=True, exist_ok=True)
     source_db = catalog_db_path(root)
-    if source_db.is_file():
-        _snapshot_catalog_db(source_db, catalog_db_path(staging_root))
-    for path in root.rglob("*"):
-        rel = path.relative_to(root)
-        if (
-            _is_under_workspace_fx_cache(rel)
-            or _is_template_library_snapshot(rel)
-            or _is_portable_settings_snapshot(rel)
-        ):
-            continue
-        if path.is_dir():
-            continue
-        if rel.parts and rel.parts[0] in _LIVE_CATALOG_NAMES and len(rel.parts) == 1:
-            continue
-        target = staging_root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
+    with blob_lifecycle_lock(root):
+        if source_db.is_file():
+            _snapshot_catalog_db(source_db, catalog_db_path(staging_root))
+            for key in _catalog_storage_keys(catalog_db_path(staging_root)):
+                relative = Path(key)
+                source_blob = root / relative
+                if not source_blob.is_file():
+                    raise FileNotFoundError(f"导出失败：catalog 引用的 blob 不存在: {key}")
+                target = staging_root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_blob, target)
+        for path in root.rglob("*"):
+            rel = path.relative_to(root)
+            if (
+                _is_under_workspace_fx_cache(rel)
+                or _is_template_library_snapshot(rel)
+                or _is_portable_settings_snapshot(rel)
+                or _is_under_blob_store(rel)
+            ):
+                continue
+            if path.is_dir():
+                continue
+            if rel.parts and rel.parts[0] in _LIVE_CATALOG_NAMES and len(rel.parts) == 1:
+                continue
+            target = staging_root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
 
 
 def export_workspace_to_zip(
@@ -294,9 +386,7 @@ def export_workspace_to_zip(
                 )
                 if portable_settings is not None:
                     _write_portable_settings_snapshot(zf, base_name, portable_settings)
-        if archive_path.exists():
-            archive_path.unlink()
-        shutil.move(str(staging_zip), str(archive_path))
+        os.replace(staging_zip, archive_path)
     finally:
         if staging_zip.exists():
             try:
@@ -357,14 +447,37 @@ def _extract_workspace_zip(zip_path: Path, extract_root: Path) -> None:
     """逐个校验成员路径后再解压，不使用未校验的 ``extractall()``。"""
     extract_root = extract_root.resolve()
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_MEMBERS:
+            raise ValueError(f"备份成员数量超过上限 {MAX_ZIP_MEMBERS}")
+        total_bytes = 0
+        for info in infos:
+            if info.file_size > MAX_ZIP_MEMBER_BYTES:
+                raise ValueError(f"备份成员过大: {info.filename}")
+            total_bytes += info.file_size
+            if total_bytes > MAX_ZIP_TOTAL_BYTES:
+                raise ValueError("备份解压后总大小超过上限")
+            compressed = max(info.compress_size, 1)
+            if (
+                info.file_size >= _ZIP_RATIO_MIN_BYTES
+                and info.file_size / compressed > MAX_ZIP_COMPRESSION_RATIO
+            ):
+                raise ValueError(f"备份成员压缩率过高: {info.filename}")
             target = _safe_extract_target(extract_root, info.filename)
             if info.is_dir() or info.filename.endswith("/"):
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
             with zf.open(info, "r") as source, target.open("wb") as destination:
-                shutil.copyfileobj(source, destination)
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > MAX_ZIP_MEMBER_BYTES or written > info.file_size:
+                        raise ValueError(f"备份成员解压超出声明大小: {info.filename}")
+                    destination.write(chunk)
 
 
 def _unregister_imported_workspace(app_data_dir: Path, workspace_id: str) -> None:
