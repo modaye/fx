@@ -62,3 +62,27 @@ def test_newer_schema_is_rejected(tmp_path: Path) -> None:
         engine.dispose()
     with pytest.raises(CatalogSchemaError, match="高于当前程序"):
         WorkspaceCatalog(root)
+
+
+def test_legacy_zero_version_runs_migration_and_is_repeatable(tmp_path: Path) -> None:
+    """user_version=0 的旧库打开后升到 1，且 vfs_node 与任务表可用；再跑一次不坏库。"""
+    from sqlmodel import Session
+
+    from fx.persistence.tables import TaskRecordRow, VfsNodeRow
+
+    root = tmp_path / "legacy"
+    root.mkdir()
+    (root / "data").mkdir()
+    init_catalog_db(root)
+    engine = catalog_engine(root)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("PRAGMA user_version = 0"))
+        assert ensure_catalog_schema(engine) == CATALOG_SCHEMA_VERSION
+        assert read_catalog_schema_version(engine) == CATALOG_SCHEMA_VERSION
+        assert ensure_catalog_schema(engine) == CATALOG_SCHEMA_VERSION
+        with Session(engine) as session:
+            assert session.get(VfsNodeRow, "root") is not None
+            session.get(TaskRecordRow, "missing")
+    finally:
+        engine.dispose()
