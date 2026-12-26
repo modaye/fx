@@ -38,6 +38,8 @@ class WorkspaceCatalog:
         self._engine: Engine = catalog_engine(self.workspace_root)
         ensure_catalog_schema(self._engine)
         self.session = Session(self._engine)
+        self._task_session = Session(self._engine)
+        TaskRecordRepository(self._task_session).ensure_schema()
         self.storage = StoragePort(self.workspace_root)
         self.versions = versions if versions is not None else ContentVersions()
         self.events = events
@@ -95,14 +97,28 @@ class WorkspaceCatalog:
         self.session.expire_all()
 
     def task_record_repository(self) -> TaskRecordRepository:
-        """当前工作区的任务历史仓储。会话仍由本对象持有。"""
-        return TaskRecordRepository(self.session)
+        """当前工作区的任务历史仓储。使用独立会话，避免提交或回滚碰到 VFS 单元工作。"""
+        return TaskRecordRepository(self._task_session)
 
     def close(self) -> None:
-        """关闭目录库会话并释放引擎。"""
+        """关闭目录库会话并释放引擎。会话关闭失败时仍释放引擎。"""
         self.snapshots.clear()
-        self.session.close()
-        self._engine.dispose()
+        close_error: BaseException | None = None
+        try:
+            self.session.close()
+        except BaseException as exc:
+            close_error = exc
+        try:
+            self._task_session.close()
+        except BaseException as exc:
+            if close_error is None:
+                close_error = exc
+            else:
+                close_error.add_note(f"关闭任务记录会话失败: {exc}")
+        finally:
+            self._engine.dispose()
+        if close_error is not None:
+            raise close_error
 
 
 @contextmanager

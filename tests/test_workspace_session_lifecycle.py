@@ -338,3 +338,74 @@ def test_quiesce_and_task_admission_are_atomic(registry: WorkspaceRegistryServic
         for task_id in started:
             runtime.finish(task_id, TaskState.CANCELLED)
         session.close()
+
+
+def test_context_reads_consistent_identity_under_lock(registry: WorkspaceRegistryService) -> None:
+    """打开与关闭交错时，context 不能读到新 id 配旧 catalog。"""
+    import threading
+
+    first = registry.create_workspace("甲")
+    second = registry.create_workspace("乙")
+    session = WorkspaceSession(registry)
+    session.open(first.id)
+    errors: list[str] = []
+    stop = threading.Event()
+
+    def _reader() -> None:
+        while not stop.is_set():
+            context = session.context
+            catalog = session.catalog
+            if context is None or catalog is None:
+                continue
+            if Path(context.root_path).resolve() != catalog.workspace_root.resolve():
+                errors.append("context 与 catalog 根路径不一致")
+                return
+            if context.workspace_id not in {first.id, second.id}:
+                errors.append("读到未知工作区 id")
+                return
+
+    reader = threading.Thread(target=_reader)
+    reader.start()
+    try:
+        for _ in range(8):
+            _close_for_reopen(session)
+            session.open(second.id)
+            _close_for_reopen(session)
+            session.open(first.id)
+    finally:
+        stop.set()
+        reader.join(timeout=2)
+        if session.state is not WorkspaceState.CLOSED:
+            if session.state is WorkspaceState.OPEN:
+                session.begin_quiesce()
+            session.close()
+    assert errors == []
+
+
+def test_catalog_close_disposes_engine_when_session_close_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """session.close() 失败时仍须 dispose 引擎。"""
+    from fx.persistence.session import init_catalog_db
+
+    root = tmp_path / "close-ws"
+    root.mkdir()
+    (root / "data").mkdir()
+    init_catalog_db(root)
+    catalog = WorkspaceCatalog(root)
+    disposed = {"n": 0}
+    original_dispose = catalog._engine.dispose
+
+    def _dispose() -> None:
+        disposed["n"] += 1
+        original_dispose()
+
+    def _boom() -> None:
+        raise RuntimeError("session close failed")
+
+    monkeypatch.setattr(catalog.session, "close", _boom)
+    monkeypatch.setattr(catalog._engine, "dispose", _dispose)
+    with pytest.raises(RuntimeError, match="session close failed"):
+        catalog.close()
+    assert disposed["n"] == 1

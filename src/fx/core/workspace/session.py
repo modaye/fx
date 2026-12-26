@@ -48,27 +48,25 @@ class WorkspaceSession:
 
     @property
     def workspace_id(self) -> str | None:
-        return self._workspace_id
+        with self._lock:
+            return self._workspace_id
 
     @property
     def generation(self) -> int:
         """当前这次打开的代次。关闭后仍保留最后一次代次。"""
-        return self._generation
+        with self._lock:
+            return self._generation
 
     @property
     def state(self) -> WorkspaceState:
-        return self._state
+        with self._lock:
+            return self._state
 
     @property
     def context(self) -> WorkspaceContext | None:
         """当前打开的工作区身份。未打开时为 ``None``。"""
-        if self._workspace_id is None or self._catalog is None:
-            return None
-        return WorkspaceContext(
-            workspace_id=self._workspace_id,
-            generation=self._generation,
-            root_path=self._catalog.workspace_root,
-        )
+        with self._lock:
+            return self._current_context_unlocked()
 
     def accepts(self, context: WorkspaceContext) -> bool:
         """当前打开是否仍是任务启动时复制的那一次。"""
@@ -137,34 +135,46 @@ class WorkspaceSession:
 
     @property
     def catalog(self) -> WorkspaceCatalog | None:
-        return self._catalog
+        with self._lock:
+            return self._catalog
 
     @property
     def workspace_root(self) -> Path | None:
-        return self._catalog.workspace_root if self._catalog is not None else None
+        with self._lock:
+            return self._catalog.workspace_root if self._catalog is not None else None
 
     def vfs(self) -> VirtualFsService | None:
-        return self._catalog.vfs() if self._catalog is not None else None
+        with self._lock:
+            catalog = self._catalog
+        return catalog.vfs() if catalog is not None else None
 
     @property
     def events(self) -> EventPublisherPort | None:
         """当前工作区的变更总线；未打开时为 ``None``。"""
-        return self._catalog.events if self._catalog is not None else None
+        with self._lock:
+            catalog = self._catalog
+        return catalog.events if catalog is not None else None
 
     @property
     def versions(self) -> ContentVersions | None:
         """当前工作区的内容代次；未打开时为 ``None``。"""
-        return self._catalog.versions if self._catalog is not None else None
+        with self._lock:
+            catalog = self._catalog
+        return catalog.versions if catalog is not None else None
 
     def summary(self) -> WorkspaceSummaryDTO | None:
-        if self._workspace_id is None:
+        with self._lock:
+            workspace_id = self._workspace_id
+        if workspace_id is None:
             return None
-        return self._registry.get(self._workspace_id)
+        return self._registry.get(workspace_id)
 
     def require_catalog(self) -> WorkspaceCatalog:
-        if self._catalog is None:
+        with self._lock:
+            catalog = self._catalog
+        if catalog is None:
             raise WorkspaceSessionError("工作空间尚未打开")
-        return self._catalog
+        return catalog
 
     def require_vfs(self) -> VirtualFsService:
         return self.require_catalog().vfs()

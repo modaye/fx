@@ -184,3 +184,38 @@ def test_malformed_json_fields_do_not_break_loading(repository: TaskRecordReposi
 
     assert len(records) == 1
     assert records[0].row_details is None
+
+
+def test_task_record_commit_does_not_finish_vfs_unit_of_work(tmp_path: Path) -> None:
+    """任务记录提交不得把主会话上尚未结束的 VFS 单元工作一并提交。"""
+    from fx.core.workspace.catalog import WorkspaceCatalog
+    from fx.core.vfs.service import ROOT_NODE_ID
+
+    root = tmp_path / "shared-session"
+    root.mkdir()
+    (root / "data").mkdir()
+    init_catalog_db(root)
+    catalog = WorkspaceCatalog(root)
+    try:
+        vfs = catalog.vfs()
+        repo = catalog.task_record_repository()
+        assert repo._session is not catalog.session
+        with pytest.raises(RuntimeError, match="abort uow"):
+            with vfs.unit_of_work():
+                repo.save(
+                    BatchGenerationTaskRecord(
+                        task_id="task-1",
+                        title="记录",
+                        data_source_name="表",
+                        state="completed",
+                        started_at=datetime.now().astimezone(),
+                    )
+                )
+                vfs.create_file(ROOT_NODE_ID, "pending.txt", b"pending")
+                raise RuntimeError("abort uow")
+        catalog.session.expire_all()
+        assert vfs.find_child_file_by_name(ROOT_NODE_ID, "pending.txt") is None
+        loaded = repo.load_all(10)
+        assert [item.task_id for item in loaded] == ["task-1"]
+    finally:
+        catalog.close()
