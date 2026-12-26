@@ -28,7 +28,7 @@ from fx.features.map.presentation.workers.map_export_worker import MapExportWork
 
 __all__ = ["OvitalMapExportTab"]
 
-_EXPORT_SHUTDOWN_WAIT_MS = 2000
+_EXPORT_SHUTDOWN_WAIT_MS = 15000
 _STATUS_TIMEOUT_MS = 5000
 
 
@@ -279,6 +279,8 @@ class OvitalMapExportTab(QWidget):
             on_ok=lambda result, payload: self._on_preview_ready(seq, result, payload),
             on_failed=lambda message: self._on_preview_failed(seq, message),
             on_progress=lambda message: self._on_preview_progress(seq, message),
+            progressive=True,
+            on_partial=lambda result, payload: self._on_preview_partial(seq, result, payload),
         )
         if worker is None:
             return
@@ -350,6 +352,8 @@ class OvitalMapExportTab(QWidget):
         on_ok,
         on_failed,
         on_progress=None,
+        progressive: bool = False,
+        on_partial=None,
     ) -> MapExportWorker:
         key = self._context_key(settings)
         needed = surrounding_query_bounds(tab.document, options) if settings.fetch_surroundings else None
@@ -378,11 +382,14 @@ class OvitalMapExportTab(QWidget):
             allow_network=settings.allow_network,
             prepared_context=self._context_cache if reuse else None,
             reuse_context=reuse,
+            progressive=progressive,
             parent=self,
         )
         worker.progress.connect(lambda text: self._emit_status(text))
         if on_progress is not None:
             worker.progress.connect(on_progress)
+        if on_partial is not None:
+            worker.partial_ok.connect(on_partial)
         worker.finished_ok.connect(on_ok)
         worker.failed.connect(on_failed)
         worker.context_loaded.connect(
@@ -413,6 +420,7 @@ class OvitalMapExportTab(QWidget):
             settings.fetch_surroundings,
             settings.allow_network,
             offline,
+            settings.road_source,
         )
 
     def _remember_context(
@@ -441,9 +449,26 @@ class OvitalMapExportTab(QWidget):
         self._context_cache = incoming
         self._context_query_bounds = query_bounds
 
+    def _on_preview_partial(self, seq: int, result: object, payload: object) -> None:
+        """先把已经能画的预览铺上，底图和周边随后替换。"""
+        if self._disposed or seq != self._preview_seq or not isinstance(payload, bytes):
+            return
+        self._show_preview_result(result, payload, note_suffix="底图和周边还在补齐。")
+
     def _on_preview_ready(self, seq: int, result: object, payload: object) -> None:
         if self._disposed or seq != self._preview_seq or not isinstance(payload, bytes):
             return
+        self._show_preview_result(result, payload)
+        self._retry_missing_surroundings(seq)
+
+    def _show_preview_result(
+        self,
+        result: object,
+        payload: bytes,
+        *,
+        note_suffix: str = "",
+    ) -> None:
+        """把一张预览图和它的线路事实放到画布上。"""
         tab = self._map_tab()
         rotation = tab.canvas.map_rotation if tab is not None else 0.0
         note = result.summary() if hasattr(result, "summary") else ""
@@ -451,18 +476,24 @@ class OvitalMapExportTab(QWidget):
         if warnings_list:
             extra = "；".join(str(item) for item in warnings_list)
             note = f"{note}。{extra}" if note else extra
+        if note_suffix:
+            note = f"{note}。{note_suffix}" if note else note_suffix
+        settings = self._pane.settings()
         self._pane.show_preview(
             payload,
             note or "预览已更新。",
             getattr(result, "facts", None),
             map_rotation=rotation,
+            basemap=settings.basemap,
+            overlay=settings.overlay,
+            baked_zoom=int(getattr(result, "zoom", 0) or 0),
+            allow_network=settings.allow_network,
         )
         if tab is not None and tab.annotations is not None:
             self._pane.canvas.overlay_annotation_pins(list(tab.annotations.document.pins))
             self._pane.canvas.overlay_annotation_lines(list(tab.annotations.document.lines))
             self._pane.name_tree.set_pins(tab.annotations.document.pins)
             self._pane.name_tree.set_lines(tab.annotations.document.lines)
-        self._retry_missing_surroundings(seq)
 
     def _retry_missing_surroundings(self, seq: int) -> None:
         """勾了周边线但事实里没有时，丢掉空缓存再取一次。"""
@@ -566,6 +597,7 @@ class OvitalMapExportTab(QWidget):
         self._disposed = True
         self._preview_seq += 1
         self._pane.persist_prefs()
+        self._pane.canvas.shutdown_basemap()
         for worker in list(self._preview_workers.values()):
             self._shutdown_worker(worker)
         self._preview_workers.clear()

@@ -269,6 +269,7 @@ def test_fetch_context_reports_cache_progress(monkeypatch, tmp_path) -> None:
     cached = ContextBundle(features=(), bounds=(105.8, 32.4, 105.9, 32.5), attribution="cache")
     monkeypatch.setattr(module, "_cache_path", lambda _bounds: tmp_path / "hit.json")
     monkeypatch.setattr(module, "_read_cache", lambda _path: cached)
+    monkeypatch.setattr(module, "_cache_includes_routes", lambda _path: True)
     seen: list[str] = []
     bundle = module.fetch_context((105.84, 32.43, 105.85, 32.44), on_progress=seen.append)
     assert bundle is cached

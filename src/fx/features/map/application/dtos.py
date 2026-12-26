@@ -195,6 +195,12 @@ class ExportOptions:
     show_annotation_lengths: bool = True
     """是否画出手绘折线的长度文字。关掉后线还在，只是不写里程。"""
 
+    sheet_inset: float = 28.0
+    """说明框和图例离图边的内边距，单位是当前图像素。两个框共用这一项。"""
+
+    road_source: str = "osm"
+    """高速、国道、省道的数据来源。``osm`` 用 OpenStreetMap，``tianditu`` 用天地图公路。"""
+
 
 @dataclass(frozen=True, slots=True)
 class ExportResult:

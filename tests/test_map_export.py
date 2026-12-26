@@ -116,7 +116,9 @@ def test_query_asks_for_each_context_category() -> None:
     assert 'waterway"="river' in query
     assert 'highway"~"^(motorway' in query
     assert 'place"~"^(village' in query
+    assert 'relation["type"="route"]' in query
     assert "out geom;" in query
+    assert "out body;" in query
 
 
 def test_query_expands_degenerate_bounds() -> None:
@@ -1172,8 +1174,15 @@ def test_preview_canvas_pans_even_over_line_labels(qapp) -> None:
     qapp.processEvents()
     canvas.zoom_at(QPointF(240, 180), 3.0)
     assert canvas._line_labels
-    label = canvas._line_labels[0]
-    start = QPointF(canvas.mapFromScene(label.sceneBoundingRect().center()))
+    start = None
+    legend_rect = canvas._legend.sceneBoundingRect()
+    for label in canvas._line_labels:
+        center = label.sceneBoundingRect().center()
+        if canvas._legend.isVisible() and legend_rect.contains(center):
+            continue
+        start = QPointF(canvas.mapFromScene(center))
+        break
+    assert start is not None
     before = QPointF(canvas._origin)
 
     def _press(button: Qt.MouseButton, pos: QPointF) -> None:

@@ -47,7 +47,14 @@ from fx.features.map.drawing.tile_sources import (
     ESRI_WORLD_IMAGERY,
     OPENSTREETMAP,
     OPENTOPOMAP,
+    TIANDITU_IMAGERY,
+    TIANDITU_IMAGERY_LABELS,
+    TIANDITU_VECTOR,
+    TIANDITU_VECTOR_LABELS,
     TileSource,
+    paired_basemap,
+    paired_label_overlay,
+    tianditu_token,
 )
 
 __all__ = ["MapExportSettings", "MapExportSettingsDialog", "MapExportSettingsPanel"]
@@ -65,16 +72,20 @@ _CUSTOM_INDEX = -1
 #: 可选底图：``(显示名, 数据源)``。``None`` 表示不铺底图。
 _BASEMAPS: tuple[tuple[str, TileSource | None], ...] = (
     ("卫星影像（Esri）", ESRI_WORLD_IMAGERY),
+    ("天地图矢量", TIANDITU_VECTOR),
+    ("天地图影像", TIANDITU_IMAGERY),
     ("地形图 + 村名（OpenTopoMap）", OPENTOPOMAP),
     ("路网图（OpenStreetMap）", OPENSTREETMAP),
     ("卫星影像（高德）", AMAP_SATELLITE),
     ("不铺底图（只在底色上画要素）", None),
 )
 
-#: 可叠加的注记层。只有高德注记值得单独叠在影像上。
+#: 可叠加的注记层。天地图和影像底图的路名、村名都在单独一层。
 _OVERLAYS: tuple[tuple[str, TileSource | None], ...] = (
     ("不叠加", None),
     ("中文注记（高德，含村名与路名）", AMAP_LABELS),
+    ("中文注记（天地图矢量）", TIANDITU_VECTOR_LABELS),
+    ("中文注记（天地图影像）", TIANDITU_IMAGERY_LABELS),
 )
 
 _MIN_SIZE = 400
@@ -162,6 +173,12 @@ class MapExportSettings:
     allow_network: bool = True
     """是否允许联网查 Overpass。工地现场应关掉。"""
 
+    sheet_inset: float = 28.0
+    """说明框和图例离图边的内边距。两个框共用。"""
+
+    road_source: str = "osm"
+    """高速、国道、省道来源：``osm`` 或 ``tianditu``。"""
+
     @property
     def fetch_surroundings(self) -> bool:
         """是否需要取周边要素。图层表勾了周边线或地名时就要取，不受旧开关影响。"""
@@ -219,6 +236,8 @@ class MapExportSettings:
             hidden_feature_ids=self.hidden_feature_ids,
             jpeg_quality=self.jpeg_quality,
             allow_network=self.allow_network,
+            sheet_inset=self.sheet_inset,
+            road_source=self.road_source,
         )
 
 
@@ -314,6 +333,22 @@ class MapExportSettingsPanel(QWidget):
         self._note_body_px.setSuffix(" px")
         form.addRow("说明正文字号", self._note_body_px)
 
+        self._sheet_inset = QSpinBox(self)
+        self._sheet_inset.setRange(8, 80)
+        self._sheet_inset.setValue(28)
+        self._sheet_inset.setSuffix(" px")
+        self._sheet_inset.setToolTip("说明框和图例离图边的距离。改这一项，两个框一起动。")
+        form.addRow("图边内边距", self._sheet_inset)
+
+        self._road_source = QComboBox(self)
+        self._road_source.addItem("OpenStreetMap", "osm")
+        self._road_source.addItem("天地图", "tianditu")
+        self._road_source.setToolTip(
+            "高速、国道、省道用哪一套数据。天地图是 1:100 万公路，比 OSM 稀，但和天地图底图一致。"
+            "河流、村庄仍用原来的周边数据。"
+        )
+        form.addRow("道路数据", self._road_source)
+
         layout.addLayout(form)
 
         self._context = QCheckBox("叠加周边河流、道路、村庄", self)
@@ -379,7 +414,7 @@ class MapExportSettingsPanel(QWidget):
         layout.addWidget(self._offline_note)
 
         self._size.currentIndexChanged.connect(self._on_preset_changed)
-        self._basemap.currentIndexChanged.connect(self._refresh_note)
+        self._basemap.currentIndexChanged.connect(self._on_basemap_changed)
         self._context.toggled.connect(self._refresh_note)
         self._no_network.toggled.connect(self._refresh_note)
         self._refresh_note()
@@ -390,13 +425,14 @@ class MapExportSettingsPanel(QWidget):
         self._size.currentIndexChanged.connect(self._emit_changed)
         self._width.valueChanged.connect(self._emit_changed)
         self._height.valueChanged.connect(self._emit_changed)
-        self._basemap.currentIndexChanged.connect(self._emit_changed)
-        self._overlay.currentIndexChanged.connect(self._emit_changed)
+        self._overlay.currentIndexChanged.connect(self._on_overlay_changed)
         self._title.currentTextChanged.connect(self._emit_changed)
         self._note_heading.textChanged.connect(self._emit_changed)
         self._note_body.textChanged.connect(self._emit_changed)
         self._note_heading_px.valueChanged.connect(self._emit_changed)
         self._note_body_px.valueChanged.connect(self._emit_changed)
+        self._sheet_inset.valueChanged.connect(self._emit_changed)
+        self._road_source.currentIndexChanged.connect(self._emit_changed)
         self._context.toggled.connect(self._emit_changed)
         self._offline_edit.textChanged.connect(self._emit_changed)
         self._no_network.toggled.connect(self._emit_changed)
@@ -441,7 +477,7 @@ class MapExportSettingsPanel(QWidget):
         offline_path = self._offline_edit.text().strip()
         no_network = self._no_network.isChecked()
         wants_context = self._context.isChecked()
-        wants_tiles = self._current_basemap() is not None
+        wants_tiles = self._resolved_basemap() is not None
 
         if no_network:
             parts: list[str] = []
@@ -464,7 +500,11 @@ class MapExportSettingsPanel(QWidget):
             parts.append("底图瓦片")
         if wants_context:
             parts.append("本地 OSM 数据的周边要素" if offline_path else "在线周边要素（可能较慢）")
-        self._offline_note.setText(f"将获取{'与'.join(parts)}。失败时自动跳过，仍然出图。")
+        note = f"将获取{'与'.join(parts)}。失败时自动跳过，仍然出图。"
+        basemap = self._resolved_basemap()
+        if basemap is not None and basemap.needs_token() and not tianditu_token():
+            note = "天地图需要本机配置 TIANDITU_TK。当前未配置，底图会留白。"
+        self._offline_note.setText(note)
 
     def _current_basemap(self) -> TileSource | None:
         index = self._basemap.currentIndex()
@@ -478,6 +518,44 @@ class MapExportSettingsPanel(QWidget):
             return _OVERLAYS[index][1]
         return None
 
+    def _resolved_basemap(self) -> TileSource | None:
+        """白底却选了天地图注记时，补上对应底图，否则注记层是透明的。"""
+        basemap = self._current_basemap()
+        if basemap is not None:
+            return basemap
+        return paired_basemap(self._current_overlay())
+
+    def _on_basemap_changed(self, *_args: object) -> None:
+        """换底图时带上对应注记，并重画预览。"""
+        self._pair_tianditu_overlay()
+        self._refresh_note()
+        self._emit_changed()
+
+    def _on_overlay_changed(self, *_args: object) -> None:
+        """只改注记时，如果底图还是白底，就把对应的天地图底图补上。"""
+        needed = paired_basemap(self._current_overlay())
+        if needed is not None and self._current_basemap() is None:
+            self._basemap.blockSignals(True)
+            try:
+                self._select_combo(self._basemap, _BASEMAPS, needed.key)
+            finally:
+                self._basemap.blockSignals(False)
+        self._refresh_note()
+        self._emit_changed()
+
+    def _pair_tianditu_overlay(self) -> None:
+        """天地图矢量配矢量注记，影像配影像注记；离开天地图时撤掉这两层。"""
+        paired = paired_label_overlay(self._current_basemap())
+        current = self._current_overlay()
+        self._overlay.blockSignals(True)
+        try:
+            if paired is not None:
+                self._select_combo(self._overlay, _OVERLAYS, paired.key)
+            elif current is not None and current.key.startswith("tianditu-"):
+                self._select_combo(self._overlay, _OVERLAYS, "")
+        finally:
+            self._overlay.blockSignals(False)
+
     def settings(self) -> MapExportSettings:
         """读取当前取值。"""
         image_format = self._format.currentData()
@@ -486,7 +564,7 @@ class MapExportSettingsPanel(QWidget):
             width=self._width.value(),
             height=self._height.value(),
             image_format=image_format if isinstance(image_format, ImageFormat) else ImageFormat.PNG,
-            basemap=self._current_basemap(),
+            basemap=self._resolved_basemap(),
             overlay=self._current_overlay(),
             include_context=self._context.isChecked(),
             show_labels=self._show_labels(),
@@ -502,7 +580,20 @@ class MapExportSettingsPanel(QWidget):
             note_body_px=int(self._note_body_px.value()),
             offline_data=Path(offline_text) if offline_text else None,
             allow_network=not self._no_network.isChecked(),
+            sheet_inset=float(self._sheet_inset.value()),
+            road_source=str(self._road_source.currentData() or "osm"),
         )
+
+    def set_sheet_inset(self, inset: int) -> None:
+        """测试和恢复配置时写入统一内边距。"""
+        self._sheet_inset.setValue(int(inset))
+
+    def set_road_source(self, source: str) -> None:
+        """测试和恢复配置时切换道路来源。"""
+        key = "tianditu" if str(source).strip().lower() == "tianditu" else "osm"
+        index = self._road_source.findData(key)
+        if index >= 0:
+            self._road_source.setCurrentIndex(index)
 
     def bind_session(self, session) -> None:  # noqa: ANN001
         """出图页把共用会话交给设置栏。显隐和名称都以会话为准，这里不再另存一份。"""
@@ -546,6 +637,7 @@ class MapExportSettingsPanel(QWidget):
             self._visible_line_keys = construction_visible_line_keys()
             self._visible_place_keys = construction_visible_place_keys()
         self._select_combo(self._basemap, _BASEMAPS, "")
+        self._pair_tianditu_overlay()
         self._context.setChecked(True)
         self._emit_changed()
 
@@ -562,6 +654,8 @@ class MapExportSettingsPanel(QWidget):
             self._note_body,
             self._note_heading_px,
             self._note_body_px,
+            self._sheet_inset,
+            self._road_source,
             self._context,
             self._offline_edit,
             self._no_network,
@@ -581,11 +675,16 @@ class MapExportSettingsPanel(QWidget):
         self._height.setValue(prefs.height)
         self._select_combo(self._basemap, _BASEMAPS, prefs.basemap_key)
         self._select_combo(self._overlay, _OVERLAYS, prefs.overlay_key)
+        needed = paired_basemap(self._current_overlay())
+        if needed is not None and self._current_basemap() is None:
+            self._select_combo(self._basemap, _BASEMAPS, needed.key)
         self._format.setCurrentIndex(1 if prefs.image_format == ImageFormat.JPEG.value else 0)
         self._note_heading.setText(prefs.note_heading)
         self._note_body.setPlainText(prefs.note_body)
         self._note_heading_px.setValue(prefs.note_heading_px or 18)
         self._note_body_px.setValue(prefs.note_body_px or 13)
+        self._sheet_inset.setValue(int(round(prefs.sheet_inset or 28)))
+        self.set_road_source(prefs.road_source)
         self._context.setChecked(prefs.include_context)
         self._offline_edit.setText(prefs.offline_data)
         self._no_network.setChecked(not prefs.allow_network)

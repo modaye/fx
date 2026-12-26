@@ -40,8 +40,11 @@ __all__ = [
     "OverpassError",
     "build_overpass_query",
     "fetch_context",
+    "context_display_name",
     "parse_overpass_payload",
     "refine_context_bundle",
+    "route_refs_by_way",
+    "tags_with_route_ref",
 ]
 
 OSM_ATTRIBUTION = "河流/道路/村庄数据 © OpenStreetMap 贡献者（ODbL）"
@@ -203,6 +206,37 @@ def _expand_bbox(bounds: tuple[float, float, float, float]) -> tuple[float, floa
     )
 
 
+#: 国道、省道线路关系。路上常常不写 ref，编号只挂在关系上。
+_ROUTE_RELATION_FILTER = 'relation["type"="route"]["ref"~"[GS][0-9]"]'
+
+#: 新缓存带上这个标记。旧缓存没有线路关系，联网时要重新查。
+_ROUTE_CACHE_KEY = "fx_route_relations"
+
+#: 线路关系里算作主线的成员角色。站台、引导点不算。
+_ROUTE_MEMBER_ROLES = frozenset({"", "forward", "backward"})
+
+_ROUTE_NUMBER = re.compile(r"(?:^|[;/,|\s])([GS]\d+)", re.IGNORECASE)
+
+
+def _append_route_relation_query(
+    lines: list[str],
+    bbox: str,
+    categories: tuple[ContextCategory, ...] | None = None,
+) -> None:
+    """道路查询后面补线路关系。地名查询不加，避免把关系成员再拉一遍。"""
+    if categories is not None:
+        road_categories = {
+            ContextCategory.HIGHWAY,
+            ContextCategory.ARTERIAL,
+            ContextCategory.COUNTY,
+            ContextCategory.ROAD,
+        }
+        if not (set(categories) & road_categories):
+            return
+    lines.append(f"{_ROUTE_RELATION_FILTER}({bbox});")
+    lines.append("out body;")
+
+
 def build_overpass_query(bounds: tuple[float, float, float, float], *, timeout_s: int = 90) -> str:
     """
     生成 Overpass QL 查询串。
@@ -225,6 +259,7 @@ def build_overpass_query(bounds: tuple[float, float, float, float], *, timeout_s
         lines.append(f"  {selection.statement}({bbox});")
     lines.append(");")
     lines.append("out geom;")
+    _append_route_relation_query(lines, bbox)
     return "\n".join(lines)
 
 
@@ -245,6 +280,7 @@ def _build_group_query(
         lines.append(f"  {selection.statement}({bbox});")
     lines.append(");")
     lines.append("out geom;")
+    _append_route_relation_query(lines, bbox, categories)
     return "\n".join(lines)
 
 
@@ -261,6 +297,82 @@ def _tag_is_tunnel(tags: dict[str, Any]) -> bool:
 
 _NATIONAL_REF = re.compile(r"(?:^|[;/,|\s])G\d", re.IGNORECASE)
 _PROVINCIAL_REF = re.compile(r"(?:^|[;/,|\s])S\d", re.IGNORECASE)
+_G_NUMBER = re.compile(r"(?:^|[;/,|\s])(G\d+)", re.IGNORECASE)
+_S_NUMBER = re.compile(r"(?:^|[;/,|\s])(S\d+)", re.IGNORECASE)
+
+
+def context_display_name(category: ContextCategory, tags: dict[str, Any]) -> str:
+    """
+    上下文要素写在图上的名字。
+
+    国道、省道只写 ``G`` / ``S`` 编号。同一条路进城后常另有江南大道、滨江路
+    这类城区路名，写出来会把国道省道看成城市街道。没有编号、只在名称里写了
+    国道或省道时，才保留原名。其它类别仍优先中文名，其次通用名，最后编号。
+    """
+    ref = str(tags.get("ref", "") or "")
+    local = str(tags.get("name:zh") or tags.get("name") or "").strip()
+    if category is ContextCategory.NATIONAL:
+        match = _G_NUMBER.search(ref)
+        if match:
+            return match.group(1).upper()
+        return local if "国道" in local else ""
+    if category is ContextCategory.PROVINCIAL:
+        match = _S_NUMBER.search(ref)
+        if match:
+            return match.group(1).upper()
+        return local if "省道" in local else ""
+    if local:
+        return local
+    return ref.strip()
+
+
+def route_refs_by_way(elements: Iterable[dict[str, Any]]) -> dict[int, str]:
+    """
+    从线路关系得到每条道路的 G/S 编号。
+
+    同一条路同时属于国道和省道时留国道。站台一类成员不收。
+    """
+    found: dict[int, str] = {}
+    for element in elements:
+        if element.get("type") != "relation":
+            continue
+        tags = element.get("tags") or {}
+        if str(tags.get("type") or "") != "route":
+            continue
+        match = _ROUTE_NUMBER.search(str(tags.get("ref") or ""))
+        if match is None:
+            continue
+        route_ref = match.group(1).upper()
+        for member in element.get("members") or []:
+            if member.get("type") != "way":
+                continue
+            if str(member.get("role") or "") not in _ROUTE_MEMBER_ROLES:
+                continue
+            way_id = member.get("ref")
+            if way_id is None:
+                continue
+            key = int(way_id)
+            previous = found.get(key)
+            if previous is None or (previous.startswith("S") and route_ref.startswith("G")):
+                found[key] = route_ref
+    return found
+
+
+def tags_with_route_ref(element: dict[str, Any], route_refs: dict[int, str]) -> dict[str, Any]:
+    """路上没有 G/S 编号时，补上它所属线路关系的编号。"""
+    tags = dict(element.get("tags") or {})
+    if element.get("type") != "way":
+        return tags
+    way_ref = str(tags.get("ref") or "")
+    if _NATIONAL_REF.search(way_ref) or _PROVINCIAL_REF.search(way_ref):
+        return tags
+    way_id = element.get("id")
+    if way_id is None:
+        return tags
+    route_ref = route_refs.get(int(way_id))
+    if route_ref:
+        tags["ref"] = route_ref
+    return tags
 
 
 def _national_or_provincial(tags: dict[str, Any], highway: str) -> ContextCategory:
@@ -378,11 +490,17 @@ def parse_overpass_payload(payload: dict[str, Any]) -> ContextBundle:
         按类别归好的上下文。一个要素都没解析出来时返回空 bundle。
     """
     elements = payload.get("elements") or []
+    route_refs = route_refs_by_way(element for element in elements if isinstance(element, dict))
     features: dict[str, ContextFeature] = {}
     min_lon = min_lat = max_lon = max_lat = None
 
     for element in elements:
-        category = _category_of(element)
+        if not isinstance(element, dict):
+            continue
+        tags = tags_with_route_ref(element, route_refs)
+        classified = dict(element)
+        classified["tags"] = tags
+        category = _category_of(classified)
         if category is None:
             continue
         geometry = _element_geometry(element)
@@ -391,8 +509,7 @@ def parse_overpass_payload(payload: dict[str, Any]) -> ContextBundle:
         element_type = element.get("type", "way")
         element_id = element.get("id")
         feature_id = f"{element_type}/{element_id}"
-        tags = element.get("tags") or {}
-        name = tags.get("name:zh") or tags.get("name") or tags.get("ref") or ""
+        name = context_display_name(category, tags)
         place = str(tags.get("place") or "")
         tunnel = _tag_is_tunnel(tags)
         existing = features.get(feature_id)
@@ -1023,6 +1140,7 @@ def _write_cache(
 ) -> None:
     """写磁盘缓存。失败只记日志，不影响主流程。"""
     stored = dict(payload)
+    stored[_ROUTE_CACHE_KEY] = True
     if bounds is not None:
         stored["fx_bounds"] = [float(value) for value in bounds]
     try:
@@ -1063,7 +1181,23 @@ def _payload_bounds(payload: dict[str, Any], bundle: ContextBundle) -> tuple[flo
     return bundle.bounds
 
 
-def _read_covering_cache(bounds: tuple[float, float, float, float]) -> ContextBundle | None:
+def _cache_includes_routes(path: Path) -> bool:
+    """这份缓存是不是已经带上线路关系。旧缓存没有，国道会在没写编号的路上断开。"""
+    if not path.is_file():
+        return False
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and bool(payload.get(_ROUTE_CACHE_KEY))
+
+
+def _read_covering_cache(
+    bounds: tuple[float, float, float, float],
+    *,
+    require_routes: bool = False,
+    should_stop=None,
+) -> ContextBundle | None:
     """
     精确包围盒没命中时，找一份已经盖住这块范围的旧缓存。
 
@@ -1077,11 +1211,15 @@ def _read_covering_cache(bounds: tuple[float, float, float, float]) -> ContextBu
     best: ContextBundle | None = None
     best_area = -1.0
     for path in cache_dir.glob("*.json"):
+        if should_stop is not None and should_stop():
+            return None
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(payload, dict):
+            continue
+        if require_routes and not payload.get(_ROUTE_CACHE_KEY):
             continue
         bundle = _read_cache(path)
         if bundle is None or bundle.is_empty:
@@ -1128,9 +1266,61 @@ def fetch_context(
     offline_data: Path | None = None,
     allow_network: bool = True,
     on_progress: Callable[[str], None] | None = None,
+    road_source: str = "osm",
 ) -> ContextBundle:
     """
     获取一块区域的上下文要素。
+
+    ``road_source`` 为 ``tianditu`` 时，高速、国道、省道改用天地图公路；
+    河流、村庄和其它道路仍走下面的 OSM 路径。
+    """
+    bundle = _fetch_osm_context(
+        bounds,
+        endpoints=endpoints,
+        use_cache=use_cache,
+        should_stop=should_stop,
+        offline_data=offline_data,
+        allow_network=allow_network,
+        on_progress=on_progress,
+    )
+    if str(road_source).strip().lower() != "tianditu":
+        return bundle
+    from fx.features.map.infrastructure.map_context.tianditu import (
+        TIANDITU_ROAD_ATTRIBUTION,
+        fetch_tianditu_major_roads,
+        replace_major_roads,
+    )
+
+    roads = fetch_tianditu_major_roads(
+        bounds,
+        should_stop=should_stop,
+        on_progress=on_progress,
+        use_cache=use_cache,
+        allow_network=allow_network,
+    )
+    if roads is None:
+        note = bundle.attribution.strip()
+        extra = "天地图道路这次没有取到，高速、国道、省道仍用原来的周边数据。"
+        if extra not in note:
+            note = f"{note}；{extra}" if note else extra
+        return ContextBundle(features=bundle.features, bounds=bundle.bounds, attribution=note)
+    if on_progress is not None:
+        on_progress(f"天地图道路已取到 {len(roads)} 条。")
+    return replace_major_roads(bundle, roads, attribution_note=TIANDITU_ROAD_ATTRIBUTION)
+
+
+def _fetch_osm_context(
+    bounds: tuple[float, float, float, float],
+    *,
+    endpoints: Iterable[str] = DEFAULT_ENDPOINTS,
+    use_cache: bool = True,
+    should_stop=None,
+    offline_data: Path | None = None,
+    allow_network: bool = True,
+    on_progress: Callable[[str], None] | None = None,
+) -> ContextBundle:
+    """
+    获取一块区域的 OSM 上下文要素。
 
     ## 取数顺序
 
@@ -1173,16 +1363,22 @@ def fetch_context(
             on_progress(message)
 
     cache_path = _cache_path(bounds)
+    stale_cache: ContextBundle | None = None
     if use_cache:
         cached = _read_cache(cache_path)
-        if cached is not None:
+        # 联网时丢掉还没查线路关系的旧缓存，否则 G347 仍会停在没写编号的那段前面。
+        if cached is not None and (not allow_network or _cache_includes_routes(cache_path)):
             logger.debug("地图上下文命中缓存: {} 要素 {} 个", cache_path.name, len(cached.features))
             report(f"周边要素已用本地缓存，共 {len(cached.features)} 个。")
             return cached
-        covering = _read_covering_cache(bounds)
+        if cached is not None:
+            stale_cache = cached
+        covering = _read_covering_cache(bounds, require_routes=allow_network, should_stop=should_stop)
         if covering is not None:
             report(f"周边要素已用本地缓存，共 {len(covering.features)} 个。")
             return covering
+        if stale_cache is None and allow_network:
+            stale_cache = _read_covering_cache(bounds, require_routes=False, should_stop=should_stop)
 
     # 本地离线数据优先于在线查询。工地没网，本地数据才是可靠来源。
     if offline_data is not None:
@@ -1215,6 +1411,9 @@ def fetch_context(
         line_query, endpoints=endpoints, budget_s=18.0, should_stop=should_stop
     )
     if place_payload is None and line_payload is None:
+        if stale_cache is not None:
+            report("线路关系这次没有取到，先用上次的周边要素。")
+            return stale_cache
         report(_NETWORK_FAILED_NOTE)
         return ContextBundle.empty(_NETWORK_FAILED_NOTE)
 

@@ -8,10 +8,12 @@
 XYZ 瓦片的编号是在某个具体网格上算出来的，而线路按 WGS84 投影。两套坐标系的差别
 不是"精度问题"，是坐标系定义不同：
 
-* ``WGS84``：Esri、OSM、OpenTopoMap 的网格。和线路直接对齐，变换是轴对齐矩形。
+* ``WGS84``：Esri、OSM、OpenTopoMap、天地图 ``_w`` 的网格。和线路直接对齐，变换是轴对齐矩形。
 * ``GCJ02``：高德、腾讯的网格。同一像素对应的大地坐标偏 300~400 米。
   在广元实测：高德影像相对 Esri 影像偏东 347 米、偏北 274 米，
   与 ``xyconvert`` 算出的理论偏移（东 346 米、北 270 米）吻合。
+  天地图 ``_w`` 按球面墨卡托编号，广元实测按 WGS84 贴图后线路与道路对齐；
+  若按火星坐标纠偏，线路会离开高速和江面。
 
 因此瓦片要贴到线路底下，必须先问数据源"你在哪套网格上"，再决定是否纠偏。
 纠偏精度实测小于半个像素，见 :func:`~fx.features.map.infrastructure.ovital.projection.gcj02_mercator_to_wgs84_mercator`。
@@ -19,8 +21,10 @@ XYZ 瓦片的编号是在某个具体网格上算出来的，而线路按 WGS84 
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 
 __all__ = [
     "AMAP_LABELS",
@@ -29,10 +33,18 @@ __all__ = [
     "ESRI_WORLD_IMAGERY",
     "OPENSTREETMAP",
     "OPENTOPOMAP",
+    "TIANDITU_IMAGERY",
+    "TIANDITU_IMAGERY_LABELS",
+    "TIANDITU_VECTOR",
+    "TIANDITU_VECTOR_LABELS",
     "TileGrid",
     "TileSource",
     "builtin_tile_sources",
     "default_tile_source",
+    "format_tile_url",
+    "paired_basemap",
+    "paired_label_overlay",
+    "tianditu_token",
 ]
 
 
@@ -43,7 +55,7 @@ class TileGrid(Enum):
     """国际标准的球面墨卡托网格。Esri、OSM、OpenTopoMap 都用这个。"""
 
     GCJ02 = "gcj02"
-    """国测局火星坐标网格。高德、腾讯、天地图用这个，贴图前必须纠偏。"""
+    """国测局火星坐标网格。高德、腾讯用这个，贴图前必须纠偏。"""
 
     @property
     def needs_correction(self) -> bool:
@@ -87,6 +99,10 @@ class TileSource:
     def clamp_zoom(self, zoom: int) -> int:
         """把请求级别夹到该源真正可用的区间。"""
         return max(self.min_zoom, min(self.max_zoom, zoom))
+
+    def needs_token(self) -> bool:
+        """地址模板是否要在请求时填入密钥。"""
+        return "{tk}" in self.url_template
 
 
 # ---------------------------------------------------------------- 内置数据源
@@ -160,17 +176,201 @@ AMAP_LABELS = TileSource(
     max_zoom=18,
 )
 
+#: 天地图矢量底图。``_w`` 是球面墨卡托，和线路同一套网格。
+TIANDITU_VECTOR = TileSource(
+    key="tianditu-vec",
+    label="天地图矢量",
+    url_template="https://t0.tianditu.gov.cn/DataServer?T=vec_w&x={x}&y={y}&l={z}&tk={tk}",
+    attribution="地图 © 国家基础地理信息中心",
+    grid=TileGrid.WGS84,
+    min_zoom=1,
+    max_zoom=18,
+)
+
+#: 天地图矢量注记：路名、村名、道路编号。
+TIANDITU_VECTOR_LABELS = TileSource(
+    key="tianditu-cva",
+    label="中文注记（天地图矢量）",
+    url_template="https://t0.tianditu.gov.cn/DataServer?T=cva_w&x={x}&y={y}&l={z}&tk={tk}",
+    attribution="注记 © 国家基础地理信息中心",
+    grid=TileGrid.WGS84,
+    min_zoom=1,
+    max_zoom=18,
+)
+
+#: 天地图影像底图。
+TIANDITU_IMAGERY = TileSource(
+    key="tianditu-img",
+    label="天地图影像",
+    url_template="https://t0.tianditu.gov.cn/DataServer?T=img_w&x={x}&y={y}&l={z}&tk={tk}",
+    attribution="影像 © 国家基础地理信息中心",
+    grid=TileGrid.WGS84,
+    min_zoom=1,
+    max_zoom=18,
+)
+
+#: 天地图影像注记。
+TIANDITU_IMAGERY_LABELS = TileSource(
+    key="tianditu-cia",
+    label="中文注记（天地图影像）",
+    url_template="https://t0.tianditu.gov.cn/DataServer?T=cia_w&x={x}&y={y}&l={z}&tk={tk}",
+    attribution="注记 © 国家基础地理信息中心",
+    grid=TileGrid.WGS84,
+    min_zoom=1,
+    max_zoom=18,
+)
+
+_TIANDITU_OVERLAYS = {
+    TIANDITU_VECTOR.key: TIANDITU_VECTOR_LABELS,
+    TIANDITU_IMAGERY.key: TIANDITU_IMAGERY_LABELS,
+}
+
+_TIANDITU_BASEMAPS = {
+    TIANDITU_VECTOR_LABELS.key: TIANDITU_VECTOR,
+    TIANDITU_IMAGERY_LABELS.key: TIANDITU_IMAGERY,
+}
+
 
 def builtin_tile_sources() -> tuple[TileSource, ...]:
     """内置数据源，顺序即下拉框顺序：先完整底图，再叠加用的参考层。"""
     return (
         ESRI_WORLD_IMAGERY,
+        TIANDITU_VECTOR,
+        TIANDITU_IMAGERY,
         OPENTOPOMAP,
         OPENSTREETMAP,
         AMAP_SATELLITE,
         ESRI_TRANSPORTATION,
         AMAP_LABELS,
+        TIANDITU_VECTOR_LABELS,
+        TIANDITU_IMAGERY_LABELS,
     )
+
+
+def paired_basemap(overlay: TileSource | None) -> TileSource | None:
+    """
+    注记层对应的天地图底图。
+
+    注记瓦片是透明的。只选注记、不铺底图时，预览上什么都看不见。
+    """
+    if overlay is None:
+        return None
+    return _TIANDITU_BASEMAPS.get(overlay.key)
+
+
+def paired_label_overlay(basemap: TileSource | None) -> TileSource | None:
+    """
+    底图对应的注记层。
+
+    天地图的路名和村名在单独的注记瓦片里，选矢量或影像时应自动叠上。
+    其他底图没有强制配对，返回 ``None``。
+    """
+    if basemap is None:
+        return None
+    return _TIANDITU_OVERLAYS.get(basemap.key)
+
+
+def tianditu_token() -> str:
+    """
+    读取天地图密钥。
+
+    顺序：进程环境变量 → 各配置根目录的 ``.env`` → ``config.toml``。
+    配置根包括当前工作目录和程序目录。从工作空间目录启动时，
+    不能只看 cwd，否则密钥读不到，底图会整片留白。
+    密钥不写进源码，也不进瓦片缓存目录名。
+    """
+    for name in ("TIANDITU_TK", "FX_TIANDITU_TK"):
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    for root in _token_roots():
+        env_value = _token_from_env_file(root / ".env")
+        if env_value:
+            return env_value
+        toml_value = _token_from_toml(root / "config.toml")
+        if toml_value:
+            return toml_value
+    return ""
+
+
+def _token_roots() -> tuple[Path, ...]:
+    """密钥可能所在的目录：启动目录，以及带 ``pyproject.toml`` 的程序根。"""
+    roots: list[Path] = []
+
+    def add(path: Path) -> None:
+        resolved = path.resolve()
+        if resolved not in roots:
+            roots.append(resolved)
+
+    add(Path.cwd())
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "pyproject.toml").is_file():
+            add(parent)
+            break
+    return tuple(roots)
+
+
+def format_tile_url(source: TileSource, zoom: int, tx: int, ty: int) -> str:
+    """
+    把瓦片编号填进地址模板。
+
+    需要密钥的源在这里填入 ``tk``。模板本身只保留 ``{tk}`` 占位符。
+    """
+    values: dict[str, object] = {"z": zoom, "x": tx, "y": ty}
+    if source.needs_token():
+        values["tk"] = tianditu_token()
+    return source.url_template.format(**values)
+
+
+def redact_tile_url(url: str) -> str:
+    """日志里去掉密钥，避免下载失败时把 ``tk`` 写进记录。"""
+    marker = "tk="
+    start = url.find(marker)
+    if start < 0:
+        return url
+    start += len(marker)
+    end = url.find("&", start)
+    if end < 0:
+        return url[:start] + "***"
+    return url[:start] + "***" + url[end:]
+
+
+def _token_from_env_file(path: Path) -> str:
+    """从 ``.env`` 读取天地图密钥。文件不存在时返回空串。"""
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    wanted = {"TIANDITU_TK", "FX_TIANDITU_TK"}
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() in wanted:
+            token = value.strip().strip("'\"")
+            if token:
+                return token
+    return ""
+
+
+def _token_from_toml(path: Path) -> str:
+    """从 ``config.toml`` 读取 ``tianditu_tk``。解析失败时返回空串。"""
+    if not path.is_file():
+        return ""
+    try:
+        import tomllib
+    except ImportError:  # pragma: no cover - 3.13 自带 tomllib
+        return ""
+    try:
+        payload = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return ""
+    value = payload.get("tianditu_tk") or payload.get("TIANDITU_TK") or ""
+    return str(value).strip()
 
 
 def default_tile_source() -> TileSource:

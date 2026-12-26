@@ -104,6 +104,20 @@ def _close(qapp, tab: OvitalMapPreviewTab) -> None:
     qapp.processEvents()
 
 
+def _dispose_export(export: OvitalMapExportTab) -> None:
+    """关掉出图页并立刻销毁画布。预览画布还活着时再拆地图页，Qt 会在回收控件时中止。"""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+
+    export.prepare_destroy()
+    export.close()
+    export.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    app = QApplication.instance()
+    if app is not None:
+        app.processEvents()
+
+
 @pytest.fixture
 def kml_tab(qapp, vfs: VirtualFsService):
     """打开一份 KML 的页签，已加载完成。"""
@@ -363,8 +377,7 @@ def test_map_and_export_share_one_legend_session(kml_tab) -> None:
         assert draw is not None
         assert draw.isChecked() is False
     finally:
-        export.prepare_destroy()
-        export.close()
+        _dispose_export(export)
 
 
 def test_export_sheet_marker_writes_back_lonlat(qapp, kml_tab, monkeypatch) -> None:
@@ -415,8 +428,7 @@ def test_export_sheet_marker_writes_back_lonlat(qapp, kml_tab, monkeypatch) -> N
         assert 32.3 < pins[0].lat < 32.6
         assert export._pane.canvas._user_markers[0].annotation_id == pins[0].id
     finally:
-        export.prepare_destroy()
-        export.close()
+        _dispose_export(export)
         qapp.processEvents()
 
 
@@ -484,8 +496,7 @@ def test_export_legend_edit_writes_back_to_session(qapp, kml_tab) -> None:
         assert "现场项目部" in texts
         assert "材料站A" in texts
     finally:
-        export.prepare_destroy()
-        export.close()
+        _dispose_export(export)
         qapp.processEvents()
 
 
@@ -555,6 +566,5 @@ def test_export_toolbar_style_button_follows_selected_line(qapp, kml_tab) -> Non
         qapp.processEvents()
         assert export._pane._style_button.isEnabled() is False
     finally:
-        export.prepare_destroy()
-        export.close()
+        _dispose_export(export)
         qapp.processEvents()

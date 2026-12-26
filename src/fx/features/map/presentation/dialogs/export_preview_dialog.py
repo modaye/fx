@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fx.features.map.drawing.tile_sources import TileSource
 from fx.features.map.presentation.drawing import SheetFacts
 from fx.features.map.presentation.dialogs.export_settings_dialog import MapExportSettings, MapExportSettingsPanel
 from fx.features.map.presentation.export_prefs import (
@@ -337,8 +338,15 @@ class MapExportPreviewPane(QWidget):
         facts: SheetFacts | None = None,
         *,
         map_rotation: float = 0.0,
+        basemap: TileSource | None = None,
+        overlay: TileSource | None = None,
+        baked_zoom: int = 0,
+        allow_network: bool = True,
     ) -> None:
-        """显示后台画好的底图，并把线路、地名做成可编辑对象。"""
+        """显示后台画好的底图，并把线路、地名做成可编辑对象。
+
+        放大超过这张图烘进去的瓦片级别后，画布会另取更高一级的底图。
+        """
         image = QImage()
         if not image.loadFromData(payload):
             self.show_preview_error("预览图片无法显示。")
@@ -349,6 +357,12 @@ class MapExportPreviewPane(QWidget):
             self._canvas.set_visible_place_keys(self._session.visible_place_keys)
             self._canvas.set_name_visibility(self._session.name_visibility())
         self._canvas.set_sheet(image, note, facts)
+        self._canvas.set_basemap(
+            basemap,
+            overlay,
+            baked_zoom=baked_zoom,
+            allow_network=allow_network,
+        )
         if self._session is not None:
             self._canvas.set_visible_line_keys(self._session.visible_line_keys)
             self._canvas.set_visible_place_keys(self._session.visible_place_keys)
@@ -556,6 +570,8 @@ class MapExportPreviewPane(QWidget):
                 note_body=panel.note_body,
                 note_heading_px=panel.note_heading_px,
                 note_body_px=panel.note_body_px,
+                sheet_inset=panel.sheet_inset,
+                road_source=panel.road_source,
                 offline_data=str(panel.offline_data) if panel.offline_data else "",
                 allow_network=panel.allow_network,
                 visible_line_keys=visible_lines,
@@ -590,6 +606,7 @@ class MapExportPreviewPane(QWidget):
             show_legend=settings.show_legend,
             note_heading_px=settings.note_heading_px,
             note_body_px=settings.note_body_px,
+            sheet_inset=settings.sheet_inset,
         )
         self._canvas.set_visible_line_keys(settings.visible_line_keys)
         self._canvas.set_visible_place_keys(settings.visible_place_keys)
@@ -620,6 +637,7 @@ class MapExportPreviewPane(QWidget):
             settings.allow_network,
             offline,
             settings.fetch_surroundings,
+            settings.road_source,
         )
 
     def _schedule_preview(self) -> None:

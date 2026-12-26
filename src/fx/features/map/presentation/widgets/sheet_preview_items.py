@@ -98,27 +98,49 @@ class FactLineItem(QGraphicsPathItem):
             "单击选中后按 Delete 可从图上删掉；双击图例里对应的线条可改颜色和线宽。"
         )
 
+    def _pick_width(self) -> float:
+        """点选宽度略宽于笔画，但仍只包住线本身。"""
+        return max(8.0, self.pen().widthF() + 4.0)
+
+    def boundingRect(self) -> QRectF:  # noqa: N802
+        extra = self._pick_width()
+        return self.path().boundingRect().adjusted(-extra, -extra, extra, extra)
+
+    def shape(self) -> QPainterPath:  # noqa: N802
+        """命中区域是沿线描边，不是外接矩形。"""
+        stroker = QPainterPathStroker()
+        stroker.setWidth(self._pick_width())
+        stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+        stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        return stroker.createStroke(self.path())
+
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:  # noqa: N802
-        """铁路在实线外再画枕木短横，其它线仍按原来的笔画。"""
-        super().paint(painter, option, widget)
-        if not self._railway:
-            return
-        path = self.path()
-        painter.save()
-        painter.setPen(QPen(self._rail_color, max(0.8, self._rail_width * 0.7)))
-        spacing = 9.0
-        tick = max(3.0, self._rail_width * 2.2)
-        length = path.length()
-        distance = spacing
-        while distance < length:
-            point = path.pointAtPercent(path.percentAtLength(distance))
-            angle = path.angleAtPercent(path.percentAtLength(distance))
-            radians = math.radians(angle)
-            dx = math.sin(radians) * tick
-            dy = math.cos(radians) * tick
-            painter.drawLine(QPointF(point.x() - dx, point.y() - dy), QPointF(point.x() + dx, point.y() + dy))
-            distance += spacing
-        painter.restore()
+        """按线本身绘制。选中时沿笔画加亮，不画外接矩形。"""
+        del option, widget
+        painter.setPen(self.pen())
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(self.path())
+        if self._railway:
+            path = self.path()
+            painter.save()
+            painter.setPen(QPen(self._rail_color, max(0.8, self._rail_width * 0.7)))
+            spacing = 9.0
+            tick = max(3.0, self._rail_width * 2.2)
+            length = path.length()
+            distance = spacing
+            while distance < length:
+                point = path.pointAtPercent(path.percentAtLength(distance))
+                angle = path.angleAtPercent(path.percentAtLength(distance))
+                radians = math.radians(angle)
+                dx = math.sin(radians) * tick
+                dy = math.cos(radians) * tick
+                painter.drawLine(QPointF(point.x() - dx, point.y() - dy), QPointF(point.x() + dx, point.y() + dy))
+                distance += spacing
+            painter.restore()
+        if self.isSelected():
+            painter.setPen(QPen(QColor("#1565C0"), max(1.2, self.pen().widthF() + 1.6), Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(self.path())
 
 
 _LINE_LABEL_GAP = 6.0
@@ -143,6 +165,9 @@ class FactLabelItem(QGraphicsItem):
         self.source_id = source_id
         self._text = text
         self._user_moved = False
+        self._view_scale = 1.0
+        self._anchor: QPointF | None = None
+        self._content_left: float | None = None
         self._font = QFont(font_family)
         self._font.setPixelSize(14)
         self._font.setBold(False)
@@ -181,18 +206,30 @@ class FactLabelItem(QGraphicsItem):
         """文字高度。"""
         return float(self._height)
 
+    def set_view_scale(self, view_scale: float) -> None:
+        """画布放大时把字缩回屏幕大小。线路位置不动，名字不再跟着图一起变大。"""
+        self.prepareGeometryChange()
+        self._view_scale = max(float(view_scale), 1e-6)
+        self.setScale(1.0 / self._view_scale)
+        if not self._user_moved and self._anchor is not None:
+            self.place_left_of(self._anchor, self._content_left)
+
     def place_left_of(self, anchor: QPointF, content_left: float | None = None) -> None:
         """
         放到线路左端附近，不算用户拖动。
 
         优先写在锚点左侧；若会超出线路区域左边界，则贴在边界内侧，
-        避免被裁剪框切掉。
+        避免被裁剪框切掉。宽度按当前屏幕比例折回图面，放大后名字仍贴在线旁。
         """
         self._user_moved = False
-        x = anchor.x() - self._width - _LINE_LABEL_GAP
+        self._anchor = QPointF(anchor)
+        self._content_left = content_left
+        width = self._width / self._view_scale
+        gap = _LINE_LABEL_GAP / self._view_scale
+        x = anchor.x() - width - gap
         if content_left is not None:
-            x = max(float(content_left) + 2.0, x)
-        self.setPos(QPointF(x, anchor.y() - self._height * 0.35))
+            x = max(float(content_left) + 2.0 / self._view_scale, x)
+        self.setPos(QPointF(x, anchor.y() - self._height * 0.35 / self._view_scale))
 
     def mark_user_moved(self) -> None:
         """拖动结束后记成用户摆过。"""
@@ -241,6 +278,7 @@ class PlaceMarkItem(QGraphicsItem):
         self._show_name = True
         self._layout_hidden = False
         self._name_at: QPointF | None = None
+        self._view_scale = 1.0
         self._pixmap = QPixmap()
         self.set_image(image_path)
         self._font = QFont(font_family)
@@ -260,6 +298,13 @@ class PlaceMarkItem(QGraphicsItem):
         """换成自定义图标。空路径或读失败时恢复内置符号。"""
         self._pixmap = _pixmap_from_path(path)
         self.update()
+
+    def set_view_scale(self, view_scale: float) -> None:
+        """符号和地名保持屏幕大小。放大预览时不再盖住底下的路。"""
+        self.prepareGeometryChange()
+        self._view_scale = max(float(view_scale), 1e-6)
+        self.setTransformOriginPoint(0.0, 0.0)
+        self.setScale(1.0 / self._view_scale)
 
     def set_name_visible(self, visible: bool) -> None:
         """只改名字画不画。地名符号还在。"""
@@ -522,9 +567,10 @@ class AnnotationLineItem(QGraphicsItem):
             text = format_distance_m(path_length_m(self._line.vertices))
             _paint_length_label(painter, mid, text, 1.0, painter.font())
         if self.isSelected() and len(self._points) >= 2:
-            painter.setPen(QPen(QColor("#1565C0"), 1.2, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor("#1565C0"), max(1.2, self._line.width_px + 1.6), Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(self.boundingRect())
+            for index in range(1, len(self._points)):
+                painter.drawLine(self._points[index - 1], self._points[index])
 
     def _label_rect(self) -> QRectF | None:
         if (

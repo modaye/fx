@@ -19,7 +19,7 @@ from PySide6.QtGui import QImage
 
 from fx.paths import get_app_data_dir
 from fx.features.map.domain.projection import tile_mercator_bounds
-from fx.features.map.drawing.tile_sources import TileSource
+from fx.features.map.drawing.tile_sources import TileSource, format_tile_url, redact_tile_url
 
 __all__ = [
     "TileFetchError",
@@ -234,16 +234,16 @@ class TileFetcher:
 
     def _download(self, key: tuple[int, int, int]) -> bytes | None:
         zoom, tx, ty = key
-        url = self._source.url_template.format(z=zoom, x=tx, y=ty)
+        url = format_tile_url(self._source, zoom, tx, ty)
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT_S) as response:
                 return response.read()
         except urllib.error.URLError as exc:
-            logger.warning("瓦片下载失败 z{}/{}/{}: {}", zoom, tx, ty, exc)
+            logger.warning("瓦片下载失败 z{}/{}/{}: {}", zoom, tx, ty, redact_tile_url(str(exc)))
             return None
         except OSError as exc:
-            logger.warning("瓦片下载异常 z{}/{}/{}: {}", zoom, tx, ty, exc)
+            logger.warning("瓦片下载异常 z{}/{}/{}: {}", zoom, tx, ty, redact_tile_url(str(exc)))
             return None
 
     def _write_disk(self, path: Path, image: QImage) -> None:

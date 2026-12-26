@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from loguru import logger
@@ -59,6 +60,9 @@ class MapExportWorker(QThread, TaskBoundMixin):
     finished_ok = Signal(object, object)
     """成功时携带 ``(ExportResult, bytes)``。"""
 
+    partial_ok = Signal(object, object)
+    """预览的中间结果。先给出已经能画的图，底图和周边随后补上。"""
+
     failed = Signal(str)
     """失败时携带面向用户的中文说明。"""
 
@@ -80,6 +84,7 @@ class MapExportWorker(QThread, TaskBoundMixin):
         allow_network: bool = True,
         prepared_context: ContextBundle | None = None,
         reuse_context: bool = False,
+        progressive: bool = False,
         parent: QObject | None = None,
         data: bytes | None = None,
     ) -> None:
@@ -96,6 +101,8 @@ class MapExportWorker(QThread, TaskBoundMixin):
             prepared_context: 已经取到的周边要素。只在 ``reuse_context`` 时使用。
             reuse_context: 为真时不再查 Overpass，直接用 ``prepared_context``。
                 预览里只改标题或图例时走这条，避免每改一项都等一次网络。
+            progressive: 为真时先交出本地已能画的预览，再补底图和周边。
+                正式保存仍等全部完成，避免把半成品写进工作区。
             parent: Qt 父对象。
         """
         super().__init__(parent)
@@ -108,6 +115,7 @@ class MapExportWorker(QThread, TaskBoundMixin):
         self._allow_network = allow_network
         self._prepared_context = prepared_context
         self._reuse_context = reuse_context
+        self._progressive = progressive
         self._data = data
 
     def run(self) -> None:  # type: ignore[override]
@@ -137,49 +145,100 @@ class MapExportWorker(QThread, TaskBoundMixin):
         if options.annotations is None and self._data is None:
             node = self._vfs.get(self._node_id)
             if node is not None:
-                from dataclasses import replace
-
                 from fx.features.map.application.api import load_annotations_for_map
 
                 options = replace(options, annotations=load_annotations_for_map(self._vfs, node, data))
 
         context: ContextBundle | None = None
-        if self._reuse_context:
-            context = self._prepared_context
-            count = 0 if context is None else len(context.features)
-            self.progress.emit(f"沿用已取到的周边要素，共 {count} 个。")
-        elif not self._fetch_surroundings:
-            self.progress.emit("未勾选周边图层，跳过河流、道路和村庄。")
-        elif self._fetch_surroundings:
-            bounds = surrounding_query_bounds(document, options)
-            if bounds is None:
-                self.progress.emit("地图没有坐标，跳过周边要素。")
-            else:
-                context = fetch_context(
-                    bounds,
-                    should_stop=self.is_cancel_requested,
-                    offline_data=self._offline_data,
-                    allow_network=self._allow_network,
-                    on_progress=self.progress.emit,
-                )
+        if self._progressive:
+            context = self._load_context(document, options, allow_network=False)
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            self.progress.emit("先显示已有的线路和底图…")
+            local = self._render_payload(
+                document,
+                context,
+                replace(options, allow_network=False),
+            )
+            if local is None:
+                return
+            self.partial_ok.emit(*local)
+            if self.is_cancel_requested():
+                self.note_cancelled()
+                return
+            if (
+                options.basemap is not None
+                and options.allow_network
+                and self._allow_network
+                and _basemap_incomplete(local[0])
+            ):
+                self.progress.emit("正在补齐底图…")
+                tiled = self._render_payload(document, context, options)
+                if tiled is None:
+                    return
+                self.partial_ok.emit(*tiled)
                 if self.is_cancel_requested():
                     self.note_cancelled()
                     return
-                if context.is_empty:
-                    # 空结果有三种原因，提示要区分开：
-                    # 网络失败可重试、缺本地数据要配置、确实没有是正常情况。
-                    note = context.attribution.strip()
-                    if note:
-                        self.progress.emit(note)
-                    else:
-                        self.progress.emit("没有取到周边要素，导出的图只包含项目自身内容。")
 
+        context = self._load_context(document, options, allow_network=self._allow_network)
         if self.is_cancel_requested():
             self.note_cancelled()
             return
         self.context_loaded.emit(context)
         kind = "成品图" if options.sheet_chrome else "预览图"
         self.progress.emit(f"正在绘制{kind}（{options.width}×{options.height}）…")
+        final = self._render_payload(document, context, options)
+        if final is None:
+            return
+        result, payload = final
+        self.note_success(payload)
+        self.finished_ok.emit(result, payload)
+
+    def _load_context(
+        self,
+        document,
+        options: ExportOptions,
+        *,
+        allow_network: bool,
+    ) -> ContextBundle | None:
+        """按当前阶段取周边要素。预览第一帧只读本地，避免先卡在 Overpass。"""
+        if self._reuse_context:
+            context = self._prepared_context
+            count = 0 if context is None else len(context.features)
+            self.progress.emit(f"沿用已取到的周边要素，共 {count} 个。")
+            return context
+        if not self._fetch_surroundings:
+            self.progress.emit("未勾选周边图层，跳过河流、道路和村庄。")
+            return None
+        bounds = surrounding_query_bounds(document, options)
+        if bounds is None:
+            self.progress.emit("地图没有坐标，跳过周边要素。")
+            return None
+        context = fetch_context(
+            bounds,
+            should_stop=self.is_cancel_requested,
+            offline_data=self._offline_data,
+            allow_network=allow_network,
+            on_progress=self.progress.emit,
+            road_source=getattr(options, "road_source", "osm"),
+        )
+        if context.is_empty:
+            note = context.attribution.strip()
+            if note:
+                self.progress.emit(note)
+            else:
+                self.progress.emit("没有取到周边要素，导出的图只包含项目自身内容。")
+        return context
+
+    def _render_payload(
+        self,
+        document,
+        context: ContextBundle | None,
+        options: ExportOptions,
+    ) -> tuple[ExportResult, bytes] | None:
+        """画一张图并编码。取消时返回 ``None``，由调用方结束线程。"""
         result = render_map_image(
             document,
             context,
@@ -189,12 +248,10 @@ class MapExportWorker(QThread, TaskBoundMixin):
         )
         if self.is_cancel_requested():
             self.note_cancelled()
-            return
-
+            return None
         self.progress.emit("正在编码图片…")
         payload = _encode(result, self._options.image_format, self._options.jpeg_quality)
-        self.note_success(payload)
-        self.finished_ok.emit(result, payload)
+        return result, payload
 
 
 def surrounding_query_bounds(document, options: ExportOptions) -> tuple[float, float, float, float] | None:
@@ -285,6 +342,13 @@ def _encode(result: ExportResult, image_format: ImageFormat, jpeg_quality: int) 
 def _clamp_quality(quality: int) -> int:
     """JPEG 质量夹到 1~100。"""
     return max(1, min(100, quality))
+
+
+def _basemap_incomplete(result: ExportResult) -> bool:
+    """本地缓存没铺满时，预览还要再联网补瓦片。"""
+    if result.basemap_missing or result.tile_count == 0:
+        return True
+    return any("瓦片缺失" in item or "没取到" in item for item in result.warnings)
 
 
 def _describe_failure(exc: BaseException) -> str:
