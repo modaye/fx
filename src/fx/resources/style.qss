@@ -202,6 +202,25 @@ QTabBar::tab:hover:!selected {
     color: #424242;
 }
 
+/* 两栏时标出焦点组：活动栏保持主色底边，另一栏改为灰色。 */
+QTabWidget[fx_group_focused="false"]::pane {
+    border: 1px solid #EEEEEE;
+    border-top: none;
+    background-color: #F7F7F7;
+}
+
+QTabWidget[fx_group_focused="false"] QTabBar::tab:selected {
+    background-color: #F5F5F5;
+    color: #757575;
+    font-weight: normal;
+    border-bottom: 2px solid #BDBDBD;
+}
+
+QTabWidget[fx_group_focused="true"]::pane {
+    border: 1px solid #90CAF9;
+    border-top: none;
+}
+
 /* 关闭按钮：自绘叉号。``image: none`` 会把系统叉号抹掉，只剩一块色块。 */
 QTabBar::close-button {
     image: url(@fx-tab-close);
