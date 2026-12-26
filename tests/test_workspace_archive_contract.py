@@ -333,6 +333,62 @@ def test_export_replace_failure_keeps_previous_archive(
     assert archive.read_bytes() == previous
 
 
+def test_import_rejects_unmanaged_storage_key(tmp_path: Path) -> None:
+    """catalog 把 storage_key 指到 catalog.db 时必须拒绝导入。"""
+    import sqlite3
+
+    root = tmp_path / "ws_bad_key"
+    _workspace_with_file(root)
+    archive = tmp_path / "backup.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+
+    extracted = tmp_path / "extracted-bad-key"
+    extracted.mkdir()
+    with zipfile.ZipFile(archive, "r") as zipped:
+        zipped.extractall(extracted)
+    catalog = extracted / root.name / "catalog.db"
+    connection = sqlite3.connect(catalog)
+    try:
+        connection.execute("UPDATE vfs_node SET storage_key = 'catalog.db' WHERE storage_key IS NOT NULL")
+        connection.commit()
+    finally:
+        connection.close()
+    poisoned = tmp_path / "bad-key.tplx"
+    _rezip_extracted(extracted, poisoned)
+
+    app_data = tmp_path / "app-bad-key"
+    init_registry_db(app_data)
+    with pytest.raises(ValueError, match="blob|托管|storage_key"):
+        import_workspace_from_zip(
+            app_data,
+            poisoned,
+            "坏键导入",
+            template_library_root=tmp_path / "imported-library",
+        )
+    _assert_import_left_no_workspace(app_data)
+
+
+def test_export_rejects_unmanaged_storage_key(tmp_path: Path) -> None:
+    """导出时 catalog 引用非托管键必须失败，避免把 catalog.db 当 blob 复制。"""
+    import sqlite3
+
+    from fx.persistence.session import catalog_db_path
+
+    root = tmp_path / "ws_export_bad_key"
+    _workspace_with_file(root)
+    connection = sqlite3.connect(catalog_db_path(root))
+    try:
+        connection.execute("UPDATE vfs_node SET storage_key = 'catalog.db' WHERE storage_key IS NOT NULL")
+        connection.commit()
+    finally:
+        connection.close()
+
+    archive = tmp_path / "bad-export.tplx"
+    with pytest.raises((ValueError, FileNotFoundError), match="blob|托管|storage_key"):
+        export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    assert not archive.exists()
+
+
 def test_import_rejects_malicious_template_filename(tmp_path: Path) -> None:
     """备份模板库里的穿越文件名不得改写库外文件。"""
     import json

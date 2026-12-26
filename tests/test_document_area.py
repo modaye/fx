@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
@@ -41,6 +42,11 @@ def window(tmp_path: Path, qapp) -> Iterator[MainWindow]:  # noqa: ARG001
     try:
         yield main
     finally:
+        main.document_area.close_all_tabs()
+        deadline = time.monotonic() + 5
+        while main.workspace.active_task_leases() and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
         main.workspace.close()
         main.deleteLater()
 

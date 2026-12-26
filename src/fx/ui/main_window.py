@@ -613,7 +613,7 @@ class MainWindow(QMainWindow):
         else:
             self._splitter.setSizes([320, 880])
         split = bool(s.value("main_window/content_split", False))
-        orientation = int(s.value("main_window/content_split_orientation", 1) or 1)
+        orientation = int(s.value("main_window/content_split_orientation", 2) or 2)
         sizes_raw = s.value("main_window/content_split_sizes", [])
         sizes = [int(v) for v in sizes_raw] if isinstance(sizes_raw, (list, tuple)) else []
         self._docs.restore_split_state(orientation, sizes, split)

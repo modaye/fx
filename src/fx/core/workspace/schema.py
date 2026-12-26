@@ -41,10 +41,7 @@ def _migrate_to_1(engine: Engine) -> None:
     from fx.persistence.tables import TaskRecordRow, VfsNodeRow
 
     SQLModel.metadata.create_all(engine, tables=[VfsNodeRow.__table__, TaskRecordRow.__table__])
-    try:
-        columns = {column["name"] for column in inspect(engine).get_columns("task_record")}
-    except Exception:  # noqa: BLE001
-        return
+    columns = {column["name"] for column in inspect(engine).get_columns("task_record")}
     if "output_local_paths" in columns:
         return
     with engine.begin() as connection:

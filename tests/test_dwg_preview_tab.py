@@ -362,7 +362,7 @@ def _build_tab_and_wait(
 def _temp_files(tab) -> list[Path]:
     """当前 loader 持有的临时文件路径。"""
     loader = tab._loader  # noqa: SLF001
-    return [Path(p) for p in loader._temp_paths.values()]  # noqa: SLF001
+    return [Path(p) for p in loader.cached_temp_paths]
 
 
 def _close_tab(qapp, tab) -> None:

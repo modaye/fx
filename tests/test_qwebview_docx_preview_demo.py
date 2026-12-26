@@ -11,6 +11,12 @@ import pytest
 from fx.features.document_ops.infrastructure.docx_preview_http import DocxPreviewAssetServer, docx_preview_asset_dir
 from scripts.demo_qwebview_docx_preview import default_docx_path, resolve_docx_path
 
+_DEFAULT_DOCX = default_docx_path()
+requires_default_docx = pytest.mark.skipif(
+    not _DEFAULT_DOCX.is_file(),
+    reason=f"缺少样例文档 {_DEFAULT_DOCX.name}（examples/ 不入库）",
+)
+
 
 def test_package_preview_assets_exist() -> None:
     asset_dir = docx_preview_asset_dir()
@@ -19,6 +25,7 @@ def test_package_preview_assets_exist() -> None:
     assert (asset_dir / "vendor" / "docx-preview.min.js").is_file()
 
 
+@requires_default_docx
 def test_default_docx_exists() -> None:
     path = default_docx_path()
     assert path.is_file()
@@ -36,6 +43,7 @@ def test_resolve_docx_path_rejects_missing_and_wrong_suffix(tmp_path: Path) -> N
         resolve_docx_path(str(other))
 
 
+@requires_default_docx
 def test_preview_server_serves_assets_and_docx_only() -> None:
     docx_path = default_docx_path()
     server = DocxPreviewAssetServer(docx_path)

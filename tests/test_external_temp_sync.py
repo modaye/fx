@@ -99,7 +99,7 @@ def test_service_retries_then_commits(tmp_path: Path, qtbot) -> None:  # noqa: A
     try:
         temp = tmp_path / "fx_docx_note.docx"
         temp.write_bytes(b"old")
-        watch.register("node-z", temp)
+        service.register("node-z", temp)
         temp.write_bytes(b"saved")
 
         with qtbot.waitSignal(service.status_message, timeout=2000):
@@ -300,7 +300,7 @@ def test_commit_generation_is_monotonic_per_node(tmp_path: Path, qtbot) -> None:
     try:
         temp = tmp_path / "fx_xlsx_open_book.xlsx"
         temp.write_bytes(b"a")
-        watch.register("node-a", temp)
+        service.register("node-a", temp)
         temp.write_bytes(b"bb")
         with qtbot.waitSignal(service.committed, timeout=2000):
             watch._poll_once()
@@ -351,6 +351,20 @@ def test_status_names_the_opened_file_and_stays_visible(tmp_path: Path, qtbot) -
     )
     assert SYNC_SAVED_TIMEOUT_MS >= 20_000
     assert SYNC_PENDING_TIMEOUT_MS >= 12_000
+
+
+def test_copy_without_identity_is_not_treated_as_current_workspace(tmp_path: Path) -> None:
+    """只登记了监听器、没有工作区身份时，不得当成当前打开的副本。"""
+    watch = ExternalEditWatch(start_polling=False)
+    service = ExternalEditService(watch=watch, read_bytes=lambda path: path.read_bytes())
+    try:
+        service.bind_workspace("ws-a", 1)
+        temp = tmp_path / "fx_open_legacy.docx"
+        temp.write_bytes(b"legacy")
+        watch.register("node-legacy", temp)
+        assert service.copy_belongs_to_current_workspace("node-legacy") is False
+    finally:
+        service.shutdown()
 
 
 def test_stale_external_copy_is_not_written_after_workspace_switch(tmp_path: Path, qtbot) -> None:  # noqa: ARG001

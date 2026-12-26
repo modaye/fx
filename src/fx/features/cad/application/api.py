@@ -82,6 +82,11 @@ class CadDocumentLoader:
         """当前持有临时副本的节点 id。"""
         return self._inner.cached_node_ids
 
+    @property
+    def cached_temp_paths(self) -> tuple[Any, ...]:
+        """当前持有的临时文件路径。"""
+        return tuple(self._inner.cached_temp_paths)
+
 
 __all__ = [
     "CAD_MIME_TYPES",

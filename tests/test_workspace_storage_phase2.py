@@ -55,10 +55,29 @@ def test_same_bytes_share_one_blob(tmp_path: Path) -> None:
 def test_write_bytes_is_atomic(tmp_path: Path) -> None:
     """写失败不会留下半个文件，成功后也不残留临时文件。"""
     port = StoragePort(tmp_path)
-    port.write_bytes("data/blobs/x/blob", b"payload")
-    leftovers = [p.name for p in (tmp_path / "data" / "blobs" / "x").iterdir() if p.name.startswith(".fx-tmp-")]
+    key = new_blob_rel_key()
+    port.write_bytes(key, b"payload")
+    leftovers = [
+        p.name
+        for p in (tmp_path / "data" / "blobs").iterdir()
+        if p.is_file() and p.name.startswith(".fx-tmp-")
+    ]
     assert leftovers == []
-    assert port.read_bytes("data/blobs/x/blob") == b"payload"
+    assert port.read_bytes(key) == b"payload"
+
+
+def test_storage_port_rejects_unmanaged_keys(tmp_path: Path) -> None:
+    """StoragePort 不得按 catalog.db 这类非托管键读写或删除。"""
+    catalog = tmp_path / "catalog.db"
+    catalog.write_bytes(b"keep-me")
+    port = StoragePort(tmp_path)
+    with pytest.raises(ValueError, match="托管|blob|storage_key"):
+        port.read_bytes("catalog.db")
+    with pytest.raises(ValueError, match="托管|blob|storage_key"):
+        port.write_bytes("catalog.db", b"overwrite")
+    with pytest.raises(ValueError, match="托管|blob|storage_key"):
+        port.remove_file("catalog.db")
+    assert catalog.read_bytes() == b"keep-me"
 
 
 def test_delete_keeps_blob_used_by_another_node(vfs: VirtualFsService) -> None:

@@ -845,6 +845,7 @@ class VirtualFsService:
             raise VirtualFsError("不是可读文件节点")
         if not node.storage_key:
             raise VirtualFsError("文件缺少 storage_key")
+        self._require_managed_blob_key(node.storage_key)
         return self._storage.read_bytes(node.storage_key)
 
     def write_file_bytes(self, node_id: str, data: bytes) -> None:
@@ -858,6 +859,7 @@ class VirtualFsService:
             raise VirtualFsError("不是可写文件节点")
         if not node.storage_key:
             raise VirtualFsError("文件缺少 storage_key")
+        self._require_managed_blob_key(node.storage_key)
         previous_key = node.storage_key
         # 内容寻址后 blob 可能被多个节点共用，不能原地覆写，否则会把别人那份改掉。
         # 先按新内容算出新键，落好新字节，再改行上的 storage_key。
@@ -995,9 +997,17 @@ class VirtualFsService:
     def _storage_root(self) -> Path:
         return self._storage.workspace_root
 
+    def _require_managed_blob_key(self, storage_key: str) -> None:
+        """节点上的 storage_key 必须是本存储端口管理的 blob 键。"""
+        if not is_managed_blob_key(storage_key):
+            raise VirtualFsError(f"文件 storage_key 不是托管 blob 键: {storage_key}")
+
     def _release_blob_if_unused(self, storage_key: str, *, exclude_id: str | None = None) -> None:
         """没有任何节点再引用这个 blob 时才删文件。共用同一份内容时不能删。"""
         if not storage_key:
+            return
+        if not is_managed_blob_key(storage_key):
+            logger.warning("拒绝按非托管键回收文件: {}", storage_key)
             return
         with self._hold_blob_lock():
             if self._repo.count_storage_key_users(storage_key, exclude_id=exclude_id) > 0:

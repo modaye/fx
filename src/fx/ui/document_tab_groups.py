@@ -23,7 +23,7 @@ class DocumentTabGroups(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._splitter = QSplitter(Qt.Orientation.Vertical, self)
         self._primary = self._make_tabs(primary=True)
         self._secondary: QTabWidget | None = None
         self._focused = self._primary
@@ -181,9 +181,9 @@ class DocumentTabGroups(QWidget):
         self.focus_changed.emit()
 
     def other_group(self, group: QTabWidget) -> QTabWidget:
-        """返回另一栏；还没拆栏时先左右拆开。"""
+        """返回另一栏；还没拆栏时按当前方向拆开，默认上下。"""
         if self._secondary is None:
-            self.split(Qt.Orientation.Horizontal)
+            self.split(self._splitter.orientation())
         assert self._secondary is not None
         return self._secondary if group is self._primary else self._primary
 

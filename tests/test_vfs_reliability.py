@@ -30,6 +30,23 @@ def _blob_path(root: Path, storage_key: str) -> Path:
     return root / storage_key
 
 
+def test_delete_tampered_storage_key_does_not_remove_catalog(
+    vfs_fixture: tuple[VirtualFsService, Session, Path],
+) -> None:
+    """节点 storage_key 被改成 catalog.db 时，删除节点不得删掉目录库。"""
+    vfs, session, workspace_root = vfs_fixture
+    node = vfs.create_file(ROOT_NODE_ID, "tampered.txt", b"payload")
+    catalog = workspace_root / "catalog.db"
+    assert catalog.is_file()
+    vfs._repo.update_file_storage(node.id, "catalog.db", 7)  # noqa: SLF001
+    session.commit()
+
+    vfs.delete_subtree(node.id)
+
+    assert catalog.is_file()
+    assert vfs.get(node.id) is None
+
+
 def test_rewrite_same_bytes_keeps_live_blob(vfs: VirtualFsService, workspace_root: Path) -> None:
     """未改内容再保存时，节点仍指向的 blob 不能被删掉。"""
     node = vfs.create_file(ROOT_NODE_ID, "same.txt", b"hello")

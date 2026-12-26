@@ -9,6 +9,23 @@ from fx.ui.document_area_keys import TAB_KEY_NAVIGATION, TAB_KEY_PROPERTY
 from fx.ui.document_tab_groups import DocumentTabGroups
 
 
+def test_other_group_splits_vertically_by_default(qapp: QApplication) -> None:  # noqa: ARG001
+    """未指定方向时，「另一侧」应按上下拆开，而不是固定左右。"""
+    groups = DocumentTabGroups()
+    other = groups.other_group(groups.primary)
+    assert other is groups.secondary
+    assert groups.splitter.orientation() == Qt.Orientation.Vertical
+
+
+def test_other_group_keeps_last_orientation_after_collapse(qapp: QApplication) -> None:  # noqa: ARG001
+    """收回第二栏后再次拆开，应沿用上次的方向。"""
+    groups = DocumentTabGroups()
+    groups.split(Qt.Orientation.Horizontal)
+    groups.collapse_secondary_if_empty()
+    groups.other_group(groups.primary)
+    assert groups.splitter.orientation() == Qt.Orientation.Horizontal
+
+
 def test_split_groups_start_as_single_pane(qapp: QApplication) -> None:  # noqa: ARG001
     groups = DocumentTabGroups()
     assert groups.secondary is None
