@@ -61,7 +61,9 @@ def test_virtual_fs_service_and_repository_satisfy_name_index() -> None:
 
 class TestSameFsName:
     def test_case_folding_matches_platform(self) -> None:
-        assert same_fs_name("Readme.TXT", "readme.txt") is (sys.platform == "win32")
+        from fx.core.vfs.naming import fs_names_are_case_insensitive
+
+        assert same_fs_name("Readme.TXT", "readme.txt") is fs_names_are_case_insensitive()
 
     def test_equal_names_always_match(self) -> None:
         assert same_fs_name("报告.docx", "报告.docx")
@@ -133,3 +135,20 @@ class TestCopyName:
     def test_raises_when_exhausted(self) -> None:
         with pytest.raises(VirtualFsError, match="无法生成副本名称"):
             copy_name(_Index(always_taken=True), "p", "a.txt")
+
+
+def test_windows_case_insensitive_child_names(vfs: VirtualFsService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows 语义下仅大小写不同的同级名称视为冲突；Linux 语义下可以并存。"""
+    from fx.core.vfs.spec import ROOT_NODE_ID
+
+    vfs.create_file(ROOT_NODE_ID, "Report.xlsx", b"a")
+    monkeypatch.setattr("fx.core.vfs.naming.fs_names_are_case_insensitive", lambda: True)
+    monkeypatch.setattr("fx.persistence.repository.fs_names_are_case_insensitive", lambda: True)
+    with pytest.raises(VirtualFsError, match="同名"):
+        vfs.create_file(ROOT_NODE_ID, "report.xlsx", b"b")
+    assert vfs.suggest_unique_file_name(ROOT_NODE_ID, "report.xlsx") != "report.xlsx"
+
+    monkeypatch.setattr("fx.core.vfs.naming.fs_names_are_case_insensitive", lambda: False)
+    monkeypatch.setattr("fx.persistence.repository.fs_names_are_case_insensitive", lambda: False)
+    other = vfs.create_file(ROOT_NODE_ID, "report.xlsx", b"b")
+    assert other.name == "report.xlsx"

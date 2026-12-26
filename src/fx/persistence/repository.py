@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import case, func, select
 from sqlmodel import Session
 
+from fx.core.vfs.naming import fs_names_are_case_insensitive, same_fs_name
 from fx.domain.dtos import NodeDTO
 from fx.domain.types import NodeKind
 from fx.persistence.tables import VfsNodeRow
@@ -76,6 +77,12 @@ class NodeRepository:
         return out
 
     def child_name_exists(self, parent_id: str | None, name: str, *, exclude_id: str | None = None) -> bool:
+        if fs_names_are_case_insensitive():
+            rows = list(self._session.scalars(select(VfsNodeRow).where(VfsNodeRow.parent_id == parent_id)))
+            return any(
+                same_fs_name(row.name, name) and (exclude_id is None or row.id != exclude_id)
+                for row in rows
+            )
         stmt = select(VfsNodeRow).where(VfsNodeRow.parent_id == parent_id, VfsNodeRow.name == name)
         rows = list(self._session.scalars(stmt))
         if exclude_id is None:

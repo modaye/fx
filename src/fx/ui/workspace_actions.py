@@ -103,6 +103,9 @@ class WorkspaceActions:
         blocked = getattr(self._parent, "_workspace_switch_blocked", None)
         if callable(blocked) and blocked():
             return
+        confirm_external = getattr(self._parent, "_confirm_external_copies_closed", None)
+        if callable(confirm_external) and not confirm_external():
+            return
         document_area = getattr(self._parent, "document_area", None)
         if document_area is not None and not document_area.reset():
             return

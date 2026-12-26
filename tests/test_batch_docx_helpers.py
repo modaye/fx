@@ -86,6 +86,44 @@ def test_generation_reloads_when_workspace_bytes_change() -> None:
     assert out.iat[0, 0] == "新"
 
 
+def test_generation_fails_when_workspace_bytes_cannot_be_read() -> None:
+    from fx.features.batch_generation.presentation.generation_worker import (
+        GenerationSourceError,
+        resolve_generation_dataframe,
+    )
+
+    snapshot = pd.DataFrame({"a": ["旧"]})
+    with pytest.raises(GenerationSourceError, match="重新加载"):
+        resolve_generation_dataframe(
+            snapshot,
+            source_sha256="abc",
+            workspace_bytes=None,
+            row_indices=[0],
+            load_fresh=lambda data: pd.DataFrame({"a": ["新"]}),
+        )
+
+
+def test_generation_fails_when_fresh_sheet_cannot_be_parsed() -> None:
+    from fx.features.batch_generation.presentation.generation_worker import (
+        GenerationSourceError,
+        resolve_generation_dataframe,
+    )
+
+    snapshot = pd.DataFrame({"a": ["旧"]})
+
+    def _boom(_data: bytes) -> pd.DataFrame:
+        raise ValueError("bad sheet")
+
+    with pytest.raises(GenerationSourceError, match="重新加载"):
+        resolve_generation_dataframe(
+            snapshot,
+            source_sha256="stale",
+            workspace_bytes=b"new-bytes",
+            row_indices=[0],
+            load_fresh=_boom,
+        )
+
+
 def test_generation_fails_when_fresh_sheet_drops_checked_row() -> None:
     from fx.features.batch_generation.presentation.generation_worker import (
         GenerationSourceError,

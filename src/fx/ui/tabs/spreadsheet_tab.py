@@ -606,6 +606,12 @@ class SpreadsheetTab(QWidget):
         self._loader.shutdown()
         self._generation.shutdown()
         self._goal_seek.shutdown()
+        finder = getattr(self._host, "find_external_temp_path_for_node", None)
+        unregister = getattr(self._host, "unregister_external_temp_path", None)
+        if callable(finder) and callable(unregister):
+            path = finder(self._node_id)
+            if path is not None:
+                unregister(path)
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         """取消挂起的表格加载任务后再销毁。"""

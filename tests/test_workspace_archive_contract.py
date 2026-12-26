@@ -311,3 +311,63 @@ def test_import_rejects_missing_referenced_blob(tmp_path: Path) -> None:
             template_library_root=tmp_path / "imported-library",
         )
     _assert_import_left_no_workspace(app_data)
+
+
+def test_export_replace_failure_keeps_previous_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """覆盖已有备份时若最终替换失败，上一份备份仍在。"""
+    root = tmp_path / "ws_replace"
+    root.mkdir()
+    init_catalog_db(root)
+    archive = tmp_path / "keep.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    previous = archive.read_bytes()
+
+    def _boom(src: object, dst: object) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("fx.core.workspace.registry.os.replace", _boom)
+    with pytest.raises(OSError, match="replace failed"):
+        export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    assert archive.read_bytes() == previous
+
+
+def test_import_rejects_malicious_template_filename(tmp_path: Path) -> None:
+    """备份模板库里的穿越文件名不得改写库外文件。"""
+    import json
+
+    root = tmp_path / "ws_tpl_bad"
+    root.mkdir()
+    init_catalog_db(root)
+    archive = tmp_path / "tpl-bad.tplx"
+    export_workspace_to_zip(root, archive, template_library_root=tmp_path / "empty-library")
+    poisoned = tmp_path / "poisoned.tplx"
+    marker = tmp_path / "active_workspace.json"
+    marker.write_text("keep", encoding="utf-8")
+    with zipfile.ZipFile(archive, "r") as src, zipfile.ZipFile(poisoned, "w") as dst:
+        for info in src.infolist():
+            dst.writestr(info, src.read(info.filename))
+        base = root.name
+        dst.writestr(
+            f"{base}/.fx-template-library/templates.json",
+            json.dumps(
+                [
+                    {
+                        "id": "abcd",
+                        "name": "坏",
+                        "original_filename": "x.txt",
+                        "stored_filename": "../../active_workspace.json",
+                        "created_at": "t",
+                        "updated_at": "t",
+                    }
+                ]
+            ),
+        )
+        dst.writestr(f"{base}/.fx-template-library/files/abcd.txt", b"x")
+    app_data = tmp_path / "app-poison"
+    init_registry_db(app_data)
+    library = tmp_path / "lib-poison"
+    with pytest.raises(ValueError):
+        import_workspace_from_zip(app_data, poisoned, "毒模板", template_library_root=library)
+    assert marker.read_text(encoding="utf-8") == "keep"

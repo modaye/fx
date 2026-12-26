@@ -351,3 +351,24 @@ def test_status_names_the_opened_file_and_stays_visible(tmp_path: Path, qtbot) -
     )
     assert SYNC_SAVED_TIMEOUT_MS >= 20_000
     assert SYNC_PENDING_TIMEOUT_MS >= 12_000
+
+
+def test_stale_external_copy_is_not_written_after_workspace_switch(tmp_path: Path, qtbot) -> None:  # noqa: ARG001
+    """切库后，旧工作区登记的外部保存不得写入新工作区。"""
+    watch = ExternalEditWatch(start_polling=False)
+    service = ExternalEditService(watch=watch, read_bytes=lambda path: path.read_bytes())
+    written: list[tuple[str, bytes]] = []
+    service.bind_writer(lambda node_id, data: written.append((node_id, data)))
+    try:
+        service.bind_workspace("ws-a", 1)
+        temp = tmp_path / "fx_xlsx_open_book.xlsx"
+        temp.write_bytes(b"from-a")
+        service.register("node-a", temp)
+        service.bind_workspace("ws-b", 2)
+        temp.write_bytes(b"saved-after-switch")
+        watch._poll_once()
+        qtbot.wait(200)
+        assert written == []
+        assert service.find_existing_path_for_node("node-a") is None
+    finally:
+        service.shutdown()

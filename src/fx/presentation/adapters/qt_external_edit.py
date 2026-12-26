@@ -66,11 +66,36 @@ class ExternalEditService(QObject):
         self._write_file_bytes: Callable[[str, bytes], None] | None = None
         self._commit_generation: dict[str, int] = {}
         self._display_names: dict[str, str] = {}
+        self._workspace_id: str | None = None
+        self._workspace_generation = 0
+        self._copy_identity: dict[str, tuple[str | None, int]] = {}
         self._watch.sync_pending.connect(self._on_sync_pending, Qt.ConnectionType.QueuedConnection)
 
     def bind_writer(self, writer: Callable[[str, bytes], None]) -> None:
         """注入工作区写入。切换工作区后重新绑定。"""
         self._write_file_bytes = writer
+
+    def bind_workspace(self, workspace_id: str | None, generation: int) -> None:
+        """记下当前打开的工作区身份。之后登记的副本都绑到这一次打开。"""
+        self._workspace_id = workspace_id
+        self._workspace_generation = generation
+
+    def copy_belongs_to_current_workspace(self, node_id: str) -> bool:
+        """该节点的外部副本是否登记在当前这次打开上。"""
+        bound = self._copy_identity.get(node_id)
+        if bound is None:
+            # 测试或旧路径可能只登记了监听器；没有身份记录时按当前打开处理。
+            return True
+        return bound == (self._workspace_id, self._workspace_generation)
+
+    def drop_stale_registrations(self) -> None:
+        """切库后丢掉不属于当前打开的登记，避免旧回调写进新工作区。"""
+        for node_id, path in list(self._watch.registered_entries()):
+            if self.copy_belongs_to_current_workspace(node_id):
+                continue
+            self._watch.unregister_path(path)
+            self._copy_identity.pop(node_id, None)
+            self._display_names.pop(node_id, None)
 
     def current_generation(self, node_id: str) -> int:
         """该节点已经提交过的最新代次。还没有外部保存时为 0。"""
@@ -86,9 +111,17 @@ class ExternalEditService(QObject):
     def register(self, node_id: str, path: Path | str) -> None:
         """登记已有临时文件，并把它当前的修改时间当作程序自己的写入。"""
         self._watch.register(node_id, path)
+        self._copy_identity[node_id] = (self._workspace_id, self._workspace_generation)
 
     def unregister_path(self, path: Path | str) -> None:
+        node_id = None
+        for registered_id, registered_path in self._watch.registered_entries():
+            if registered_path == Path(path) or registered_path.resolve() == Path(path).resolve():
+                node_id = registered_id
+                break
         self._watch.unregister_path(path)
+        if node_id is not None:
+            self._copy_identity.pop(node_id, None)
 
     def open_registered_copy(
         self,
@@ -241,6 +274,10 @@ class ExternalEditService(QObject):
         writer = self._write_file_bytes
         if writer is None:
             return
+        if not self.copy_belongs_to_current_workspace(node_id):
+            self._watch.unregister_path(path)
+            self._copy_identity.pop(node_id, None)
+            return
         try:
             before = path.stat()
         except OSError:
@@ -308,6 +345,15 @@ class ExternalEditService(QObject):
         if writer is None:
             label = self._file_label(node_id, path)
             self._retry(path, generation, f"「{label}」已在外部保存，工作区未打开，稍后再同步。")
+            return
+        if not self.copy_belongs_to_current_workspace(node_id):
+            self._watch.unregister_path(path)
+            self._copy_identity.pop(node_id, None)
+            label = self._file_label(node_id, path)
+            self.status_message.emit(
+                f"「{label}」属于已关闭的工作区，没有写入当前工作区。",
+                SYNC_PENDING_TIMEOUT_MS,
+            )
             return
         try:
             writer(node_id, data)

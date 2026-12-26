@@ -23,9 +23,14 @@ class NameIndex(Protocol):
     def child_name_exists(self, parent_id: str | None, name: str, *, exclude_id: str | None = None) -> bool: ...
 
 
+def fs_names_are_case_insensitive() -> bool:
+    """当前平台的文件名是否按大小写不敏感比较。测试可替换这一处。"""
+    return sys.platform == "win32"
+
+
 def same_fs_name(a: str, b: str) -> bool:
     """同名比较：Windows 下忽略大小写。"""
-    if sys.platform == "win32":
+    if fs_names_are_case_insensitive():
         return a.casefold() == b.casefold()
     return a == b
 

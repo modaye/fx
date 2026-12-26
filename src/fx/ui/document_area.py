@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox, QTabWidget, QWidget
 from loguru import logger
 
@@ -24,6 +25,7 @@ from fx.ui.document_area_keys import (
     node_id_for_tab_key,
     preview_tab_key,
 )
+from fx.ui.document_tab_groups import DocumentTabGroups
 from fx.ui.document_tab_open import DocumentTabOpener
 from fx.ui.reference_table_watch import watch_spreadsheet_tab
 from fx.ui.tabs import (
@@ -56,21 +58,58 @@ class DocumentAreaController:
         self._host = deps.host
         self._workspace = deps.workspace
         self._status_bar = deps.status_bar
-        self._tabs = QTabWidget()
-        self._tabs.setMinimumWidth(520)
-        self._tabs.setTabsClosable(True)
-        self._tabs.tabBar().setMovable(True)
-        self._tabs.tabCloseRequested.connect(self.close_tab_at)
-        self._opener = DocumentTabOpener(deps, self._tabs)
+        self._groups = DocumentTabGroups()
+        self._tabs = self._groups.primary
+        self._groups.close_requested.connect(self._on_group_close_requested)
+        self._groups.tab_move_requested.connect(self._on_tab_move_requested)
+        self._opener = DocumentTabOpener(deps, self)
+        self.add_navigation_tab()
 
     @property
     def tabs(self) -> QTabWidget:
-        """内容区控件：由主窗口放入左右分栏。"""
+        """主栏标签组。默认单栏时，现有测试仍通过它查看内容页。"""
         return self._tabs
 
+    @property
+    def content_widget(self) -> QWidget:
+        """放入主窗口左右分栏的内容区控件。"""
+        return self._groups
+
+    def tab_groups(self) -> list[QTabWidget]:
+        """当前全部标签组，主栏在前。"""
+        return self._groups.groups()
+
     def current_tab(self) -> QWidget | None:
-        """当前激活的 Tab；主窗口的「保存当前页」据此分派。"""
-        return self._tabs.currentWidget()
+        """当前焦点栏里正在显示的页；主窗口的「保存当前页」据此分派。"""
+        return self._groups.focused.currentWidget()
+
+    def split_horizontal(self) -> None:
+        """左右分栏。"""
+        self._groups.split(Qt.Orientation.Horizontal)
+
+    def split_vertical(self) -> None:
+        """上下分栏。"""
+        self._groups.split(Qt.Orientation.Vertical)
+
+    def open_node_in_other_pane(self, node_id: str) -> None:
+        """在另一侧打开节点。同一节点已打开时只聚焦，不复制视图。"""
+        existing = self._find_widget_by_node(node_id)
+        if existing is not None:
+            self._focus_widget(existing)
+            return
+        other = self._groups.other_group(self._groups.focused)
+        self._groups.set_focused(other)
+        self.open_node(node_id)
+
+    def move_tab_to_other_pane(self, widget: QWidget) -> None:
+        """把已打开的标签移到另一栏。导航页不能移动。"""
+        if isinstance(widget, NavigationPanelTab):
+            return
+        source = self._groups.find_group(widget)
+        if source is None:
+            return
+        target = self._groups.other_group(source)
+        self._move_widget(widget, source, target)
 
     @property
     def _window(self) -> QWidget:
@@ -86,12 +125,14 @@ class DocumentAreaController:
         """
         if not self.close_all_tabs():
             return False
-        while self._tabs.count():
-            widget = self._tabs.widget(0)
-            self._tabs.removeTab(0)
-            if widget is not None:
-                self._prepare_for_removal(widget)
-                widget.deleteLater()
+        for group in list(self.tab_groups()):
+            while group.count():
+                widget = group.widget(0)
+                group.removeTab(0)
+                if widget is not None:
+                    self._prepare_for_removal(widget)
+                    widget.deleteLater()
+        self._groups.collapse_secondary_if_empty()
         self.add_navigation_tab()
         return True
 
@@ -122,8 +163,7 @@ class DocumentAreaController:
     def find_map_tab(self, node_id: str) -> OvitalMapPreviewTab | None:
         """已打开的地图预览页。还没打开时返回 ``None``。"""
         key = preview_tab_key(node_id)
-        for i in range(self._tabs.count()):
-            widget = self._tabs.widget(i)
+        for _group, _index, widget in self._groups.iter_widgets():
             if isinstance(widget, OvitalMapPreviewTab) and widget.property(TAB_KEY_PROPERTY) == key:
                 return widget
         return None
@@ -147,18 +187,19 @@ class DocumentAreaController:
         session.viewport = viewport
         session.viewport_quad = corners if corners else None
         key = export_tab_key(node_id)
-        for i in range(self._tabs.count()):
-            widget = self._tabs.widget(i)
+        for group, index, widget in self._groups.iter_widgets():
             if isinstance(widget, OvitalMapExportTab) and widget.property(TAB_KEY_PROPERTY) == key:
                 widget.apply_viewport(viewport, corners)
-                self._tabs.setCurrentIndex(i)
+                group.setCurrentIndex(index)
+                self._groups.set_focused(group)
                 return widget
         vfs = self._workspace.require_vfs()
         tab = OvitalMapExportTab(node_id, vfs, self._host)
         tab.setProperty(TAB_KEY_PROPERTY, key)
         name = self._node_label(node_id)
-        self._tabs.addTab(tab, f"{name} · 出图")
-        self._tabs.setCurrentWidget(tab)
+        target = self._groups.focused
+        target.addTab(tab, f"{name} · 出图")
+        target.setCurrentWidget(tab)
         tab.apply_viewport(viewport, corners)
         return tab
 
@@ -168,7 +209,7 @@ class DocumentAreaController:
         tab = self.find_map_tab(node_id)
         if tab is None:
             return
-        self._tabs.setCurrentWidget(tab)
+        self._focus_widget(tab)
         if begin_select:
             tab.begin_region_select()
 
@@ -198,9 +239,10 @@ class DocumentAreaController:
             )
             old.revert_sheet_combo_to_committed()
             return
-        idx = self._tabs.indexOf(old)
-        if idx < 0:
+        group = self._groups.find_group(old)
+        if group is None:
             return
+        idx = group.indexOf(old)
         vfs = self._workspace.require_vfs()
         node_id = old.node_id
         tab_key = old.property(TAB_KEY_PROPERTY)
@@ -208,26 +250,27 @@ class DocumentAreaController:
         file_name = old.file_name
         pinned = old.is_workbook_sheet_pinned()
         self._prepare_for_removal(old)
-        self._tabs.removeTab(idx)
+        group.removeTab(idx)
         old.deleteLater()
 
         new_tab = SpreadsheetTab(
             node_id,
             vfs,
             self._host,
-            self._tabs,
+            group,
             initial_sheet_name=sheet_name if pinned else None,
             preferred_sheet=None if pinned else sheet_name,
         )
-        watch_spreadsheet_tab(new_tab, self._host, self._tabs)
+        watch_spreadsheet_tab(new_tab, self._host, self.tab_groups())
         if tab_key is not None:
             new_tab.setProperty(TAB_KEY_PROPERTY, tab_key)
         if is_workbook_extension(file_fmt):
             new_label = f"{Path(file_name).name} — {sheet_name}"
         else:
             new_label = Path(file_name).name
-        self._tabs.insertTab(idx, new_tab, new_label)
-        self._tabs.setCurrentIndex(idx)
+        group.insertTab(idx, new_tab, new_label)
+        group.setCurrentIndex(idx)
+        self._groups.set_focused(group)
 
     def open_workspace_filter_tab(self, query: str) -> None:
         """单例 Tab：列出工作空间内名称匹配的文件与文件夹。"""
@@ -243,26 +286,12 @@ class DocumentAreaController:
 
     # -- 关闭 --
     def close_tab_at(self, idx: int) -> bool:
-        """关闭第 ``idx`` 个 Tab；未保存时询问用户。
+        """关闭主栏第 ``idx`` 个 Tab；未保存时询问用户。
 
         Returns:
             ``False`` 表示用户取消，页签保持打开。
         """
-        w = self._tabs.widget(idx)
-        if w is None or isinstance(w, NavigationPanelTab):
-            return True
-        if not self._confirm_discard(w):
-            return False
-        map_node_id = None
-        if isinstance(w, OvitalMapPreviewTab):
-            map_node_id = node_id_for_tab_key(w.property(TAB_KEY_PROPERTY))
-        self._tabs.removeTab(idx)
-        self._prepare_for_removal(w)
-        w.deleteLater()
-        if map_node_id:
-            self._close_export_tab(map_node_id)
-            drop_session(map_node_id)
-        return True
+        return self._close_tab_in(self._tabs, idx)
 
     def close_all_tabs(self) -> bool:
         """退出前逐个关闭 Tab（仍会尊重未保存更改的询问）。
@@ -270,9 +299,11 @@ class DocumentAreaController:
         Returns:
             ``False`` 表示用户取消关闭，调用方不应继续关窗或切库。
         """
-        for i in range(self._tabs.count() - 1, -1, -1):
-            if not self.close_tab_at(i):
-                return False
+        for group in list(self.tab_groups()):
+            for i in range(group.count() - 1, -1, -1):
+                if not self._close_tab_in(group, i):
+                    return False
+        self._groups.collapse_secondary_if_empty()
         return True
 
     def confirm_discard_for_nodes(self, subtree_ids: frozenset[str]) -> bool:
@@ -282,9 +313,8 @@ class DocumentAreaController:
             ``False`` 表示用户取消，调用方不应继续删除。
         """
         dead = set(subtree_ids)
-        for i in range(self._tabs.count()):
-            widget = self._tabs.widget(i)
-            if widget is None or isinstance(widget, (NavigationPanelTab, GenerationTaskCenterTab)):
+        for _group, _index, widget in self._groups.iter_widgets():
+            if isinstance(widget, (NavigationPanelTab, GenerationTaskCenterTab)):
                 continue
             if not self._is_closed_by_deletion(widget, dead):
                 continue
@@ -295,42 +325,40 @@ class DocumentAreaController:
     def close_tabs_for_deleted_nodes(self, subtree_ids: frozenset[str]) -> None:
         """关闭指向已删除节点（含子树）的内容区 Tab，避免保留失效视图。"""
         dead = set(subtree_ids)
-        to_close: list[int] = []
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is None or isinstance(w, (NavigationPanelTab, GenerationTaskCenterTab)):
+        to_close: list[tuple[QTabWidget, int]] = []
+        for group, index, widget in self._groups.iter_widgets():
+            if isinstance(widget, (NavigationPanelTab, GenerationTaskCenterTab)):
                 continue
-            if not self._is_closed_by_deletion(w, dead):
+            if not self._is_closed_by_deletion(widget, dead):
                 continue
-            to_close.append(i)
+            to_close.append((group, index))
         logger.debug(
             "close_tabs_for_deleted_nodes: subtree_size={} closing_tabs={}",
             len(subtree_ids),
             len(to_close),
         )
-        for i in reversed(to_close):
-            ww = self._tabs.widget(i)
-            self._tabs.removeTab(i)
+        for group, index in reversed(to_close):
+            ww = group.widget(index)
+            group.removeTab(index)
             if ww is not None:
                 node_id = node_id_for_tab_key(ww.property(TAB_KEY_PROPERTY))
                 self._prepare_for_removal(ww)
                 ww.deleteLater()
                 if isinstance(ww, OvitalMapPreviewTab) and node_id:
                     drop_session(node_id)
+        self._groups.collapse_secondary_if_empty()
 
     # -- 联动刷新 --
     def refresh_folder_listings(self) -> None:
         """VFS 增删改后刷新全部文件夹浏览 Tab（含筛选 Tab）的行列表。"""
-        logger.debug("refresh_folder_listings: tab_count={}", self._tabs.count())
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
+        logger.debug("refresh_folder_listings: tab_count={}", sum(group.count() for group in self.tab_groups()))
+        for _group, _index, w in self._groups.iter_widgets():
             if isinstance(w, FolderBrowseTab):
                 w.refresh_listing()
 
     def notify_file_content_synced(self, node_id: str) -> None:
         """节点 ``extra`` 等影响图标的数据变更后，刷新已打开的文件夹浏览 Tab。"""
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
+        for _group, _index, w in self._groups.iter_widgets():
             if isinstance(w, FolderBrowseTab):
                 w.notify_file_content_synced(node_id)
 
@@ -339,44 +367,38 @@ class DocumentAreaController:
         if self._workspace.catalog is None:
             return
         name = self._node_label(node_id)
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
-            if w is None:
-                continue
+        for group, index, w in self._groups.iter_widgets():
             key = w.property(TAB_KEY_PROPERTY)
             if key in (preview_tab_key(node_id), folder_tab_key(node_id)):
-                self._tabs.setTabText(i, name)
+                group.setTabText(index, name)
                 continue
             if key == export_tab_key(node_id):
-                self._tabs.setTabText(i, f"{name} · 出图")
+                group.setTabText(index, f"{name} · 出图")
                 continue
             if isinstance(w, TextEditorTab) and w.node_id == node_id:
-                self._tabs.setTabText(i, name)
+                group.setTabText(index, name)
                 continue
             if w.property("fx_workbook_node_id") == node_id:
                 sheet = w.property("fx_sheet_name")
                 if isinstance(sheet, str):
-                    self._tabs.setTabText(i, f"{name} — {sheet}")
+                    group.setTabText(index, f"{name} — {sheet}")
 
     def refresh_spreadsheet_tabs(self, refresh: Callable[[SpreadsheetTab], None]) -> None:
         """对所有表格预览 Tab 执行一次刷新（有效期底色、变量求解按钮等全局设置）。"""
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
+        for _group, _index, w in self._groups.iter_widgets():
             if isinstance(w, SpreadsheetTab):
                 refresh(w)
 
     def apply_navigation_panel_titles(self, title: str, subtitle: str) -> None:
         """系统名称配置变更后刷新导航面板主副标题。"""
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
+        for _group, _index, w in self._groups.iter_widgets():
             if isinstance(w, NavigationPanelTab):
                 w.set_system_title(title)
                 w.set_navigation_subtitle(subtitle)
 
     def rebuild_navigation_panel_actions(self) -> None:
         """导航面板设置保存后重建快捷卡片。"""
-        for i in range(self._tabs.count()):
-            w = self._tabs.widget(i)
+        for _group, _index, w in self._groups.iter_widgets():
             if isinstance(w, NavigationPanelTab):
                 w.rebuild_actions()
 
@@ -430,13 +452,15 @@ class DocumentAreaController:
     def _close_export_tab(self, node_id: str) -> None:
         """关掉地图页时一并关掉它的出图页。"""
         key = export_tab_key(node_id)
-        for i in range(self._tabs.count() - 1, -1, -1):
-            widget = self._tabs.widget(i)
-            if widget is None or widget.property(TAB_KEY_PROPERTY) != key:
-                continue
-            self._tabs.removeTab(i)
-            self._prepare_for_removal(widget)
-            widget.deleteLater()
+        for group in self.tab_groups():
+            for i in range(group.count() - 1, -1, -1):
+                widget = group.widget(i)
+                if widget is None or widget.property(TAB_KEY_PROPERTY) != key:
+                    continue
+                group.removeTab(i)
+                self._prepare_for_removal(widget)
+                widget.deleteLater()
+        self._groups.collapse_secondary_if_empty()
 
     def _prepare_for_removal(self, ww: QWidget) -> None:
         """在 ``removeTab`` + ``deleteLater`` 之前释放 Tab 持有的后台资源（工作线程、临时文件登记）。"""
@@ -446,6 +470,76 @@ class DocumentAreaController:
             ww.prepare_destroy()
         except Exception:  # noqa: BLE001
             logger.exception("关闭 Tab 时 prepare_destroy 失败")
+
+    def _on_group_close_requested(self, group: object, idx: int) -> None:
+        if isinstance(group, QTabWidget):
+            self._close_tab_in(group, idx)
+
+    def _on_tab_move_requested(self, key: str, target: object) -> None:
+        if not isinstance(target, QTabWidget):
+            return
+        widget = self._find_widget_by_key(key)
+        if widget is None or isinstance(widget, NavigationPanelTab):
+            return
+        source = self._groups.find_group(widget)
+        if source is None or source is target:
+            return
+        self._move_widget(widget, source, target)
+
+    def _close_tab_in(self, group: QTabWidget, idx: int) -> bool:
+        w = group.widget(idx)
+        if w is None or isinstance(w, NavigationPanelTab):
+            return True
+        if not self._confirm_discard(w):
+            return False
+        map_node_id = None
+        if isinstance(w, OvitalMapPreviewTab):
+            map_node_id = node_id_for_tab_key(w.property(TAB_KEY_PROPERTY))
+        group.removeTab(idx)
+        self._prepare_for_removal(w)
+        w.deleteLater()
+        if map_node_id:
+            self._close_export_tab(map_node_id)
+            drop_session(map_node_id)
+        self._groups.collapse_secondary_if_empty()
+        return True
+
+    def _find_widget_by_key(self, key: str) -> QWidget | None:
+        for _group, _index, widget in self._groups.iter_widgets():
+            if widget.property(TAB_KEY_PROPERTY) == key:
+                return widget
+        return None
+
+    def _find_widget_by_node(self, node_id: str) -> QWidget | None:
+        keys = {preview_tab_key(node_id), folder_tab_key(node_id)}
+        for _group, _index, widget in self._groups.iter_widgets():
+            if widget.property(TAB_KEY_PROPERTY) in keys:
+                return widget
+        return None
+
+    def _focus_widget(self, widget: QWidget) -> None:
+        group = self._groups.find_group(widget)
+        if group is None:
+            return
+        group.setCurrentWidget(widget)
+        self._groups.set_focused(group)
+
+    def _move_widget(self, widget: QWidget, source: QTabWidget, target: QTabWidget) -> None:
+        index = source.indexOf(widget)
+        if index < 0:
+            return
+        title = source.tabText(index)
+        source.removeTab(index)
+        target.addTab(widget, title)
+        target.setCurrentWidget(widget)
+        self._groups.set_focused(target)
+        self._groups.collapse_secondary_if_empty()
+
+    def save_split_state(self) -> dict[str, object]:
+        return self._groups.save_state()
+
+    def restore_split_state(self, orientation: int, sizes: list[int], split: bool) -> None:
+        self._groups.restore_state(orientation, sizes, split)
 
 
 __all__ = [

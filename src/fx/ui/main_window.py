@@ -192,7 +192,7 @@ class MainWindow(QMainWindow):
             ),
             self._splitter,
         )
-        self._splitter.addWidget(self._docs.tabs)
+        self._splitter.addWidget(self._docs.content_widget)
 
         self._settings = SettingsActions(self)
         self._chrome = MainWindowChrome(
@@ -422,6 +422,8 @@ class MainWindow(QMainWindow):
             return
         if self._workspace_switch_blocked():
             return
+        if not self._confirm_external_copies_closed():
+            return
         self._workspace.begin_quiesce()
         if not self._docs.reset():
             self._workspace.abort_quiesce()
@@ -430,6 +432,8 @@ class MainWindow(QMainWindow):
             self._workspace.close()
         catalog = self._workspace.open(workspace_id)
         catalog.events = self._workspace_events
+        self._external_edits.bind_workspace(workspace_id, self._workspace.generation)
+        self._external_edits.drop_stale_registrations()
         self._workspace_events.clear()
         self._tree_area.bind_workspace(catalog.vfs())
         self._bind_task_history(catalog)
@@ -608,6 +612,11 @@ class MainWindow(QMainWindow):
             self._splitter.restoreState(st)
         else:
             self._splitter.setSizes([320, 880])
+        split = bool(s.value("main_window/content_split", False))
+        orientation = int(s.value("main_window/content_split_orientation", 1) or 1)
+        sizes_raw = s.value("main_window/content_split_sizes", [])
+        sizes = [int(v) for v in sizes_raw] if isinstance(sizes_raw, (list, tuple)) else []
+        self._docs.restore_split_state(orientation, sizes, split)
 
     def _on_about(self) -> None:
         try:
@@ -719,9 +728,12 @@ class MainWindow(QMainWindow):
         self.notify_file_decoration_refresh(commit.node_id)
 
     def _write_external_edit(self, node_id: str, data: bytes) -> None:
-        """外部保存的字节写入当前工作区。工作区未打开时抛错，协调器会安排重试。"""
+        """外部保存的字节写入当前工作区。工作区未打开或身份不符时抛错。"""
         if self._workspace.catalog is None:
             msg = "工作区未打开"
+            raise RuntimeError(msg)
+        if not self._external_edits.copy_belongs_to_current_workspace(node_id):
+            msg = "外部副本不属于当前工作区"
             raise RuntimeError(msg)
         with origin(Origin.EXTERNAL_EXCEL):
             self._workspace.require_vfs().write_file_bytes(node_id, data)
@@ -763,6 +775,10 @@ class MainWindow(QMainWindow):
         s = user_settings()
         s.setValue("main_window/geometry", self.saveGeometry())
         s.setValue("main_window/splitter_state", self._splitter.saveState())
+        split_state = self._docs.save_split_state()
+        s.setValue("main_window/content_split", split_state["split"])
+        s.setValue("main_window/content_split_orientation", split_state["orientation"])
+        s.setValue("main_window/content_split_sizes", split_state["sizes"])
         self._workspace.begin_quiesce()
         self._workspace_events.close_all()
         self._workspace.close()
