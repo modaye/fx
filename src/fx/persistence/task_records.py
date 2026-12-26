@@ -84,13 +84,19 @@ class TaskRecordRepository:
     """
     任务记录的存取门面。
 
-    持有工作空间目录库会话（与 :class:`~fx.core.workspace.catalog.WorkspaceCatalog`
-    共用同一个 ``Session`` 生命周期），调用方负责在关闭工作区时释放。
+    使用独立 ``Session`` 读写 ``task_record``，提交和回滚都不会碰到
+    :class:`~fx.core.workspace.catalog.WorkspaceCatalog` 的主会话。
+    调用方负责在关闭工作区时调用 :meth:`close`。
     """
 
     def __init__(self, session: Session) -> None:
-        self._session = session
+        bind = session.get_bind()
+        self._session = Session(bind)
         self._schema_ready = False
+
+    def close(self) -> None:
+        """关闭本仓储自己的会话。可重复调用。"""
+        self._session.close()
 
     def ensure_schema(self) -> None:
         """惰性建表；老工作空间的 ``catalog.db`` 里可能还没有这张表。"""

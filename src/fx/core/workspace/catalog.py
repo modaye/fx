@@ -46,6 +46,7 @@ class WorkspaceCatalog:
         self.workspace_id: str | None = None
         self.generation: int = 0
         self.write_guard: Callable[[], None] | None = None
+        self._task_repository: TaskRecordRepository | None = None
 
     def read_snapshot(self, node_id: str) -> bytes:
         """
@@ -95,14 +96,24 @@ class WorkspaceCatalog:
         self.session.expire_all()
 
     def task_record_repository(self) -> TaskRecordRepository:
-        """当前工作区的任务历史仓储。会话仍由本对象持有。"""
-        return TaskRecordRepository(self.session)
+        """当前工作区的任务历史仓储。使用独立会话，关闭时由本对象释放。"""
+        if self._task_repository is None:
+            self._task_repository = TaskRecordRepository(self.session)
+        return self._task_repository
 
     def close(self) -> None:
-        """关闭目录库会话并释放引擎。"""
+        """关闭目录库会话并释放引擎。``session.close()`` 失败时仍 ``dispose()``。"""
         self.snapshots.clear()
-        self.session.close()
-        self._engine.dispose()
+        try:
+            try:
+                repository = self._task_repository
+                if repository is not None:
+                    repository.close()
+            finally:
+                self.session.close()
+        finally:
+            self._task_repository = None
+            self._engine.dispose()
 
 
 @contextmanager

@@ -48,27 +48,25 @@ class WorkspaceSession:
 
     @property
     def workspace_id(self) -> str | None:
-        return self._workspace_id
+        with self._lock:
+            return self._workspace_id
 
     @property
     def generation(self) -> int:
         """当前这次打开的代次。关闭后仍保留最后一次代次。"""
-        return self._generation
+        with self._lock:
+            return self._generation
 
     @property
     def state(self) -> WorkspaceState:
-        return self._state
+        with self._lock:
+            return self._state
 
     @property
     def context(self) -> WorkspaceContext | None:
-        """当前打开的工作区身份。未打开时为 ``None``。"""
-        if self._workspace_id is None or self._catalog is None:
-            return None
-        return WorkspaceContext(
-            workspace_id=self._workspace_id,
-            generation=self._generation,
-            root_path=self._catalog.workspace_root,
-        )
+        """当前打开的工作区身份。未打开时为 ``None``。三个字段在同一把锁下一次读齐。"""
+        with self._lock:
+            return self._current_context_unlocked()
 
     def accepts(self, context: WorkspaceContext) -> bool:
         """当前打开是否仍是任务启动时复制的那一次。"""
@@ -137,11 +135,14 @@ class WorkspaceSession:
 
     @property
     def catalog(self) -> WorkspaceCatalog | None:
-        return self._catalog
+        with self._lock:
+            return self._catalog
 
     @property
     def workspace_root(self) -> Path | None:
-        return self._catalog.workspace_root if self._catalog is not None else None
+        with self._lock:
+            catalog = self._catalog
+            return catalog.workspace_root if catalog is not None else None
 
     def vfs(self) -> VirtualFsService | None:
         return self._catalog.vfs() if self._catalog is not None else None
