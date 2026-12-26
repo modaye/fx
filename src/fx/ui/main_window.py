@@ -192,7 +192,7 @@ class MainWindow(QMainWindow):
             ),
             self._splitter,
         )
-        self._splitter.addWidget(self._docs.tabs)
+        self._splitter.addWidget(self._docs.content_widget)
 
         self._settings = SettingsActions(self)
         self._chrome = MainWindowChrome(
@@ -612,6 +612,11 @@ class MainWindow(QMainWindow):
             self._splitter.restoreState(st)
         else:
             self._splitter.setSizes([320, 880])
+        split = bool(s.value("main_window/content_split", False))
+        orientation = int(s.value("main_window/content_split_orientation", 1) or 1)
+        sizes_raw = s.value("main_window/content_split_sizes", [])
+        sizes = [int(v) for v in sizes_raw] if isinstance(sizes_raw, (list, tuple)) else []
+        self._docs.restore_split_state(orientation, sizes, split)
 
     def _on_about(self) -> None:
         try:
@@ -770,6 +775,10 @@ class MainWindow(QMainWindow):
         s = user_settings()
         s.setValue("main_window/geometry", self.saveGeometry())
         s.setValue("main_window/splitter_state", self._splitter.saveState())
+        split_state = self._docs.save_split_state()
+        s.setValue("main_window/content_split", split_state["split"])
+        s.setValue("main_window/content_split_orientation", split_state["orientation"])
+        s.setValue("main_window/content_split_sizes", split_state["sizes"])
         self._workspace.begin_quiesce()
         self._workspace_events.close_all()
         self._workspace.close()

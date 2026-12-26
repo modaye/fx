@@ -87,11 +87,22 @@ class MainWindowChrome:
         ws_menu.addAction("导出工作空间备份…", self._workspace_actions.export_backup)
         ws_menu.addAction("导入工作空间备份…", self._workspace_actions.import_backup)
 
+        view_menu = bar.addMenu("视图")
+        view_menu.addAction("左右分栏", self._docs.split_horizontal)
+        view_menu.addAction("上下分栏", self._docs.split_vertical)
+        view_menu.addAction("在另一侧打开当前页", self._open_current_in_other_pane)
+
         settings_menu = bar.addMenu("设置")
         self._settings.add_menu_items(settings_menu)
 
         help_menu = bar.addMenu("帮助")
         help_menu.addAction("关于 FX…", self._show_about)
+
+    def _open_current_in_other_pane(self) -> None:
+        current = self._docs.current_tab()
+        if current is None:
+            return
+        self._docs.move_tab_to_other_pane(current)
 
     def build_toolbar(self) -> None:
         """快捷入口：与导航面板/菜单能力对应的常用操作。"""

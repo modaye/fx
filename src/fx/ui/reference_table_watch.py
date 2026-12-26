@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer
+from collections.abc import Sequence
+
 from PySide6.QtWidgets import QTabWidget
 
 from fx.core.vfs.reference_live_table import live_tables
@@ -16,7 +18,11 @@ from fx.ui.tabs.folder_browse_tab import FolderBrowseTab
 from fx.ui.tabs.spreadsheet_tab import SpreadsheetTab
 
 
-def watch_spreadsheet_tab(tab: SpreadsheetTab, host: HostShell, tabs: QTabWidget) -> None:
+def watch_spreadsheet_tab(
+    tab: SpreadsheetTab,
+    host: HostShell,
+    tabs: QTabWidget | Sequence[QTabWidget],
+) -> None:
     """把一张已经建好的表格页接到引用目录刷新上。重复调用无效果。"""
     if tab.property("fx_reference_watch"):
         return
@@ -41,10 +47,12 @@ def watch_spreadsheet_tab(tab: SpreadsheetTab, host: HostShell, tabs: QTabWidget
         tree = host.vfs_tree_model()
         if tree is not None:
             tree.refresh_references_for_table(tab.node_id)
-        for index in range(tabs.count()):
-            widget = tabs.widget(index)
-            if isinstance(widget, FolderBrowseTab):
-                widget.refresh_if_bound(tab.node_id)
+        groups = list(tabs) if isinstance(tabs, (list, tuple)) else [tabs]
+        for group in groups:
+            for index in range(group.count()):
+                widget = group.widget(index)
+                if isinstance(widget, FolderBrowseTab):
+                    widget.refresh_if_bound(tab.node_id)
 
     def kick(*_args: object) -> None:
         timer.start()

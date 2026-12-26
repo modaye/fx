@@ -101,7 +101,7 @@ def _action(owner: QMenu | QToolBar, text: str) -> QAction:
 
 class TestMenus:
     def test_top_level_menu_titles(self, rig: _Rig) -> None:
-        assert rig.menu_titles() == ["文件", "工作空间", "设置", "帮助"]
+        assert rig.menu_titles() == ["文件", "工作空间", "视图", "设置", "帮助"]
 
     def test_file_menu_items_and_shortcuts(self, rig: _Rig) -> None:
         menu = rig.menu("文件")
