@@ -141,45 +141,47 @@ class BatchDocxGenerationService:
                         break
                     ephemeral: list[Path] = []
                     try:
-                        if progress is not None:
-                            progress(i + 1, total, f"第 {row_index + 1} 行")
-                        rendered = renderer.render(
-                            vfs,
-                            data_node_id=data_node_id,
-                            data_parent_id=data_parent_id,
-                            row_index=row_index,
-                            row=df.iloc[row_index],
-                            columns=columns,
-                            template_column=template_column,
-                            output_filename_column=output_filename_column,
-                            ephemeral=ephemeral,
-                        )
-                        rel_dirs, out_fname = derive_rel_dirs_and_fname(
-                            df,
-                            row_index,
-                            rendered.template_stem,
-                            rendered.context,
-                            output_filename_column,
-                            name_rule,
-                            rendered.template_format.suffix,
-                        )
-                        node_id, skip = put_generated_file(
-                            vfs,
-                            output_parent_for_relative_dirs(output_parent_id, rel_dirs),
-                            rel_dirs,
-                            out_fname,
-                            rendered.content,
-                            conflict_strategy,
-                        )
-                        if skip == "skip":
-                            result.skipped += 1
-                            result.row_details.append(
-                                (row_index, "跳过", "目标位置已存在同名文件，当前策略为跳过"),
+                        # 每行一个保存点：行失败仍继续，但该行已 flush 的目录/文件不能随整批提交。
+                        with vfs.unit_of_work():
+                            if progress is not None:
+                                progress(i + 1, total, f"第 {row_index + 1} 行")
+                            rendered = renderer.render(
+                                vfs,
+                                data_node_id=data_node_id,
+                                data_parent_id=data_parent_id,
+                                row_index=row_index,
+                                row=df.iloc[row_index],
+                                columns=columns,
+                                template_column=template_column,
+                                output_filename_column=output_filename_column,
+                                ephemeral=ephemeral,
                             )
-                        elif node_id:
-                            result.success += 1
-                            result.created_node_ids.append(node_id)
-                            result.row_details.append((row_index, "成功", out_fname))
+                            rel_dirs, out_fname = derive_rel_dirs_and_fname(
+                                df,
+                                row_index,
+                                rendered.template_stem,
+                                rendered.context,
+                                output_filename_column,
+                                name_rule,
+                                rendered.template_format.suffix,
+                            )
+                            node_id, skip = put_generated_file(
+                                vfs,
+                                output_parent_for_relative_dirs(output_parent_id, rel_dirs),
+                                rel_dirs,
+                                out_fname,
+                                rendered.content,
+                                conflict_strategy,
+                            )
+                            if skip == "skip":
+                                result.skipped += 1
+                                result.row_details.append(
+                                    (row_index, "跳过", "目标位置已存在同名文件，当前策略为跳过"),
+                                )
+                            elif node_id:
+                                result.success += 1
+                                result.created_node_ids.append(node_id)
+                                result.row_details.append((row_index, "成功", out_fname))
                     except Exception as e:  # noqa: BLE001
                         result.failed += 1
                         user_err = user_facing_row_error(e)

@@ -152,12 +152,9 @@ class VirtualFsService:
         事件在提交之后才发：回滚不会让订阅方看到不存在的变更。
         """
         if self._uow_depth:
-            # 嵌套调用并入外层事务，不重复提交。
-            self._uow_depth += 1
-            try:
+            # 嵌套调用并入外层事务，但用保存点隔离：内层失败即使被外层接住，也不能提交内层写入。
+            with self._nested_unit_of_work():
                 yield
-            finally:
-                self._uow_depth -= 1
             return
 
         self._ensure_writable()
@@ -197,8 +194,7 @@ class VirtualFsService:
         events = list(pending_events)
         self._uow_events = []
         for event in events:
-            if self._events is not None:
-                self._events.publish(event)
+            self._publish_now(event)
 
     def _ensure_writable(self) -> None:
         """写入前确认这次打开仍然有效。"""
@@ -206,12 +202,16 @@ class VirtualFsService:
             self._write_guard()
 
     def _flush_if_needed(self) -> None:
-        """单元工作内只 flush 不提交，退出时统一提交。"""
+        """单元工作内只 flush 不提交，退出时统一提交。非单元工作的 commit 失败必须先 rollback。"""
         self._ensure_writable()
         if self._uow_depth:
             self._session.flush()
             return
-        self._session.commit()
+        try:
+            self._session.commit()
+        except BaseException:
+            self._session.rollback()
+            raise
 
     def _refresh_node(self, node_id: str) -> None:
         """单元工作内不能 ``refresh``：那会立刻查库，事务还没提交。"""
@@ -225,8 +225,48 @@ class VirtualFsService:
         if self._uow_depth:
             self._uow_events.append(event)
             return
-        if self._events is not None:
+        self._publish_now(event)
+
+    def _publish_now(self, event: object) -> None:
+        """提交成功后发布。通知失败只记日志，不能让已经落库的写入看起来失败。"""
+        if self._events is None:
+            return
+        try:
             self._events.publish(event)
+        except Exception:  # noqa: BLE001
+            logger.exception("提交后发布事件失败，写入已经生效")
+
+    @contextmanager
+    def _nested_unit_of_work(self) -> Iterator[None]:
+        """
+        在外层单元工作里开保存点。
+
+        内层成功则释放保存点；内层失败则回到保存点，并丢掉这一层记下的事件与 blob 回收计划。
+        """
+        event_mark = len(self._uow_events)
+        blob_mark = len(self._uow_blobs)
+        journal_mark = len(self._uow_journal_keys)
+        release_mark = len(self._uow_blob_releases)
+        forget_mark = len(self._uow_forget_ids)
+        nested = self._session.begin_nested()
+        self._uow_depth += 1
+        try:
+            try:
+                yield
+            except BaseException:
+                nested.rollback()
+                leftover_blobs = self._uow_blobs[blob_mark:]
+                self._uow_events = self._uow_events[:event_mark]
+                self._uow_blobs = self._uow_blobs[:blob_mark]
+                self._uow_journal_keys = self._uow_journal_keys[:journal_mark]
+                self._uow_blob_releases = self._uow_blob_releases[:release_mark]
+                self._uow_forget_ids = self._uow_forget_ids[:forget_mark]
+                for key in leftover_blobs:
+                    self._release_blob_if_unused(key)
+                raise
+            nested.commit()
+        finally:
+            self._uow_depth -= 1
 
     def _run_coordinated(self, action: Callable[[], Any]) -> Any:
         """主节点与旁路的变更放进同一次提交。已在单元工作内时并入外层。"""
@@ -450,9 +490,10 @@ class VirtualFsService:
             )
             self._flush_if_needed()
         except Exception:
-            self._session.rollback()
-            # 这次新建没有落库，按新键写的字节如果没有别人引用，可以清掉。
-            self._release_blob_if_unused(blob)
+            if not self._uow_depth:
+                self._session.rollback()
+                # 这次新建没有落库，按新键写的字节如果没有别人引用，可以清掉。
+                self._release_blob_if_unused(blob)
             raise
         self._refresh_node(node_id)
         if parent_id == ROOT_NODE_ID:
@@ -575,7 +616,8 @@ class VirtualFsService:
         try:
             self._flush_if_needed()
         except Exception:
-            self._session.rollback()
+            if not self._uow_depth:
+                self._session.rollback()
             raise
         # blob 与代次必须等提交成功后再动，否则回滚后主节点还在、字节已经没了。
         if self._uow_depth:
@@ -709,8 +751,8 @@ class VirtualFsService:
         try:
             self._flush_if_needed()
         except Exception:
-            self._session.rollback()
             if not self._uow_depth:
+                self._session.rollback()
                 self._release_blob_if_unused(blob)
             raise
         self._note_blob_committed(blob)
