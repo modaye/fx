@@ -7,6 +7,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -44,7 +46,9 @@ class _ActionCard(QFrame):
         desc_label.setStyleSheet("font-size: 12px; color: #6c757d; background: transparent;")
         layout.addWidget(desc_label)
         layout.addStretch()
-        self.setFixedSize(200, 140)
+        # 宽度保持卡片网格；高度跟内容走，避免固定高度把整页最小高度撑满。
+        self.setFixedWidth(200)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         self.clicked.emit()
@@ -57,17 +61,31 @@ class NavigationPanelTab(QWidget):
     def __init__(self, signals: AppSignals, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._signals = signals
-        outer = QVBoxLayout(self)
+        shell = QVBoxLayout(self)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+
+        # 内容超出可视高度时由滚动区承接，页本身的最小高度不再等于整页卡片高度。
+        self._scroll = QScrollArea(self)
+        self._scroll.setObjectName("navigationPanelScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        shell.addWidget(self._scroll)
+
+        body = QWidget()
+        outer = QVBoxLayout(body)
         outer.setContentsMargins(24, 24, 24, 24)
 
-        self._title_label = QLabel(read_system_title(), self)
+        self._title_label = QLabel(read_system_title(), body)
         self._title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._title_label.setStyleSheet(
             "font-size: 24px; font-weight: bold; color: #0d6efd; margin-bottom: 4px;"
         )
         outer.addWidget(self._title_label, alignment=Qt.AlignmentFlag.AlignHCenter)
 
-        self._subtitle_label = QLabel(read_navigation_subtitle(), self)
+        self._subtitle_label = QLabel(read_navigation_subtitle(), body)
         self._subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._subtitle_label.setStyleSheet("font-size: 14px; color: #6c757d; margin-bottom: 24px;")
         outer.addWidget(self._subtitle_label, alignment=Qt.AlignmentFlag.AlignHCenter)
@@ -75,13 +93,14 @@ class NavigationPanelTab(QWidget):
         # 标题固定在上方；快捷卡片在剩余区域垂直居中
         outer.addStretch(1)
 
-        self._cards_host = QWidget(self)
+        self._cards_host = QWidget(body)
         self._cards_layout = QVBoxLayout(self._cards_host)
         self._cards_layout.setSpacing(16)
         self._cards_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(self._cards_host, alignment=Qt.AlignmentFlag.AlignHCenter)
 
         outer.addStretch(1)
+        self._scroll.setWidget(body)
 
         self.setStyleSheet(
             """
@@ -127,14 +146,27 @@ class NavigationPanelTab(QWidget):
                     card.clicked.connect(sig.emit)
                 row_layout.addWidget(card)
             self._cards_layout.addWidget(row_widget)
+        self._keep_content_minimum_width()
+
+    def _keep_content_minimum_width(self) -> None:
+        """滚动只放开高度。卡片网格需要的宽度仍留给整页，本轮不改最小宽度。"""
+        margins = 48
+        cards_width = self._cards_host.minimumSizeHint().width() + margins
+        title_width = max(
+            self._title_label.minimumSizeHint().width(),
+            self._subtitle_label.minimumSizeHint().width(),
+        ) + margins
+        self.setMinimumWidth(max(cards_width, title_width, 1))
 
     def set_system_title(self, title: str) -> None:
         """主窗口在「系统名称配置」保存后刷新导航面板主标题。"""
         self._title_label.setText((title or "").strip() or read_system_title())
+        self._keep_content_minimum_width()
 
     def set_navigation_subtitle(self, subtitle: str) -> None:
         """主窗口在「系统名称配置」保存后刷新导航面板副标题。"""
         self._subtitle_label.setText((subtitle or "").strip() or read_navigation_subtitle())
+        self._keep_content_minimum_width()
 
 
 # 兼容旧名称
