@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import tempfile
 import uuid
 import zipfile
@@ -201,6 +202,53 @@ def _is_portable_settings_snapshot(relative: Path) -> bool:
     return bool(relative.parts) and relative.parts[0] == SNAPSHOT_DIR_NAME
 
 
+_LIVE_CATALOG_NAMES = frozenset({"catalog.db", "catalog.db-wal", "catalog.db-shm"})
+"""活库文件不能按普通文件分别拷贝；导出时改用 SQLite backup 快照。"""
+
+
+def _snapshot_catalog_db(source_db: Path, dest_db: Path) -> None:
+    """用 SQLite backup API 写出一份可独立打开的 catalog 快照。"""
+    dest_db.parent.mkdir(parents=True, exist_ok=True)
+    source = sqlite3.connect(source_db)
+    try:
+        destination = sqlite3.connect(dest_db)
+        try:
+            source.backup(destination)
+            destination.commit()
+        finally:
+            destination.close()
+    finally:
+        source.close()
+
+
+def _stage_workspace_for_export(root: Path, staging_root: Path) -> None:
+    """
+    把工作空间收成可打包的目录。
+
+    ``catalog.db`` 走一致性快照，不复制活库的 ``-wal`` / ``-shm``。
+    其余文件仍按相对路径复制，并继续排除缓存与残留快照目录。
+    """
+    staging_root.mkdir(parents=True, exist_ok=True)
+    source_db = catalog_db_path(root)
+    if source_db.is_file():
+        _snapshot_catalog_db(source_db, catalog_db_path(staging_root))
+    for path in root.rglob("*"):
+        rel = path.relative_to(root)
+        if (
+            _is_under_workspace_fx_cache(rel)
+            or _is_template_library_snapshot(rel)
+            or _is_portable_settings_snapshot(rel)
+        ):
+            continue
+        if path.is_dir():
+            continue
+        if rel.parts and rel.parts[0] in _LIVE_CATALOG_NAMES and len(rel.parts) == 1:
+            continue
+        target = staging_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+
+
 def export_workspace_to_zip(
     workspace_root: Path,
     archive_path: Path,
@@ -214,6 +262,8 @@ def export_workspace_to_zip(
     推荐使用 ``WORKSPACE_ARCHIVE_EXTENSION`` 扩展名；若目标为 ``.zip`` 亦兼容。
     打包时排除根目录下的 ``.fx-cache``（含批量 Word 中间文件），避免备份膨胀与无关数据。
     同时写入当前模板库快照，导入时再合并回应用的模板库。
+    打开中的 WAL catalog 先做成 SQLite 快照再打包，避免把 ``catalog.db``、
+    ``-wal``、``-shm`` 拆开复制。归档顶层布局保持 ``<工作区目录名>/...``，以便旧导入路径继续可用。
 
     ``portable_settings`` 不为空时，把应用级设置（证件规则、生成文档规则等）
     一并写入备份。这些数据不在工作空间目录里，必须由调用方先采集再传入。
@@ -228,25 +278,22 @@ def export_workspace_to_zip(
     base_name = root.name
     staging_zip = archive_path.parent / f"_fx_ws_export_{uuid.uuid4().hex}.zip"
     try:
-        with zipfile.ZipFile(staging_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for path in root.rglob("*"):
-                rel = path.relative_to(root)
-                if (
-                    _is_under_workspace_fx_cache(rel)
-                    or _is_template_library_snapshot(rel)
-                    or _is_portable_settings_snapshot(rel)
-                ):
-                    continue
-                if path.is_dir():
-                    continue
-                zf.write(path, arcname=_zip_arcname_for_workspace_member(base_name, rel))
-            _write_template_library_snapshot(
-                zf,
-                base_name,
-                template_library_root if template_library_root is not None else get_app_data_dir() / "template_library",
-            )
-            if portable_settings is not None:
-                _write_portable_settings_snapshot(zf, base_name, portable_settings)
+        with tempfile.TemporaryDirectory() as staging:
+            staging_root = Path(staging) / base_name
+            _stage_workspace_for_export(root, staging_root)
+            with zipfile.ZipFile(staging_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for path in staging_root.rglob("*"):
+                    rel = path.relative_to(staging_root)
+                    if path.is_dir():
+                        continue
+                    zf.write(path, arcname=_zip_arcname_for_workspace_member(base_name, rel))
+                _write_template_library_snapshot(
+                    zf,
+                    base_name,
+                    template_library_root if template_library_root is not None else get_app_data_dir() / "template_library",
+                )
+                if portable_settings is not None:
+                    _write_portable_settings_snapshot(zf, base_name, portable_settings)
         if archive_path.exists():
             archive_path.unlink()
         shutil.move(str(staging_zip), str(archive_path))
@@ -286,13 +333,48 @@ def _write_portable_settings_snapshot(
         )
 
 
-def _restore_template_library_snapshot(extracted_root: Path, library_root: Path) -> None:
-    """导入时把备份里的模板库合并进目标库，并从工作空间目录里拿走这份快照。"""
-    snapshot = extracted_root / TEMPLATE_LIBRARY_SNAPSHOT_DIR
-    if not snapshot.is_dir():
-        return
-    TemplateLibraryService(library_root).merge_snapshot(snapshot)
-    shutil.rmtree(snapshot, ignore_errors=True)
+def _safe_extract_target(extract_root: Path, member_name: str) -> Path:
+    """
+    把 ZIP 成员解析到解压根之下。
+
+    绝对路径、盘符和 ``..`` 一律拒绝，避免成员落到 ``extract_root`` 外面。
+    """
+    raw = member_name.replace("\\", "/")
+    if raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":"):
+        raise ValueError(f"备份成员路径非法: {member_name}")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        raise ValueError(f"备份成员路径非法: {member_name}")
+    target = extract_root.joinpath(*parts).resolve()
+    try:
+        target.relative_to(extract_root.resolve())
+    except ValueError as exc:
+        raise ValueError(f"备份成员路径非法: {member_name}") from exc
+    return target
+
+
+def _extract_workspace_zip(zip_path: Path, extract_root: Path) -> None:
+    """逐个校验成员路径后再解压，不使用未校验的 ``extractall()``。"""
+    extract_root = extract_root.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            target = _safe_extract_target(extract_root, info.filename)
+            if info.is_dir() or info.filename.endswith("/"):
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as source, target.open("wb") as destination:
+                shutil.copyfileobj(source, destination)
+
+
+def _unregister_imported_workspace(app_data_dir: Path, workspace_id: str) -> None:
+    """导入失败时撤掉已经写入的注册表记录。"""
+    with registry_session(app_data_dir) as session:
+        row = session.get(WorkspaceRow, workspace_id)
+        if row is None:
+            return
+        session.delete(row)
+        session.commit()
 
 
 def import_workspace_from_zip(
@@ -307,7 +389,9 @@ def import_workspace_from_zip(
     从 ZIP 归档（``.tplx`` 或 ``.zip``）导入为新工作空间：解压到新 uuid 目录并注册。
 
     归档须为有效 ZIP，且解压后单一顶层目录内必须存在 ``catalog.db``。
-    备份里的模板库会合并进应用模板库，不留在新工作空间目录中。
+    每个成员必须落在解压根之下。备份里的模板库会合并进应用模板库，不留在新工作空间目录中。
+    模板库合并与应用配置写回只在新工作空间注册成功之后进行。
+    ``dest`` 创建后若后续失败，删除该目录并撤回注册，模板库和本机配置保持原样。
 
     备份里若有应用级配置快照：传入 ``portable_settings_out`` 时放进该列表，
     由界面线程写回 QSettings 与配置文件。未传入时只写回 JSON 文件，
@@ -321,33 +405,54 @@ def import_workspace_from_zip(
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(tmp_path)
+        _extract_workspace_zip(zip_path, tmp_path)
         children = list(tmp_path.iterdir())
         if len(children) != 1 or not children[0].is_dir():
             raise ValueError("zip 格式无效：期望单一顶层目录")
         extracted = children[0]
         assert_importable_workspace_extract(extracted)
         portable_settings = detach_snapshot_from_workspace(extracted)
-        if portable_settings is not None:
-            if portable_settings_out is not None:
-                portable_settings_out.append(portable_settings)
-            else:
-                # 没有交给界面线程时只恢复文件，QSettings 由界面 Adapter 写回。
-                apply_portable_files(portable_settings, app_data_dir)
+        library_snapshot = extracted / TEMPLATE_LIBRARY_SNAPSHOT_DIR
+        staged_library: Path | None = None
+        if library_snapshot.is_dir():
+            staged_library = tmp_path / "library-snapshot"
+            shutil.copytree(library_snapshot, staged_library)
+            shutil.rmtree(library_snapshot, ignore_errors=True)
         library_root = (
             template_library_root
             if template_library_root is not None
             else app_data_dir / "template_library"
         )
-        _restore_template_library_snapshot(extracted, library_root)
         wid = str(uuid.uuid4())
         dest = app_data_dir / "workspaces" / wid
-        dest.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(extracted, dest, dirs_exist_ok=True)
-        with registry_session(app_data_dir) as session:
-            row = WorkspaceRow(id=wid, name=display_name, root_path=str(dest.resolve()))
-            session.add(row)
-            session.commit()
-            session.refresh(row)
-            return _to_summary(row)
+        dest_created = False
+        registered = False
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            dest_created = True
+            shutil.copytree(extracted, dest, dirs_exist_ok=True)
+            with registry_session(app_data_dir) as session:
+                row = WorkspaceRow(id=wid, name=display_name, root_path=str(dest.resolve()))
+                session.add(row)
+                session.commit()
+                session.refresh(row)
+                summary = _to_summary(row)
+            registered = True
+            if staged_library is not None:
+                TemplateLibraryService(library_root).merge_snapshot(staged_library)
+            if portable_settings is not None:
+                if portable_settings_out is not None:
+                    portable_settings_out.append(portable_settings)
+                else:
+                    # 没有交给界面线程时只恢复文件，QSettings 由界面 Adapter 写回。
+                    apply_portable_files(portable_settings, app_data_dir)
+            return summary
+        except BaseException:
+            if registered:
+                try:
+                    _unregister_imported_workspace(app_data_dir, wid)
+                except BaseException:
+                    pass
+            if dest_created:
+                shutil.rmtree(dest, ignore_errors=True)
+            raise
