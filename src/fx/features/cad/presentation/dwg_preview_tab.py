@@ -66,6 +66,11 @@ from fx.features.cad.presentation.document_load_worker import CadDocumentLoadWor
 _STATUS_TIMEOUT_MS = 5000
 
 
+def cad_save_conflicts(current: bytes, source_digest: str) -> bool:
+    """保存前发现工作区字节已不是打开时那一份。"""
+    return bool(source_digest) and cad_bytes_digest(current) != source_digest
+
+
 class DwgPreviewTab(QWidget):
     """
     虚拟文件节点的 DWG/DXF 预览与编辑页签。
@@ -432,6 +437,15 @@ class DwgPreviewTab(QWidget):
 
         path: Path | None = None
         try:
+            current = self._vfs.read_file_bytes(self._node_id)
+            if cad_save_conflicts(current, self._source_digest):
+                QMessageBox.warning(
+                    self,
+                    "图纸已被更新",
+                    "工作区里的图纸在打开后已被改过。\n"
+                    "请重新加载后再保存，避免覆盖较新的内容。",
+                )
+                return False
             path = self._loader.materialize(self._node_id, self._display_name)
             document.save(str(path))
             data = path.read_bytes()
@@ -525,4 +539,4 @@ class DwgPreviewTab(QWidget):
             remember_cad_document(self._source_digest, document)
 
 
-__all__ = ["DwgPreviewTab"]
+__all__ = ["DwgPreviewTab", "cad_save_conflicts"]
