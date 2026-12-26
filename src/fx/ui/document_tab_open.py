@@ -126,7 +126,7 @@ class DocumentTabOpener:
         target = self._tabs
         widget = prov.create_tab(ctx)
         if isinstance(widget, SpreadsheetTab):
-            watch_spreadsheet_tab(widget, self._host, self._area.tab_groups())
+            watch_spreadsheet_tab(widget, self._host, self._area.tab_groups)
         widget.setProperty(TAB_KEY_PROPERTY, key)
         label = ctx.node.name
         target.addTab(widget, label)
@@ -164,7 +164,7 @@ class DocumentTabOpener:
             initial_sheet_name=sheet_name,
         )
         tab.setProperty(TAB_KEY_PROPERTY, key)
-        watch_spreadsheet_tab(tab, self._host, self._area.tab_groups())
+        watch_spreadsheet_tab(tab, self._host, self._area.tab_groups)
         base = self._node_label(workbook_id)
         target.addTab(tab, base)
         target.setCurrentWidget(tab)

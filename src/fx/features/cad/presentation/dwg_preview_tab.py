@@ -164,6 +164,8 @@ class DwgPreviewTab(QWidget):
         )
         # 两列按钮要放下「855.790, 256.350」这类坐标，窄面板会裁掉首位数字。
         panel.setFixedWidth(448)
+        # 分栏后单栏可能只有 240px；带封网面板的图纸至少要放下画布和这块面板。
+        self.setMinimumWidth(448 + 240)
         panel.status.connect(self._emit_status)
         panel.result_saved.connect(self._on_crossing_result_saved)
         panel.working_document_ready.connect(self._on_crossing_working_document)

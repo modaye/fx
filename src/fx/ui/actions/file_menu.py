@@ -96,6 +96,10 @@ class FileBasicContextMenuProvider(ActionProvider):
         act_open.triggered.connect(_open_default)  # type: ignore[arg-type]
         menu.addAction(act_open)
 
+        act_other = QAction("在另一侧打开", w)
+        act_other.triggered.connect(lambda: ctx.host.open_node_in_other_pane(node.id))
+        menu.addAction(act_other)
+
         act_save = QAction("另存为…", w)
         act_save.setIcon(Icons.save())
         act_save.triggered.connect(_save_as)  # type: ignore[arg-type]

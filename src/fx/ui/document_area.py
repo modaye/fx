@@ -92,10 +92,21 @@ class DocumentAreaController:
         self._groups.split(Qt.Orientation.Vertical)
 
     def open_node_in_other_pane(self, node_id: str) -> None:
-        """在另一侧打开节点。同一节点已打开时只聚焦，不复制视图。"""
+        """
+        在另一侧打开节点。
+
+        同一节点已打开时把它移到另一栏并聚焦，不复制第二份视图。
+        """
         existing = self._find_widget_by_node(node_id)
         if existing is not None:
-            self._focus_widget(existing)
+            source = self._groups.find_group(existing)
+            if source is None:
+                return
+            target = self._groups.other_group(source)
+            if source is target:
+                self._focus_widget(existing)
+                return
+            self._move_widget(existing, source, target)
             return
         other = self._groups.other_group(self._groups.focused)
         self._groups.set_focused(other)
@@ -261,7 +272,7 @@ class DocumentAreaController:
             initial_sheet_name=sheet_name if pinned else None,
             preferred_sheet=None if pinned else sheet_name,
         )
-        watch_spreadsheet_tab(new_tab, self._host, self.tab_groups())
+        watch_spreadsheet_tab(new_tab, self._host, self.tab_groups)
         if tab_key is not None:
             new_tab.setProperty(TAB_KEY_PROPERTY, tab_key)
         if is_workbook_extension(file_fmt):

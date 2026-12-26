@@ -301,10 +301,10 @@ def test_commit_generation_is_monotonic_per_node(tmp_path: Path, qtbot) -> None:
         temp = tmp_path / "fx_xlsx_open_book.xlsx"
         temp.write_bytes(b"a")
         watch.register("node-a", temp)
-        temp.write_bytes(b"b")
+        temp.write_bytes(b"bb")
         with qtbot.waitSignal(service.committed, timeout=2000):
             watch._poll_once()
-        temp.write_bytes(b"c")
+        temp.write_bytes(b"ccc")
         with qtbot.waitSignal(service.committed, timeout=2000):
             watch._poll_once()
         assert generations == [1, 2]

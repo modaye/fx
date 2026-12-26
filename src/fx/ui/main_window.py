@@ -671,6 +671,10 @@ class MainWindow(QMainWindow):
         """
         self._tree_area.open_node(node_id)
 
+    def open_node_in_other_pane(self, node_id: str) -> None:
+        """在内容区另一栏打开节点。同一节点已打开时移到另一栏，不复制视图。"""
+        self._docs.open_node_in_other_pane(node_id)
+
     def replace_spreadsheet_preview_sheet(self, old: SpreadsheetTab, sheet_name: str) -> None:
         """用新 Tab 实例原位替换预览页并加载指定工作表；列宽与表头状态不跨表「串味」。"""
         self._docs.replace_spreadsheet_preview_sheet(old, sheet_name)

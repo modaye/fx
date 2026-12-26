@@ -42,6 +42,7 @@ class TestFolderMenu:
             "导入文件",
             "导入数据…",
             "导入文件夹",
+            "在另一侧打开",
             "折叠全部",
             "展开全部",
             "刷新",
@@ -77,6 +78,7 @@ class TestFileMenu:
         node = vfs.create_file(vfs.root_id(), "报告.docx", b"x")
         assert _menu_for(vfs, host, FileBasicContextMenuProvider(), node) == [
             "打开",
+            "在另一侧打开",
             "另存为…",
             "重命名",
             "删除",
