@@ -71,6 +71,18 @@ class _Rig:
     def split_vertical(self) -> None:
         self.events.append("split_vertical")
 
+    def toggle_split_orientation(self) -> None:
+        self.events.append("toggle_split_orientation")
+
+    def close_split(self) -> None:
+        self.events.append("close_split")
+
+    def focus_primary_group(self) -> None:
+        self.events.append("focus_primary_group")
+
+    def focus_secondary_group(self) -> None:
+        self.events.append("focus_secondary_group")
+
     def current_tab(self) -> None:
         return None
 
@@ -163,12 +175,32 @@ class TestMenus:
         assert [a.text() for a in menu.actions()] == [
             "左右分栏",
             "上下分栏",
-            "在另一侧打开当前页",
+            "将当前页移到另一侧",
+            "切换分栏方向",
+            "关闭分栏",
+            "",
+            "聚焦主栏",
+            "聚焦另一栏",
         ]
+        assert _action(menu, "左右分栏").shortcut().toString() == "Ctrl+\\"
+        assert _action(menu, "上下分栏").shortcut().toString() == "Ctrl+Alt+\\"
+        assert _action(menu, "聚焦主栏").shortcut().toString() == "Ctrl+1"
+        assert _action(menu, "聚焦另一栏").shortcut().toString() == "Ctrl+2"
         _action(menu, "左右分栏").trigger()
         _action(menu, "上下分栏").trigger()
-        _action(menu, "在另一侧打开当前页").trigger()
-        assert rig.events == ["split_horizontal", "split_vertical"]
+        _action(menu, "将当前页移到另一侧").trigger()
+        _action(menu, "切换分栏方向").trigger()
+        _action(menu, "关闭分栏").trigger()
+        _action(menu, "聚焦主栏").trigger()
+        _action(menu, "聚焦另一栏").trigger()
+        assert rig.events == [
+            "split_horizontal",
+            "split_vertical",
+            "toggle_split_orientation",
+            "close_split",
+            "focus_primary_group",
+            "focus_secondary_group",
+        ]
 
 
 class TestToolbar:
@@ -177,8 +209,17 @@ class TestToolbar:
         assert tb.isMovable()
         assert tb.iconSize().width() == 18 and tb.iconSize().height() == 18
         texts = [a.text() for a in tb.actions() if a.text()]
-        assert texts == ["导入文件", "导入文件夹", "导入数据", "刷新树", "任务中心", "导航面板"]
-        assert len([a for a in tb.actions() if a.isSeparator()]) == 3
+        assert texts == [
+            "导入文件",
+            "导入文件夹",
+            "导入数据",
+            "刷新树",
+            "任务中心",
+            "导航面板",
+            "左右分栏",
+            "上下分栏",
+        ]
+        assert len([a for a in tb.actions() if a.isSeparator()]) == 4
 
     def test_toolbar_tooltips(self, rig: _Rig) -> None:
         tb = rig.toolbar()
@@ -192,8 +233,15 @@ class TestToolbar:
         _action(tb, "刷新树").trigger()
         _action(tb, "任务中心").trigger()
         _action(tb, "导航面板").trigger()
+        _action(tb, "左右分栏").trigger()
+        _action(tb, "上下分栏").trigger()
         assert rig.imports == ["import_files", "import_folder", "import_data_files"]
-        assert rig.events == ["refresh_tree", "open_navigation_tab"]
+        assert rig.events == [
+            "refresh_tree",
+            "open_navigation_tab",
+            "split_horizontal",
+            "split_vertical",
+        ]
         assert rig.task_center_focus == [None]
 
     def test_toolbar_hosts_workspace_filter_box(self, rig: _Rig) -> None:

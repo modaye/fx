@@ -62,6 +62,10 @@ class DocumentAreaController:
         self._tabs = self._groups.primary
         self._groups.close_requested.connect(self._on_group_close_requested)
         self._groups.tab_move_requested.connect(self._on_tab_move_requested)
+        self._groups.split_requested.connect(self._on_split_requested)
+        self._groups.move_to_other_requested.connect(self._on_move_to_other_requested)
+        self._groups.close_split_requested.connect(self.close_split)
+        self._groups.toggle_orientation_requested.connect(self.toggle_split_orientation)
         self._opener = DocumentTabOpener(deps, self)
         self.add_navigation_tab()
 
@@ -84,12 +88,65 @@ class DocumentAreaController:
         return self._groups.focused.currentWidget()
 
     def split_horizontal(self) -> None:
-        """左右分栏。"""
-        self._groups.split(Qt.Orientation.Horizontal)
+        """左右分栏。尚未拆开时把当前内容页移到新栏，便于立刻对照。"""
+        self._split_editor(Qt.Orientation.Horizontal)
 
     def split_vertical(self) -> None:
-        """上下分栏。"""
-        self._groups.split(Qt.Orientation.Vertical)
+        """上下分栏。尚未拆开时把当前内容页移到新栏，便于立刻对照。"""
+        self._split_editor(Qt.Orientation.Vertical)
+
+    def toggle_split_orientation(self) -> None:
+        """在左右与上下之间切换。尚未分栏时按另一方向拆开。"""
+        current = self._groups.splitter.orientation()
+        flipped = (
+            Qt.Orientation.Vertical
+            if current == Qt.Orientation.Horizontal
+            else Qt.Orientation.Horizontal
+        )
+        self._split_editor(flipped)
+
+    def close_split(self) -> None:
+        """把第二栏的页移回主栏并收回成一栏。"""
+        secondary = self._groups.secondary
+        if secondary is None:
+            return
+        while secondary.count():
+            widget = secondary.widget(0)
+            if widget is None:
+                break
+            self._move_widget(widget, secondary, self._tabs)
+        self._groups.collapse_secondary_if_empty()
+        self._groups.set_focused(self._tabs)
+
+    def focus_primary_group(self) -> None:
+        """把焦点放到主栏当前页。"""
+        self._groups.set_focused(self._tabs)
+        current = self._tabs.currentWidget()
+        if current is not None:
+            current.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def focus_secondary_group(self) -> None:
+        """把焦点放到第二栏当前页。尚未分栏时不做任何事。"""
+        secondary = self._groups.secondary
+        if secondary is None:
+            return
+        self._groups.set_focused(secondary)
+        current = secondary.currentWidget()
+        if current is not None:
+            current.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def _split_editor(self, orientation: Qt.Orientation) -> None:
+        already_split = self._groups.secondary is not None
+        current = self.current_tab()
+        self._groups.split(orientation)
+        if already_split:
+            return
+        if current is not None and not isinstance(current, NavigationPanelTab):
+            self.move_tab_to_other_pane(current)
+            return
+        secondary = self._groups.secondary
+        if secondary is not None:
+            self._groups.set_focused(secondary)
 
     def open_node_in_other_pane(self, node_id: str) -> None:
         """
@@ -496,6 +553,14 @@ class DocumentAreaController:
         if source is None or source is target:
             return
         self._move_widget(widget, source, target)
+
+    def _on_split_requested(self, orientation: object) -> None:
+        if orientation in (Qt.Orientation.Horizontal, Qt.Orientation.Vertical):
+            self._split_editor(orientation)
+
+    def _on_move_to_other_requested(self, widget: object) -> None:
+        if isinstance(widget, QWidget):
+            self.move_tab_to_other_pane(widget)
 
     def _close_tab_in(self, group: QTabWidget, idx: int) -> bool:
         w = group.widget(idx)
