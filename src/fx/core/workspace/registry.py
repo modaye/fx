@@ -17,6 +17,7 @@ from typing import BinaryIO
 from sqlmodel import select
 
 from fx.domain.dtos import WorkspaceSummaryDTO
+from fx.domain.storage_spec import is_managed_blob_key
 from fx.paths import get_app_data_dir
 from fx.core.settings.portable_app_settings import (
     SNAPSHOT_DIR_NAME,
@@ -287,10 +288,18 @@ def assert_extracted_workspace_consistent(extracted_root: Path) -> None:
         detail = row[0] if row is not None else "empty"
         raise ValueError(f"不是有效的 FX 工作空间备份：catalog.db 完整性检查失败（{detail}）。")
     missing: list[str] = []
+    unmanaged: list[str] = []
     for key in _storage_keys_from_catalog_db(catalog_db):
+        if not is_managed_blob_key(key):
+            unmanaged.append(key)
+            continue
         blob_path = _workspace_member_path(extracted_root, key)
         if not blob_path.is_file():
             missing.append(key)
+    if unmanaged:
+        preview = ", ".join(unmanaged[:5])
+        extra = "" if len(unmanaged) <= 5 else f" 等 {len(unmanaged)} 项"
+        raise ValueError(f"备份含有非托管 blob 键：{preview}{extra}")
     if missing:
         preview = ", ".join(missing[:5])
         extra = "" if len(missing) <= 5 else f" 等 {len(missing)} 项"
@@ -352,6 +361,8 @@ def _copy_snapshot_referenced_blobs(root: Path, staging_root: Path, catalog_db: 
     """
     resolved_root = root.resolve()
     for key in _storage_keys_from_catalog_db(catalog_db):
+        if not is_managed_blob_key(key):
+            raise ValueError(f"导出失败：快照 catalog 含有非托管 blob 键: {key}")
         source = _workspace_member_path(resolved_root, key)
         if not source.is_file():
             raise FileNotFoundError(f"导出失败：快照 catalog 引用的文件缺失: {key}")

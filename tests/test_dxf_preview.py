@@ -224,7 +224,7 @@ def test_tab_releases_temp_files_and_document(qapp, vfs: VirtualFsService) -> No
 
     tab = _build_tab_and_wait(qapp, vfs, node.id, "图.dxf", _FakeHost())
     loader = tab._loader  # noqa: SLF001
-    temp_paths = [Path(p) for p in loader._temp_paths.values()]  # noqa: SLF001
+    temp_paths = [Path(p) for p in loader.cached_temp_paths]
     assert temp_paths, "加载后应持有临时副本"
 
     _close_tab(qapp, tab)

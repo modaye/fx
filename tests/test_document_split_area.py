@@ -23,6 +23,7 @@ def window(tmp_path: Path, qapp) -> Iterator[MainWindow]:  # noqa: ARG001
     try:
         yield main
     finally:
+        main.document_area.close_all_tabs()
         main.workspace.close()
         main.deleteLater()
 
@@ -45,6 +46,9 @@ def test_open_different_folders_in_two_panes(window: MainWindow) -> None:
     assert folder_tab_key(left.id) in _keys_in(groups[0])
     assert folder_tab_key(right.id) in _keys_in(groups[1])
     assert isinstance(groups[1].currentWidget(), FolderBrowseTab)
+    from PySide6.QtCore import Qt
+
+    assert docs._groups.splitter.orientation() == Qt.Orientation.Vertical  # noqa: SLF001
 
 
 def test_open_same_node_in_other_pane_moves_existing_view(window: MainWindow) -> None:

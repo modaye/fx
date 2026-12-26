@@ -127,17 +127,18 @@ class ExclusiveBackgroundTask:
         cleanup = self._cleanup
         status_bar = self._status_bar
         self._board.request_cancel(task_id)
-        if worker is not None and worker.isRunning():
-            stopped = stop_qthread(
-                worker,
-                cooperative_ms=self._cooperative_ms,
-                terminate_wait_ms=self._terminate_wait_ms,
-                allow_terminate=self._allow_terminate,
-                runtime=self._board.runtime,
-                task_id=task_id,
-            )
-            if not stopped:
-                return
+        if worker is not None:
+            if worker.isRunning():
+                stopped = stop_qthread(
+                    worker,
+                    cooperative_ms=self._cooperative_ms,
+                    terminate_wait_ms=self._terminate_wait_ms,
+                    allow_terminate=self._allow_terminate,
+                    runtime=self._board.runtime,
+                    task_id=task_id,
+                )
+                if not stopped:
+                    return
             if self._on_aborted is not None:
                 self._on_aborted()
             worker.deleteLater()

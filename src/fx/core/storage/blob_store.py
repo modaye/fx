@@ -25,7 +25,7 @@ from pathlib import Path
 
 import fsspec
 
-from fx.domain.storage_spec import BLOB_PREFIX, blob_rel_key_for, digest_from_blob_key
+from fx.domain.storage_spec import BLOB_PREFIX, blob_rel_key_for, digest_from_blob_key, is_managed_blob_key
 
 __all__ = ["BlobIntegrityError", "StoragePort", "hold_workspace_blob_lock", "workspace_blob_lock"]
 
@@ -84,6 +84,9 @@ class StoragePort:
         return self._root
 
     def _abs_posix(self, rel_key: str) -> str:
+        """把托管 blob 键解析到工作区根下；非托管键或越界路径一律拒绝。"""
+        if not is_managed_blob_key(rel_key):
+            raise ValueError(f"非法 storage_key，不是托管 blob 键: {rel_key!r}")
         p = (self._root / rel_key).resolve()
         try:
             p.relative_to(self._root)

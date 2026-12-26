@@ -84,8 +84,8 @@ class ExternalEditService(QObject):
         """该节点的外部副本是否登记在当前这次打开上。"""
         bound = self._copy_identity.get(node_id)
         if bound is None:
-            # 测试或旧路径可能只登记了监听器；没有身份记录时按当前打开处理。
-            return True
+            # 没有身份记录时拒绝写入，避免旧监听登记落到当前工作区。
+            return False
         return bound == (self._workspace_id, self._workspace_generation)
 
     def drop_stale_registrations(self) -> None:
