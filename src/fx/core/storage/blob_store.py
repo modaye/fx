@@ -18,13 +18,36 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 import fsspec
 
 from fx.domain.storage_spec import BLOB_PREFIX, blob_rel_key_for, digest_from_blob_key
 
-__all__ = ["BlobIntegrityError", "StoragePort"]
+__all__ = ["BlobIntegrityError", "StoragePort", "blob_lifecycle_lock"]
+
+#: 小于这个大小的文件不缓冲整份内容，直接流式拷贝。
+_HASH_CHUNK = 1 << 20
+
+_LOCKS_GUARD = threading.Lock()
+_WORKSPACE_LOCKS: dict[str, threading.RLock] = {}
+
+
+def blob_lifecycle_lock(workspace_root: Path) -> threading.RLock:
+    """
+    同一工作区的 blob 写入、提交与回收共用一把可重入锁。
+
+    主会话与工作线程会话是不同的 ``StoragePort`` 实例，必须按工作区根路径共享，
+    否则引用计数与物理删除仍会交错。
+    """
+    key = str(workspace_root.resolve())
+    with _LOCKS_GUARD:
+        lock = _WORKSPACE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _WORKSPACE_LOCKS[key] = lock
+        return lock
 
 #: 小于这个大小的文件不缓冲整份内容，直接流式拷贝。
 _HASH_CHUNK = 1 << 20

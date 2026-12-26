@@ -49,7 +49,7 @@ from fx.core.events.workspace_types import (
 )
 from fx.core.workspace.versions import ContentVersions
 from fx.core.storage.commit_protocol import BlobCommitJournal
-from fx.core.storage.blob_store import StoragePort
+from fx.core.storage.blob_store import StoragePort, blob_lifecycle_lock
 from fx.domain.storage_spec import is_managed_blob_key
 from fx.core.vfs.sidecar_hooks import SidecarClonePlan, SidecarFollow, get_sidecar_hooks
 
@@ -178,10 +178,15 @@ class VirtualFsService:
     # 永远到不了发布那一行，因此回滚不会产生事件。
 
     def _publish_content(self, node_id: str) -> None:
-        """文件字节变了。代次由共享的 ``ContentVersions`` 分配。"""
+        """文件字节变了。代次由共享的 ``ContentVersions`` 分配。
+
+        没有事件总线时仍要推进代次，否则 ``read_snapshot()`` 会一直命中旧字节。
+        """
+        generation = 0
+        if self._versions is not None:
+            generation = self._versions.bump(node_id)
         if self._events is None or self._versions is None:
             return
-        generation = self._versions.bump(node_id)
         self._queue_event(NodeContentChanged(node_id, generation, current_origin()))
 
     def _publish_meta(self, node_id: str, keys: Iterable[str] = ()) -> None:
@@ -229,6 +234,11 @@ class VirtualFsService:
                 yield
             return
 
+        with blob_lifecycle_lock(self._storage.workspace_root):
+            yield from self._outer_unit_of_work()
+
+    def _outer_unit_of_work(self) -> Iterator[None]:
+        """最外层单元工作：提交成功后再回收 blob 并发布事件。"""
         self._ensure_writable()
         self._uow_depth = 1
         pending_events = self._uow_events
@@ -262,7 +272,10 @@ class VirtualFsService:
             raise
         self._commit_uow_journal()
         self._uow_blobs.clear()
-        self._flush_uow_deletes()
+        try:
+            self._flush_uow_deletes()
+        except Exception:  # noqa: BLE001
+            logger.exception("提交后回收 blob 失败，写入已经生效")
         events = list(pending_events)
         self._uow_events = []
         for event in events:
@@ -409,7 +422,7 @@ class VirtualFsService:
         self._uow_blob_releases = []
         self._uow_forget_ids = []
         for key in keys:
-            self._release_blob_if_unused(key)
+            self._release_blob_quietly(key)
         if self._versions is None:
             return
         for node_id in forgotten:
@@ -496,6 +509,9 @@ class VirtualFsService:
         return max(c.order_index for c in children) + 1
 
     def create_folder(self, parent_id: str, name: str) -> NodeDTO:
+        if parent_id == ROOT_NODE_ID and not self._uow_depth:
+            with self.unit_of_work():
+                return self.create_folder(parent_id, name)
         name = accept_node_name(name)
         parent = self._repo.get(parent_id)
         if parent is None or not parent.is_folder:
@@ -524,6 +540,20 @@ class VirtualFsService:
         return node  # type: ignore[return-value]
 
     def create_file(
+        self,
+        parent_id: str,
+        name: str,
+        data: bytes | None = None,
+        *,
+        extra: dict[str, Any] | None = None,
+    ) -> NodeDTO:
+        if parent_id == ROOT_NODE_ID and not self._uow_depth:
+            with self.unit_of_work():
+                return self.create_file(parent_id, name, data, extra=extra)
+        with blob_lifecycle_lock(self._storage.workspace_root):
+            return self._create_file_locked(parent_id, name, data, extra=extra)
+
+    def _create_file_locked(
         self,
         parent_id: str,
         name: str,
@@ -698,7 +728,7 @@ class VirtualFsService:
         else:
             for key in blob_keys:
                 if key:
-                    self._release_blob_if_unused(key)
+                    self._release_blob_quietly(key)
             for deleted_id in subset:
                 if self._versions is not None:
                     self._versions.forget(deleted_id)
@@ -768,6 +798,9 @@ class VirtualFsService:
 
     def ensure_recycle_bin_folder(self) -> NodeDTO:
         """保证根下存在带标记的回收站文件夹，必要时自动取唯一名称。"""
+        if not self._uow_depth:
+            with self.unit_of_work():
+                return self.ensure_recycle_bin_folder()
         return self._bin.ensure_folder()
 
     def move_node_to_recycle_bin(self, node_id: str) -> NodeDTO:
@@ -786,6 +819,10 @@ class VirtualFsService:
 
     def reorder_within_parent(self, parent_id: str | None, ordered_ids: list[str]) -> None:
         """在同一父节点下按给定顺序重写 ``order_index``。"""
+        if parent_id == ROOT_NODE_ID and not self._uow_depth:
+            with self.unit_of_work():
+                self.reorder_within_parent(parent_id, ordered_ids)
+            return
         children = self._repo.list_children(parent_id)
         id_set = {c.id for c in children}
         if set(ordered_ids) != id_set:
@@ -804,6 +841,10 @@ class VirtualFsService:
         return self._storage.read_bytes(node.storage_key)
 
     def write_file_bytes(self, node_id: str, data: bytes) -> None:
+        with blob_lifecycle_lock(self._storage.workspace_root):
+            self._write_file_bytes_locked(node_id, data)
+
+    def _write_file_bytes_locked(self, node_id: str, data: bytes) -> None:
         node = self._repo.get(node_id)
         if node is None or not node.is_file:
             raise VirtualFsError("不是可写文件节点")
@@ -832,8 +873,9 @@ class VirtualFsService:
         if self._uow_depth:
             if previous_key:
                 self._uow_blob_releases.append(previous_key)
-        else:
-            self._release_blob_if_unused(previous_key, exclude_id=node_id)
+        elif previous_key and previous_key != blob:
+            # 内容没变时新旧键相同，当前节点仍引用这份 blob，不能按“排除自身”回收。
+            self._release_blob_quietly(previous_key)
         self._publish_content(node_id)
 
     def assert_write_context(self, workspace_id: str, generation: int) -> None:
@@ -894,7 +936,11 @@ class VirtualFsService:
         Returns:
             实际删除的文件数。
         """
-        self.recover_blob_commits()
+        with blob_lifecycle_lock(self._storage.workspace_root):
+            return self._reclaim_orphan_blobs_locked()
+
+    def _reclaim_orphan_blobs_locked(self) -> int:
+        self._recover_blob_commits_locked()
         referenced = {
             node.storage_key
             for node in self._repo.list_all_nodes()
@@ -925,6 +971,10 @@ class VirtualFsService:
         仍被节点引用的键只补记恢复；没有引用的键按孤儿删除。可重复执行。
         单行损坏不会阻断打开；处理完成后压缩日志，只保留仍 pending 的键。
         """
+        with blob_lifecycle_lock(self._storage.workspace_root):
+            return self._recover_blob_commits_locked()
+
+    def _recover_blob_commits_locked(self) -> int:
         removed = 0
         for key in sorted(self._journal.pending_keys()):
             if not is_managed_blob_key(key):
@@ -950,6 +1000,13 @@ class VirtualFsService:
             self._storage.remove_file(storage_key)
         except OSError as exc:
             logger.warning("删除未再引用的 blob 失败: {} ({})", storage_key, exc)
+
+    def _release_blob_quietly(self, storage_key: str, *, exclude_id: str | None = None) -> None:
+        """提交成功后的回收失败只记日志，不能让已经落库的写入看起来失败。"""
+        try:
+            self._release_blob_if_unused(storage_key, exclude_id=exclude_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("提交后回收 blob 失败: {}", storage_key)
 
     def _reject_reference_directory_parent(self, parent: NodeDTO) -> None:
         """引用目录的子项是算出来的，不能往里面新建、导入或移入真实节点。"""
