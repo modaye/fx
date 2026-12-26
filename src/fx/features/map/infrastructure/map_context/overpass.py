@@ -1196,6 +1196,7 @@ def _read_covering_cache(
     bounds: tuple[float, float, float, float],
     *,
     require_routes: bool = False,
+    should_stop=None,
 ) -> ContextBundle | None:
     """
     精确包围盒没命中时，找一份已经盖住这块范围的旧缓存。
@@ -1210,6 +1211,8 @@ def _read_covering_cache(
     best: ContextBundle | None = None
     best_area = -1.0
     for path in cache_dir.glob("*.json"):
+        if should_stop is not None and should_stop():
+            return None
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -1370,12 +1373,12 @@ def _fetch_osm_context(
             return cached
         if cached is not None:
             stale_cache = cached
-        covering = _read_covering_cache(bounds, require_routes=allow_network)
+        covering = _read_covering_cache(bounds, require_routes=allow_network, should_stop=should_stop)
         if covering is not None:
             report(f"周边要素已用本地缓存，共 {len(covering.features)} 个。")
             return covering
         if stale_cache is None and allow_network:
-            stale_cache = _read_covering_cache(bounds, require_routes=False)
+            stale_cache = _read_covering_cache(bounds, require_routes=False, should_stop=should_stop)
 
     # 本地离线数据优先于在线查询。工地没网，本地数据才是可靠来源。
     if offline_data is not None:

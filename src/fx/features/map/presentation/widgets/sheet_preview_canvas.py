@@ -1733,6 +1733,10 @@ class ExportPreviewCanvas(QGraphicsView):
         canvas = QTransform(self._scale, 0.0, 0.0, self._scale, self._origin.x(), self._origin.y())
         return self.mercator_to_scene() * canvas
 
+    def shutdown_basemap(self) -> None:
+        """页签关闭前停掉高清瓦片请求，避免回调打到已经释放的画布。"""
+        self._shutdown_tile_layers()
+
     def _shutdown_tile_layers(self) -> None:
         for layer in (self._tile_layer, self._overlay_layer):
             if layer is not None:

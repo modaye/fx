@@ -28,7 +28,7 @@ from fx.features.map.presentation.workers.map_export_worker import MapExportWork
 
 __all__ = ["OvitalMapExportTab"]
 
-_EXPORT_SHUTDOWN_WAIT_MS = 2000
+_EXPORT_SHUTDOWN_WAIT_MS = 15000
 _STATUS_TIMEOUT_MS = 5000
 
 
@@ -597,6 +597,7 @@ class OvitalMapExportTab(QWidget):
         self._disposed = True
         self._preview_seq += 1
         self._pane.persist_prefs()
+        self._pane.canvas.shutdown_basemap()
         for worker in list(self._preview_workers.values()):
             self._shutdown_worker(worker)
         self._preview_workers.clear()
